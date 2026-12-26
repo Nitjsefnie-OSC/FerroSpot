@@ -302,8 +302,10 @@ describe('card sizes on the pager (#811)', () => {
   it('lists the sizes each card offers, Normal always, Compact · Normal · Tall', () => {
     expect(sizesOf('activity')).toEqual(['compact', 'normal', 'tall'])
     expect(sizesOf('satellites')).toEqual(['compact', 'normal', 'tall'])
-    // Part C gives Now, Radio, Networks and Services theirs.
-    expect(sizesOf('now')).toEqual(['normal'])
+    expect(sizesOf('now')).toEqual(['compact', 'normal', 'tall'])
+    expect(sizesOf('radio')).toEqual(['compact', 'normal', 'tall'])
+    expect(sizesOf('networks')).toEqual(['compact', 'normal'])
+    expect(sizesOf('services')).toEqual(['compact', 'normal'])
     expect(sizesOf('modes')).toEqual(['normal'])
     expect(sizesOf('health')).toEqual(['normal'])
   })
@@ -327,13 +329,13 @@ describe('card sizes on the pager (#811)', () => {
 
   it('reads a size the card does not offer, or any other value, as Normal', () => {
     const raw = JSON.stringify({
-      pages: [['activity', 'modes', 'networks', 'satellites']],
+      pages: [['now', 'modes', 'networks', 'services']],
       hidden: [],
-      sizes: { activity: 'compact', modes: 'tall', networks: 'compact', satellites: 'tall', radio: 'huge', aprs: 'tall' },
+      sizes: { now: 'compact', modes: 'tall', networks: 'tall', services: 'compact', radio: 'huge', aprs: 'tall' },
     })
-    // Aprs isn't a card this build knows.
-    expect(parsePaged(raw, 'phone').sizes).toEqual({ activity: 'compact', satellites: 'tall' })
-    expect(parsePaged(raw, 'tablet').sizes).toEqual({ activity: 'compact', satellites: 'tall' })
+    // Services isn't on a phone; Aprs isn't a card this build knows.
+    expect(parsePaged(raw, 'phone').sizes).toEqual({ now: 'compact' })
+    expect(parsePaged(raw, 'tablet').sizes).toEqual({ now: 'compact', services: 'compact' })
     expect(parsePaged(JSON.stringify({ pages: [], hidden: [], sizes: ['now'] }), 'phone')).not.toHaveProperty('sizes')
     // sizePaged refuses one the card doesn't offer.
     const l = defaultPaged('phone')

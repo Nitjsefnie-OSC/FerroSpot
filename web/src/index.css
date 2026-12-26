@@ -372,6 +372,39 @@
   outline-offset: 2px;
 }
 
+/* Compact cards (#811 part C): the Networks and Services items wrap in a
+ * row; the Now callsign is one type step smaller; Radio leads with its
+ * frequency line. */
+.size-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.size-chips li {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.now-body[data-size='compact'] .now-call {
+  font-size: var(--text-xl);
+}
+
+.dashboard[data-device='phone'] .now .now-body[data-size='compact'] .now-call {
+  margin-top: 0;
+  font-size: var(--text-2xl);
+}
+
+.radio-line {
+  margin: 0 0 var(--space-2);
+}
+
 /* --- Editing the grid without dragging (#426) -------------------------------
  * The handles are the only parts that keep a touch from scrolling the page. */
 .grid-handle {
