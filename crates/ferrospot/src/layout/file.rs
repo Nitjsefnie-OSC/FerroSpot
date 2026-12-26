@@ -151,11 +151,8 @@ pub fn read(path: Option<&str>) -> FileDefault {
             }
         }
         Err(problem) => {
-            tracing::warn!(
-                file = path,
-                reason = problem.says(),
-                "not using the configured default dashboard layout ([dashboard] default_layout); the built-in layout is the default"
-            );
+            let reason = problem.says();
+            tracing::warn!(file = path, reason, "not using [dashboard] default_layout");
             FileDefault::Bad {
                 path: path.into(),
                 problem,
