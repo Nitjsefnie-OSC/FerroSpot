@@ -211,6 +211,23 @@
   order: 2;
 }
 
+/* The default is enforced (#426 part B6c): a quiet line with a lock where
+ * Edit layout was, in the same row; it wraps rather than clips. */
+.dash-enforced {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-enforced svg {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+}
+
 /* Add card: optional cards this hotspot can't show yet (#296). */
 .dash-toolbar .cards-unavailable {
   order: 4;

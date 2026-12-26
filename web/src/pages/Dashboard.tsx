@@ -53,7 +53,10 @@ import {
   type PagedLayout,
   type Variant,
 } from '../dashboard/layout.ts'
-import { layoutChanged, useLayoutSync } from '../dashboard/layoutSync.ts'
+import { layoutChanged, layoutEnforced, useLayoutSync } from '../dashboard/layoutSync.ts'
+import { EnforcedNote } from '../dashboard/Enforced.tsx'
+import { useAuth } from '../auth/session.ts'
+import { useStore } from '../store.ts'
 import { ImportResult, LayoutOptions } from '../dashboard/LayoutOptions.tsx'
 import { useLayoutShare } from '../dashboard/layoutShare.ts'
 import { reducedMotion, useDeviceClass, useShort, useTallWide, type DeviceClass } from '../deviceClass.ts'
@@ -168,6 +171,14 @@ function Toolbar({
   grid?: { narrow: boolean; modeOff: CardId[]; empty: boolean }
 }) {
   const share = useLayoutShare(editing, tell)
+  // The hotspot enforces its default (#426 part B6c): only an admin edits,
+  // and an admin's edits are the default.
+  const enforced = useStore(layoutEnforced, (v) => v)
+  const auth = useAuth()
+  const locked = enforced && !(auth.status === 'signed-in' && auth.user.role === 'admin')
+  const editNote = enforced
+    ? t(grid?.narrow ? 'dashboard.enforced.adminNoteNarrow' : 'dashboard.enforced.adminNote')
+    : grid?.narrow && t('dashboard.grid.narrowNote')
   return (
     <div className="dash-toolbar" ref={root}>
       {/* The sidebar says where you are; the heading stays for screen readers (#130, decision 54). */}
@@ -175,7 +186,7 @@ function Toolbar({
         {t('dashboard.title')}
       </h1>
       {!editing && grid?.empty && <p className="dash-empty">{t('dashboard.grid.empty')}</p>}
-      {editing && grid?.narrow && <p className="dash-note dash-narrow">{t('dashboard.grid.narrowNote')}</p>}
+      {editing && editNote && <p className="dash-note dash-narrow">{editNote}</p>}
       {editing && grid && grid.modeOff.length > 0 && (
         <p className="dash-note" data-testid="cards-mode-off">
           {t('dashboard.grid.modeOff', { cards: list(grid.modeOff.map((id) => CARDS[id].title)) })}
@@ -213,16 +224,23 @@ function Toolbar({
       <div className="dash-actions">
         {editing && (
           <>
-            <button type="button" className="button ghost" onClick={onReset}>
-              <Icon name="reset" />
-              {t('dashboard.resetLayout')}
-            </button>
+            {/* Enforced, Reset the default… does this (B6-36). */}
+            {!enforced && (
+              <button type="button" className="button ghost" onClick={onReset}>
+                <Icon name="reset" />
+                {t('dashboard.resetLayout')}
+              </button>
+            )}
             <LayoutOptions share={share} sheet={!grid} tell={tell} />
           </>
         )}
         {/* One button, so focus stays on it: an icon while browsing, Done
             while editing. Its name changes, so it carries no pressed state
-            (a toggle keeps one name; #426). */}
+            (a toggle keeps one name; #426). Enforced, a note in its place for
+            anyone but an admin (B6-32). */}
+        {locked && !editing ? (
+          <EnforcedNote />
+        ) : (
         <button
           type="button"
           className={editing ? 'button' : 'icon-button'}
@@ -234,6 +252,7 @@ function Toolbar({
         >
           {editing ? t('dashboard.editDone') : <Icon name="edit" />}
         </button>
+        )}
       </div>
     </div>
   )

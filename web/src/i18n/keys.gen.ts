@@ -76,6 +76,7 @@ export interface Messages {
   'dashboard.default.forbidden': Record<never, never>
   'dashboard.default.heading': Record<never, never>
   'dashboard.default.healthLink': Record<never, never>
+  'dashboard.default.import': Record<never, never>
   'dashboard.default.reset': Record<never, never>
   'dashboard.default.resetBodyBuiltIn': Record<never, never>
   'dashboard.default.resetBodyFile': Record<never, never>
@@ -131,6 +132,11 @@ export interface Messages {
   'dashboard.edit.hidden': { card: string | number }
   'dashboard.editDone': Record<never, never>
   'dashboard.editLayout': Record<never, never>
+  'dashboard.enforced.adminNote': Record<never, never>
+  'dashboard.enforced.adminNoteNarrow': Record<never, never>
+  'dashboard.enforced.export': Record<never, never>
+  'dashboard.enforced.exportName': Record<never, never>
+  'dashboard.enforced.note': Record<never, never>
   'dashboard.firstStart.chip': Record<never, never>
   'dashboard.firstStart.owner': Record<never, never>
   'dashboard.firstStart.setupLink': Record<never, never>
@@ -165,6 +171,7 @@ export interface Messages {
   'dashboard.heartbeat.summary': { total: number; minutes: number; modes: string | number; short: number }
   'dashboard.import.damaged': Record<never, never>
   'dashboard.import.done': Record<never, never>
+  'dashboard.import.doneEnforced': Record<never, never>
   'dashboard.import.newer': Record<never, never>
   'dashboard.import.notLayout': Record<never, never>
   'dashboard.import.undo': Record<never, never>

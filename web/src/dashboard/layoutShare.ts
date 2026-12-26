@@ -6,7 +6,7 @@ import { t } from '../i18n/index.ts'
 import { useStore } from '../store.ts'
 import type { DefaultOutcome } from './layoutDefault.ts'
 import { MAX_FILE_BYTES, readLayoutFile, type ImportError } from './layoutFile.ts'
-import { importLayout, layoutEdits, replaceLayout, type LayoutDoc } from './layoutSync.ts'
+import { importLayout, layoutEdits, layoutEnforced, replaceLayout, type LayoutDoc } from './layoutSync.ts'
 
 /** What the last import left: its undo, or why nothing was imported; or
  * why the hotspot's default didn't change. Shown until the next edit (`at`,
@@ -47,7 +47,7 @@ export function useLayoutShare(editing: boolean, tell: (text: string) => void) {
     }
     const undo = importLayout(read.part)
     setResult({ undo, at: layoutEdits.get() })
-    tell(t('dashboard.import.done'))
+    tell(t(layoutEnforced.get() ? 'dashboard.import.doneEnforced' : 'dashboard.import.done'))
     focusUndo.current = true
   }
   const undo = () => {
