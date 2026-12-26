@@ -40,10 +40,14 @@ fn the_key_is_off_when_not_set_and_left_out_when_off() {
     let d = ferrospot_config::load_toml(EXAMPLE).unwrap().dashboard;
     assert!(!d.disable_user_layouts);
     assert!(d.is_unset(), "off adds nothing to a saved config");
-    let on = ferrospot_config::load_toml(&config(true)).unwrap().dashboard;
+    let on = ferrospot_config::load_toml(&config(true))
+        .unwrap()
+        .dashboard;
     assert!(on.disable_user_layouts);
     assert!(!on.is_unset());
-    let off = ferrospot_config::load_toml(&config(false)).unwrap().dashboard;
+    let off = ferrospot_config::load_toml(&config(false))
+        .unwrap()
+        .dashboard;
     assert_eq!(off, d);
 
     let store = Store::new(std::env::temp_dir());
