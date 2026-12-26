@@ -705,7 +705,7 @@
   "links.m17mqtt.refused": "m17-gateway refused “{command}”: {code}: {message}",
   "@links.m17mqtt.refused": { "description": "M17 MQTT tile: m17-gateway's error answer. {command} is the command sent, {code} its error code (like unknown_reflector), {message} its own English message; keep all three as is." },
   "links.m17mqtt.unknown": "No clear answer to “{command}” ({reason}).",
-  "@links.m17mqtt.unknown": { "description": "M17 MQTT tile: no answer in time, or an answer to another command. {reason} is timeout, mismatch or unreadable; keep it as is." },
+  "@links.m17mqtt.unknown": { "description": "M17 MQTT tile: no answer to this command came in time (answers to other commands are skipped), so the tile reads the status again. {reason} is timeout; keep it as is." },
   "links.m17mqtt.reread": "The status was read again; the link line shows where it is.",
   "@links.m17mqtt.reread": { "description": "M17 MQTT tile: after an unclear answer the tile read m17-gateway's status again." },
   "links.m17mqtt.wait": "{seconds, plural, one {Next link change in # second: each change is announced on the air.} other {Next link change in # seconds: each change is announced on the air.}}",

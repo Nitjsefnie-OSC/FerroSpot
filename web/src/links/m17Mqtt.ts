@@ -10,11 +10,17 @@ import { t } from '../i18n/index.ts'
 export const MQTT_PATH = '/api/v1/links/m17/mqtt'
 export const MQTT_REFLECTORS_PATH = `${MQTT_PATH}/reflectors`
 
-/** What became of one command (`mqtt::Outcome`). */
+/**
+ * What became of one command (`mqtt::Outcome`). The hotspot sends each
+ * command with a fresh `#<id>` and takes only the answer carrying it, so
+ * `answered` is the answer to this command, never another controller's;
+ * `unknown` means none came in time.
+ */
 export type MqttOutcome =
   | {
       state: 'answered'
       command: string
+      id: string
       ok: boolean
       result?: unknown
       error?: { code?: string; message?: string }
@@ -22,7 +28,8 @@ export type MqttOutcome =
   | {
       state: 'unknown'
       command: string
-      reason: 'timeout' | 'mismatch' | 'unreadable'
+      id: string
+      reason: 'timeout'
     }
 
 export type MqttReply =
@@ -43,7 +50,7 @@ export async function readReply(path: string, res: Response): Promise<MqttReply>
   } catch {
     data = undefined
   }
-  if (res.ok && isObj(data) && (data.state === 'answered' || data.state === 'unknown') && typeof data.command === 'string') {
+  if (res.ok && isObj(data) && (data.state === 'answered' || data.state === 'unknown') && typeof data.command === 'string' && typeof data.id === 'string') {
     return { kind: 'outcome', outcome: data as MqttOutcome }
   }
   const retryAfter = res.status === 429 && isObj(data) && typeof data.retry_after === 'number' ? data.retry_after : undefined

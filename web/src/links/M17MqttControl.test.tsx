@@ -23,7 +23,8 @@ const json = (body: unknown, status = 200) =>
     status,
     headers: { 'Content-Type': 'application/json' },
   })
-const answer = (command: string, ok = true, more: Record<string, unknown> = {}) => json({ state: 'answered', command, ok, ...more })
+let ids = 0
+const answer = (command: string, ok = true, more: Record<string, unknown> = {}) => json({ state: 'answered', command, id: `fs-${++ids}`, ok, ...more })
 
 let calls: { path: string; body?: unknown }[] = []
 let replies: (() => Promise<Response>)[] = []
@@ -148,7 +149,7 @@ describe('the M17 MQTT tile', () => {
 
   it('reads the status again after an unclear answer, and searches', async () => {
     await shown()
-    replies = [() => Promise.resolve(json({ state: 'unknown', command: 'status', reason: 'timeout' })), () => Promise.resolve(answer('status'))]
+    replies = [() => Promise.resolve(json({ state: 'unknown', command: 'status', id: 'fs-90', reason: 'timeout' })), () => Promise.resolve(answer('status'))]
     fireEvent.click(screen.getByRole('button', { name: 'Read status' }))
     expect(await screen.findByText(/No clear answer to “status” \(timeout\)\. The status was read again/)).toBeVisible()
     replies = [
@@ -176,18 +177,26 @@ describe('the MQTT replies', () => {
     expect(await readReply('/x', json({ state: 'answered' }))).toMatchObject({
       kind: 'refused',
     })
-    expect(outcomeText({ state: 'answered', command: 'link X A', ok: false })).toBe('m17-gateway refused “link X A”: error: ')
+    // An outcome is trusted only with the id its command was sent with.
+    expect(await readReply('/x', json({ state: 'answered', command: 'status', ok: true }))).toMatchObject({ kind: 'refused' })
+    expect(await readReply('/x', json({ state: 'answered', command: 'status', id: 'fs-1', ok: true }))).toEqual({
+      kind: 'outcome',
+      outcome: { state: 'answered', command: 'status', id: 'fs-1', ok: true },
+    })
+    expect(outcomeText({ state: 'answered', command: 'link X A', id: 'fs-2', ok: false })).toBe('m17-gateway refused “link X A”: error: ')
     expect(
       reflectorNames({
         state: 'unknown',
         command: 'reflectors',
-        reason: 'mismatch',
+        id: 'fs-3',
+        reason: 'timeout',
       }),
     ).toEqual([])
     expect(
       reflectorNames({
         state: 'answered',
         command: 'reflectors',
+        id: 'fs-4',
         ok: true,
         result: { reflectors: 'no' },
       }),
