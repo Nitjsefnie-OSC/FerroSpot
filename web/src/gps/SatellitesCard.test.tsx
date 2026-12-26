@@ -33,7 +33,7 @@ describe('SatellitesCard', () => {
     ])
   })
 
-  it('Compact: the fix, the satellites and the locator; the clock offset only while it is off (#811)', () => {
+  it('Compact: the fix, the satellites and the locator; the clock offset while it is not In step (#811)', () => {
     const { rerender } = render(<SatellitesCard gps={gps()} folded={false} toggle={() => {}} size="compact" />)
     const card = screen.getByRole('region', { name: 'Satellites' })
     expect(within(card).getByTestId('sat-fix')).toHaveTextContent('3D fix')
@@ -47,6 +47,9 @@ describe('SatellitesCard', () => {
     rerender(<SatellitesCard gps={gps({ clock: { offset_ms: 2400, warn: true } })} folded={false} toggle={() => {}} size="compact" />)
     expect(screen.getByTestId('sat-clock')).toHaveTextContent('Off by 2.4 s')
     expect(screen.getByTestId('sat-clock').querySelector('[data-tone="warn"]')).not.toBeNull()
+    // An unchecked clock isn't In step either, so Compact keeps it.
+    rerender(<SatellitesCard gps={gps({ clock: undefined })} folded={false} toggle={() => {}} size="compact" />)
+    expect(screen.getByTestId('sat-clock')).toHaveTextContent('Not checked')
     // The waiting text is the same in every size.
     rerender(<SatellitesCard gps={gps({ connection: undefined })} folded={false} toggle={() => {}} size="compact" />)
     expect(screen.getByText('Waiting for gpsd.')).toBeInTheDocument()

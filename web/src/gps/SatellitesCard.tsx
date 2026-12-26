@@ -167,8 +167,8 @@ export function SatellitesCard({
   const clock = clockStatus(gps)
   const sats = gps.satellites ?? []
   const compact = size === 'compact'
-  // Compact never hides trouble (#811 criteria line 2).
-  const showClock = !compact || clock.tone === 'warn' || clock.tone === 'error'
+  // Compact never hides trouble (#811 criteria line 2): the clock stays until it's In step.
+  const showClock = !compact || clock.tone !== 'ok'
   return (
     <Tile
       id="satellites"

@@ -827,12 +827,15 @@ function Pager({
   // goes back to the chosen segment (#811 criteria line 19). A card that
   // now overflows its page (Tall after another card) moves on to the next,
   // so that page is shown first, at once, and the focus follows it there.
-  const refocus = useRef<{ id: CardId; size: CardSize } | null>(null)
+  // One page turn per size change: if the turn doesn't land, the focus
+  // still goes back now, so no later render can take it.
+  const refocus = useRef<{ id: CardId; size: CardSize; turned?: boolean } | null>(null)
   useLayoutEffect(() => {
     const want = refocus.current
     if (!want) return
     const p = pages.findIndex((page) => page.includes(want.id))
-    if (p >= 0 && p !== cur) {
+    if (p >= 0 && p !== cur && !want.turned) {
+      want.turned = true
       show(p)
       return
     }
