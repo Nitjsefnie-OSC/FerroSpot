@@ -7,7 +7,7 @@ import App from '../App.tsx'
 import { resetAuth } from '../auth/session.ts'
 import { GRACE_MS } from '../connection.ts'
 import { CARD_IDS, layoutKey, NARROW_KEY, packHeight, pageKey } from '../dashboard/layout.ts'
-import { resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
+import { layoutRevision, resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
 import { deviceClass } from '../deviceClass.ts'
 import type { Call, Snapshot } from '../feed.ts'
 import { WIRE } from '../gps/fixture.ts'
@@ -1874,6 +1874,46 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
       box.room = 700
       resize()
       expect(labels()).not.toEqual(grown)
+    })
+
+    it('packs afresh once on Done, also on a pager touched before (#811)', () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      const { resize } = bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      fireEvent.pointerDown(screen.getByTestId('pager'))
+      heights.activity = 400
+      resize()
+      expect(labels()).toEqual(before)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(labels()).toEqual(['Page 1 of 3: Now', 'Page 2 of 3: Activity', 'Page 3 of 3: Radio & Modes & Networks'])
+    })
+
+    it('draws each card with its size, and packs a resized folded card at its new height (#811)', async () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      expect(slotOf('radio')).not.toHaveAttribute('data-size')
+      // Folded after it was seen open: it keeps its open room (decision 81).
+      heights.radio = 40
+      fireEvent.click(slotOf('radio').querySelector<HTMLElement>('.tile-toggle')!)
+      await waitFor(() => expect(slotOf('radio').querySelector('.tile[data-collapsed]')).not.toBeNull())
+      expect(labels()).toEqual(before)
+      // A layout from the hotspot makes Radio Compact: its open room is
+      // forgotten, so it packs folded, with Modes and Networks after it.
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { radio: 'compact' } }),
+      )
+      act(() => layoutRevision.set(layoutRevision.get() + 1))
+      expect(slotOf('radio')).toHaveAttribute('data-size', 'compact')
+      await waitFor(() => expect(labels()).toEqual(['Page 1 of 2: Now', 'Page 2 of 2: Activity & Radio & Modes & Networks']))
     })
 
     it('measures again when a card is opened from its fold', async () => {

@@ -20,6 +20,14 @@ export interface Layout {
 
 export type Variant = 'compact' | 'full'
 
+/** A card's height on the phone and tablet pages (#811), chosen per card.
+ * Not a `Variant`: that is per device class and stays as it is. Normal is
+ * today's card. */
+export type CardSize = 'compact' | 'normal' | 'tall'
+
+/** The sizes a pager layout stores: Normal is stored as nothing. */
+export type CardSizes = Partial<Record<CardId, Exclude<CardSize, 'normal'>>>
+
 /** What the hotspot offers that optional cards can depend on (#296). */
 export interface Features {
   /** `[gps] sky_card`: the hotspot sends the satellites. */
@@ -37,6 +45,9 @@ export interface CardSpec {
   variants: { phone: Variant | null; tablet: Variant | null; desktop: Variant }
   /** Share of a phone page it takes (a page holds PAGE_CAPACITY). */
   phoneSize: number
+  /** The sizes it offers on the pager besides Normal (#811). The cards
+   * still draw Normal at every size until #811 parts B and C. */
+  sizes?: readonly Exclude<CardSize, 'normal'>[]
   /** An optional card: shown only while `needs` holds. While it doesn't,
    * the card isn't drawn or offered and keeps its place in the layout, and
    * Add card says `hint`: what to turn on for it. */
@@ -44,27 +55,45 @@ export interface CardSpec {
 }
 
 export const CARDS: Readonly<Record<CardId, CardSpec>> = {
-  now: { title: 'Now', variants: { phone: 'compact', tablet: 'full', desktop: 'full' }, phoneSize: 2 },
+  now: {
+    title: 'Now',
+    variants: { phone: 'compact', tablet: 'full', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact', 'tall'],
+  },
   activity: {
     title: 'Activity',
     variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
     phoneSize: 2,
+    sizes: ['compact', 'tall'],
   },
   // The radio's facts fill a phone page; Modes and Networks share the next.
-  radio: { title: 'Radio', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
+  radio: {
+    title: 'Radio',
+    variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact', 'tall'],
+  },
   modes: { title: 'Modes', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 1 },
   networks: {
     title: 'Networks',
     variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
     phoneSize: 1,
+    sizes: ['compact'],
   },
-  services: { title: 'Services', variants: { phone: null, tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
+  services: {
+    title: 'Services',
+    variants: { phone: null, tablet: 'compact', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact'],
+  },
   health: { title: 'System health', variants: { phone: null, tablet: 'full', desktop: 'full' }, phoneSize: 2 },
   // The first optional card (#284).
   satellites: {
     title: 'Satellites',
     variants: { phone: 'full', tablet: 'full', desktop: 'full' },
     phoneSize: 2,
+    sizes: ['compact', 'tall'],
     optional: { needs: { feature: 'gps.sky_card' }, hint: 'dashboard.addCard.needsSkyCard' },
   },
 }
@@ -192,18 +221,53 @@ export type PagedDevice = Exclude<DeviceClass, 'desktop'>
 export interface PagedLayout {
   pages: CardId[][]
   hidden: CardId[]
+  /** Left out while every card is Normal, so a layout without sizes is
+   * stored exactly as before #811. */
+  sizes?: CardSizes
 }
 
 /** What fits on one page: phone pages hold cards by `phoneSize`, tablet pages two cards (two columns). */
 export const PAGE_CAPACITY = 2
 
-const sizeOn = (device: PagedDevice, id: CardId) => (device === 'phone' ? CARDS[id].phoneSize : 1)
+/** The sizes card `id` offers, in the order the size control shows them. */
+export const sizesOf = (id: CardId): CardSize[] =>
+  (['compact', 'normal', 'tall'] as const).filter((s) => s === 'normal' || CARDS[id].sizes?.includes(s))
+
+/** Card `id`'s size in `layout`. */
+export const sizeIn = (layout: PagedLayout, id: CardId): CardSize => layout.sizes?.[id] ?? 'normal'
+
+/** A card's share of a stored page (#811 criteria line 15): on a phone,
+ * Compact 1, Normal its `phoneSize`, Tall a page of its own; on a tablet
+ * one card in each share. */
+const sizeOn = (device: PagedDevice, id: CardId, sizes?: CardSizes) => {
+  if (device !== 'phone') return 1
+  const size = sizes?.[id]
+  return size === 'compact' ? 1 : size === 'tall' ? PAGE_CAPACITY : CARDS[id].phoneSize
+}
+
+/** `layout` with `sizes`, which is left out when it is empty. */
+function withSizes(layout: PagedLayout, sizes: CardSizes): PagedLayout {
+  const { sizes: _, ...rest } = layout
+  return Object.keys(sizes).length > 0 ? { ...rest, sizes } : rest
+}
+
+/** Cards whose size differs between `a` and `b`. */
+export const resized = (a: CardSizes | undefined, b: CardSizes | undefined): CardId[] =>
+  CARD_IDS.filter((id) => (a?.[id] ?? 'normal') !== (b?.[id] ?? 'normal'))
+
+/** Set card `id`'s size (one it offers), then refit the stored pages. */
+export function sizePaged(layout: PagedLayout, id: CardId, size: CardSize, device: PagedDevice): PagedLayout {
+  if (!sizesOf(id).includes(size)) return layout
+  const { [id]: _, ...rest } = layout.sizes ?? {}
+  const next = withSizes(layout, size === 'normal' ? rest : { ...rest, [id]: size })
+  return { ...next, pages: fitPages(layout.pages, device, next.sizes) }
+}
 
 /** Make every page fit, keeping the card order: a card that overflows its
  * page moves, with the cards after it, to the start of the next one (pushing
  * on as needed); empty pages are dropped. A card larger
  * than a page gets a page of its own. */
-export function fitPages(pages: readonly (readonly CardId[])[], device: PagedDevice): CardId[][] {
+export function fitPages(pages: readonly (readonly CardId[])[], device: PagedDevice, sizes?: CardSizes): CardId[][] {
   const out: CardId[][] = []
   let carry: CardId[] = []
   for (let k = 0; k < pages.length || carry.length > 0; k++) {
@@ -212,7 +276,7 @@ export function fitPages(pages: readonly (readonly CardId[])[], device: PagedDev
     const fitted: CardId[] = []
     let used = 0
     for (const id of queue) {
-      const size = sizeOn(device, id)
+      const size = sizeOn(device, id, sizes)
       // Order is kept: once a card overflows, everything after it moves on too.
       if (carry.length > 0 || (fitted.length > 0 && used + size > PAGE_CAPACITY)) carry.push(id)
       else {
@@ -312,7 +376,7 @@ export function parsePaged(raw: string | null, device: PagedDevice, order: reado
     return defaultPaged(device, order)
   }
   if (typeof data !== 'object' || data === null) return defaultPaged(device, order)
-  const { pages, hidden } = data as Record<string, unknown>
+  const { pages, hidden, sizes } = data as Record<string, unknown>
   const allowed = order.filter((id) => variantOf(id, device) !== null)
   const ok = (id: CardId) => allowed.includes(id)
   const hide = cards(hidden).filter(ok)
@@ -321,7 +385,21 @@ export function parsePaged(raw: string | null, device: PagedDevice, order: reado
     cards(p).filter((id) => ok(id) && !seen.has(id) && Boolean(seen.add(id))),
   )
   const missing = allowed.filter((id) => !seen.has(id))
-  return { pages: fitPages([...placed, missing], device), hidden: hide }
+  const sized = parseSizes(sizes, allowed)
+  return withSizes({ pages: fitPages([...placed, missing], device, sized), hidden: hide }, sized)
+}
+
+/** Stored sizes, checked: a size the card doesn't offer, or any other
+ * value, is Normal (left out). Cards outside `allowed` are dropped here;
+ * layoutSync.ts keeps the ones this build doesn't know. */
+function parseSizes(v: unknown, allowed: readonly CardId[]): CardSizes {
+  const stored = typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
+  const out: CardSizes = {}
+  for (const id of allowed) {
+    const size = stored[id]
+    if ((size === 'compact' || size === 'tall') && sizesOf(id).includes(size)) out[id] = size
+  }
+  return out
 }
 
 export const loadPaged = (storage: Pick<Storage, 'getItem'>, device: PagedDevice): PagedLayout =>
@@ -367,7 +445,7 @@ export function moveToPage(layout: PagedLayout, id: CardId, delta: -1 | 1, devic
     const pages = [...layout.pages]
     pages[p] = after
     pages[p + 1] = own
-    return { ...layout, pages: fitPages(pages, device) }
+    return { ...layout, pages: fitPages(pages, device, layout.sizes) }
   }
   const pages = layout.pages.map((pg) => pg.filter((c) => c !== id))
   const target = p + delta
@@ -378,25 +456,28 @@ export function moveToPage(layout: PagedLayout, id: CardId, delta: -1 | 1, devic
   // A card pushed back onto a full page must not bounce forward again: make
   // room by sending that page's last other card on instead.
   if (delta < 0 && dest !== undefined) {
-    const used = () => dest.reduce((n, c) => n + sizeOn(device, c), 0)
+    const used = () => dest.reduce((n, c) => n + sizeOn(device, c, layout.sizes), 0)
     while (used() > PAGE_CAPACITY && dest.length > 1) {
       const [out] = dest.splice(dest.length - 2, 1) as [CardId]
       pages[target + 1] = [out, ...(pages[target + 1] ?? [])]
     }
   }
-  return { ...layout, pages: fitPages(pages, device) }
+  return { ...layout, pages: fitPages(pages, device, layout.sizes) }
 }
 
+/** Hide `id`; it keeps its size for when it is shown again. */
 export function hidePaged(layout: PagedLayout, id: CardId, device: PagedDevice): PagedLayout {
   return {
-    pages: fitPages(layout.pages.map((pg) => pg.filter((c) => c !== id)), device),
+    ...layout,
+    pages: fitPages(layout.pages.map((pg) => pg.filter((c) => c !== id)), device, layout.sizes),
     hidden: [...layout.hidden, id],
   }
 }
 
 export function showPaged(layout: PagedLayout, id: CardId, device: PagedDevice): PagedLayout {
   return {
-    pages: fitPages([...layout.pages, [id]], device),
+    ...layout,
+    pages: fitPages([...layout.pages, [id]], device, layout.sizes),
     hidden: layout.hidden.filter((c) => c !== id),
   }
 }
