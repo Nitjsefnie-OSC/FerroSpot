@@ -202,6 +202,7 @@ mod tests {
             Some((202, json!({})))
         );
         assert_eq!(parse(b"garbage"), None);
+        assert_eq!(parse(b"HTTP/1.1 2x2 Odd\r\n\r\n"), None);
         assert!(accepted(Ok((202, Value::Null))).is_ok());
         let unknown = json!({ "error": { "code": "unknown_reflector", "message": "x" } });
         assert_eq!(
