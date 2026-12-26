@@ -72,6 +72,8 @@ export interface GridDoc {
 export interface PagedDoc {
   pages: string[][]
   hidden: string[]
+  /** Card heights (#811): `compact` or `tall`; Normal is left out. */
+  sizes?: Record<string, string>
 }
 export interface FoldedDoc {
   collapsed?: string[]
@@ -152,12 +154,24 @@ function grid(v: unknown, legacy = false): GridDoc | null {
   return { items: cells(g.items)!, hidden: g.hidden }
 }
 
+/** Card sizes that look like ones (an id, `compact` or `tall`), at most
+ * `MAX_IDS`, by id in order, so that two layouts compare by content.
+ * Unknown ids are kept. `undefined` for none. */
+function sizes(v: unknown): Record<string, string> | undefined {
+  const entries = Object.entries(record(v) ?? {})
+    .filter(([id, size]) => ID.test(id) && (size === 'compact' || size === 'tall'))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .slice(0, MAX_IDS)
+  return entries.length > 0 ? (Object.fromEntries(entries) as Record<string, string>) : undefined
+}
+
 function paged(v: unknown): PagedDoc | null {
   const o = record(v)
   const hidden = ids(o?.hidden)
   if (!Array.isArray(o?.pages) || !hidden) return null
   const seen = new Set<string>()
-  return { pages: o.pages.slice(0, MAX_PAGES).map((p) => ids(p, seen) ?? []), hidden }
+  const s = sizes(o.sizes)
+  return { pages: o.pages.slice(0, MAX_PAGES).map((p) => ids(p, seen) ?? []), hidden, ...(s && { sizes: s }) }
 }
 
 function folded(collapsed: unknown, openOnProblems: unknown): FoldedDoc | null {
@@ -305,8 +319,24 @@ export function keepUnknownPages(prev: readonly string[][] | undefined, next: re
   return out
 }
 
-const keepPaged = (prev: PagedDoc | null, next: PagedDoc | null): PagedDoc | null =>
-  next && { pages: keepUnknownPages(prev?.pages, next.pages), hidden: keepUnknown(prev?.hidden, next.hidden) }
+/** `next`'s sizes with those `prev` has for cards this build doesn't know. */
+export function keepUnknownSizes(
+  prev: Readonly<Record<string, string>> | undefined,
+  next: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+  const unknown = Object.entries(prev ?? {}).filter(([id]) => !known(id))
+  return sizes({ ...Object.fromEntries(unknown), ...next })
+}
+
+function keepPaged(prev: PagedDoc | null, next: PagedDoc | null): PagedDoc | null {
+  if (!next) return null
+  const s = keepUnknownSizes(prev?.sizes, next.sizes)
+  return {
+    pages: keepUnknownPages(prev?.pages, next.pages),
+    hidden: keepUnknown(prev?.hidden, next.hidden),
+    ...(s && { sizes: s }),
+  }
+}
 
 /** A grid with the unknown cards of `prev` kept in their cells (the build
  * that knows them settles any overlap when it draws). */

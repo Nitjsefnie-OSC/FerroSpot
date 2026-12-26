@@ -23,7 +23,7 @@ import {
   RADIO_FIELDS,
   SERVICES_FIELDS,
 } from './fields.ts'
-import type { CardId, Variant } from './layout.ts'
+import type { CardId, CardSize, Variant } from './layout.ts'
 import { useNoReply } from './parrotReply.ts'
 
 const NOW = feedSlice(...NOW_FIELDS)
@@ -136,8 +136,10 @@ function ViewerHealth() {
  * plot: a dashboard that doesn't draw it loads none of it. */
 const LiveSatellites = lazyPage(() => import('../gps/SatellitesCard.tsx'))
 
-/** Card `id` in `variant`, with its data. */
-export function LiveCard({ id, variant }: { id: CardId; variant: Variant }) {
+/** Card `id` in `variant`, with its data. `size` is its height on the pager
+ * (#811); every card draws Normal until #811 parts B and C give them their
+ * Compact and Tall content. */
+export function LiveCard({ id, variant }: { id: CardId; variant: Variant; size?: CardSize }) {
   switch (id) {
     case 'now':
       return <LiveNow variant={variant} />

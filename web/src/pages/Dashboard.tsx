@@ -42,13 +42,17 @@ import {
   pagerOrder,
   readLayout,
   readNarrow,
+  resized,
   savePage,
   savePaged,
   showPaged,
+  sizeIn,
   variantOf,
   writeLayout,
   writeNarrow,
   type CardId,
+  type CardSize,
+  type CardSizes,
   type PagedDevice,
   type PagedLayout,
   type Variant,
@@ -63,7 +67,7 @@ import SetupEntry from '../setup/entry.tsx'
 /** Draws one card, each inside its own error boundary (TileBoundary): a fault
  * in one card leaves the others up; the page's ErrorBoundary (App.tsx) is the
  * fallback above them. */
-type RenderCard = (id: CardId, variant: Variant) => React.ReactNode
+type RenderCard = (id: CardId, variant: Variant, size?: CardSize) => React.ReactNode
 
 function IconButton({
   icon,
@@ -582,6 +586,7 @@ function usePackedPages(
   columns: number,
   enabled: boolean,
   short: boolean,
+  cardSizes: CardSizes | undefined,
 ): CardId[][] | null {
   const [packed, setPacked] = useState<CardId[][] | null>(null)
   const nav = useRef(52)
@@ -590,9 +595,19 @@ function usePackedPages(
   // (decision 90): the heights they were packed by stay until the pager's
   // size changes, and a card that grows scrolls within its bounds.
   const frozen = useRef<Packing | null>(null)
+  const packedSizes = useRef(cardSizes)
   const key = items.join(' ')
+  const sizesKey = JSON.stringify(cardSizes ?? {})
   useLayoutEffect(() => {
     const el = pager.current
+    // A card whose size changed packs at its new height, also when folded
+    // (#811 criteria line 14): the open height it had is forgotten.
+    resized(packedSizes.current, cardSizes).forEach((id) => open.current.delete(id))
+    packedSizes.current = cardSizes
+    // Done packs the pages once afresh, with the sizes chosen while editing,
+    // even on a pager touched before (#811 line 13); decision 90 holds again
+    // from the next touch.
+    if (!enabled) frozen.current = null
     if (!enabled || !el || typeof ResizeObserver !== 'function') return
     const slots = () => el.querySelectorAll<HTMLElement>('.pager-page > [data-card]')
     const measure = () => {
@@ -673,9 +688,10 @@ function usePackedPages(
       el.removeEventListener('keydown', freeze, true)
       el.removeEventListener('scroll', onTileScroll, true)
     }
-    // `key` stands for `items`; `packed` changes re-run it to watch new pages.
+    // `key` stands for `items` and `sizesKey` for `cardSizes`; `packed`
+    // changes re-run it to watch new pages.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pager, key, columns, enabled, short, packed])
+  }, [pager, key, columns, enabled, short, packed, sizesKey])
   // Editing shows the stored pages, unbounded.
   useLayoutEffect(() => {
     const el = pager.current
@@ -709,7 +725,7 @@ function Pager({
   const stored = layout.pages.map((page) => page.filter((id) => available.includes(id))).filter((page) => page.length > 0)
   const pagerEl = useRef<HTMLDivElement>(null)
   // While editing, the stored pages, which the edit controls move cards between.
-  const packed = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short)
+  const packed = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short, layout.sizes)
   const pages = packed ?? stored
   const track = useRef<HTMLDivElement>(null)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
@@ -800,7 +816,7 @@ function Pager({
             inert={p !== cur}
           >
             {page.map((id, i) => (
-                <div key={id} className={`card-slot slot-${id}`} data-card={id}>
+                <div key={id} className={`card-slot slot-${id}`} data-card={id} data-size={layout.sizes?.[id]}>
                   {editing && (
                     <div className="edit-bar">
                       <span className="edit-title">{CARDS[id].title}</span>
@@ -819,7 +835,7 @@ function Pager({
                       />
                     </div>
                   )}
-                  {render(id, variantOf(id, device) ?? 'compact')}
+                  {render(id, variantOf(id, device) ?? 'compact', sizeIn(layout, id))}
                 </div>
             ))}
           </div>
@@ -908,7 +924,7 @@ const unavailableOn = (device: DeviceClass, available: readonly CardId[]): CardI
   CARD_IDS.filter((id) => CARDS[id].optional !== undefined && variantOf(id, device) !== null && !available.includes(id))
 
 /** Draws a card with its data (dashboard/live.tsx). */
-const render: RenderCard = (id, variant) => <LiveCard id={id} variant={variant} />
+const render: RenderCard = (id, variant, size) => <LiveCard id={id} variant={variant} size={size} />
 
 /** The `/` page: curated per device class (docs/ux.md). It reads no live
  * data itself: each card subscribes to its own slice (#35), so a feed frame
