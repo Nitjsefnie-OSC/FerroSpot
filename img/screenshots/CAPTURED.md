@@ -1,5 +1,14 @@
 Captured 2026-12-19T12:58Z from image `localhost/ferrospot:login` at commit `1826697`.
 
+Taken for #426 part B6a-1b (Import layout) on 2026-12-26, the same way as part
+B6a-1a's below. Retaken with *Import layout…* under *Export layout*:
+`dashboard-edit-options-desktop-{dark,light}` and
+`dashboard-edit-options-mobile`. New: `dashboard-import-undo-desktop`
+(1440×900, 2×, dark: a file with Radio and Now swapped, imported, then *Layout
+imported* with *Undo import*) and `dashboard-import-error-desktop` (the same
+size, light: a version 3 file, *This layout is from a newer FerroSpot. Update
+this hotspot, then import it again.*). axe found nothing in any of them.
+
 Taken for #426 part B6a-1a (Layout options and Export layout) on 2026-12-26 from
 `vite build --mode demo` of the branch, the same way as parts B2 to B4's below
 (Playwright 1.66, Chromium, the pinned image, reduced motion, UTC, demo notice
