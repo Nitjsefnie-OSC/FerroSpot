@@ -86,6 +86,10 @@ pub struct Runtime {
     /// Password of [`M17_MQTT_USER`], generated on first start. Only read
     /// when M17 runs on the embedded broker.
     pub m17_mqtt_password: String,
+    /// m17-gateway's MQTT link commands (`[MQTT] Commands`), off unless the
+    /// container sets `FSP_M17_MQTT_COMMANDS=1` for an evaluation (#819).
+    /// FerroSpot itself links over the control socket.
+    pub m17_mqtt_commands: bool,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -99,6 +103,7 @@ impl std::fmt::Debug for Runtime {
             .field("dstar_remote_password", &"<redacted>")
             .field("dstar_state_dir", &self.dstar_state_dir)
             .field("m17_mqtt_password", &"<redacted>")
+            .field("m17_mqtt_commands", &self.m17_mqtt_commands)
             .finish()
     }
 }
@@ -116,6 +121,7 @@ impl Runtime {
             dstar_remote_password: String::new(),
             dstar_state_dir: DEFAULT_DSTAR_STATE_DIR.into(),
             m17_mqtt_password: String::new(),
+            m17_mqtt_commands: false,
         }
     }
 }
@@ -231,9 +237,14 @@ pub(crate) fn m17_mqtt_section(ini: &mut Ini, config: &Config, rt: &Runtime) {
             }
         }
     }
+    // MQTT link commands on `<Name>/command` (patch 0002): upstream turns
+    // them on with MQTT, which would let anything that may publish on the
+    // broker change the link. FerroSpot links over the control socket, so
+    // they're off unless an evaluation asks for them (#819).
     ini.set("Keepalive", 60)
         .set("Name", mqtt_name_of(config, "m17-gateway"))
-        .set("LogLevel", "INFO");
+        .set("LogLevel", "INFO")
+        .set("Commands", rt.m17_mqtt_commands);
 }
 
 /// A service's MQTT name: its topics are `<name>/<topic>`.

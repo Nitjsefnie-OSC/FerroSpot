@@ -503,6 +503,16 @@ fn read_secret(path: &Path) -> Result<String, ApplyError> {
     Ok(pass)
 }
 
+/// The container variable that turns m17-gateway's MQTT link commands on
+/// (`[MQTT] Commands`), for evaluating them on a test rig only (#819).
+const M17_MQTT_COMMANDS_ENV: &str = "FSP_M17_MQTT_COMMANDS";
+
+/// Whether `FSP_M17_MQTT_COMMANDS` asks for MQTT link commands: only exactly
+/// `1` does, so anything else (unset, empty, a typo) leaves them off.
+fn m17_mqtt_commands(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
 /// Render a validated `config` without touching anything. Returns the
 /// desired contents of every managed file (`None` = file must not exist).
 fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<String>)>, ApplyError> {
@@ -540,6 +550,7 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
     if embedded && ferrospot_config::m17::enabled(config) {
         rt.m17_mqtt_password = read_secret(&paths.mqtt_m17_pass())?;
     }
+    rt.m17_mqtt_commands = m17_mqtt_commands(std::env::var(M17_MQTT_COMMANDS_ENV).ok().as_deref());
 
     let files = render::render_all(config, &rt).map_err(|e| ApplyError::Render(e.to_string()))?;
 
@@ -1711,6 +1722,23 @@ pub(crate) mod tests {
         let stacked = "tmpfs /run tmpfs rw 0 0\n/dev/sda1 /run ext4 rw 0 0\n";
         assert_eq!(fs_type(stacked, Path::new("/run/x")), Some("ext4"));
         assert_eq!(fs_type("", Path::new("/run/x")), None);
+    }
+
+    #[test]
+    fn m17_mqtt_commands_need_exactly_one() {
+        // Off unless the evaluation sets the variable to 1 (#819).
+        assert!(m17_mqtt_commands(Some("1")));
+        assert!(m17_mqtt_commands(Some(" 1\n")));
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("yes"),
+            Some("11"),
+        ] {
+            assert!(!m17_mqtt_commands(value), "{value:?}");
+        }
     }
 }
 

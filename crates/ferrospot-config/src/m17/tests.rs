@@ -76,6 +76,24 @@ fn the_control_service_is_on_and_private_to_the_ferrospot_user() {
 }
 
 #[test]
+fn mqtt_link_commands_are_off_unless_an_evaluation_asks() {
+    // FerroSpot links over the socket; upstream's MQTT commands would let
+    // anything that may publish on the broker change the link (#819).
+    let ini = m17_gateway_ini(&example(), &rt()).unwrap().unwrap();
+    assert!(
+        ini.contains("LogLevel=INFO\nCommands=false\n\n[Control]"),
+        "{ini}"
+    );
+    let mut on = rt();
+    on.m17_mqtt_commands = true;
+    let ini = m17_gateway_ini(&example(), &on).unwrap().unwrap();
+    assert!(
+        ini.contains("LogLevel=INFO\nCommands=true\n\n[Control]"),
+        "{ini}"
+    );
+}
+
+#[test]
 fn sx1255_renders_m17_gateway_and_no_mmdvm_host() {
     let files = render_all(&example(), &rt()).unwrap();
     let names: Vec<_> = files.iter().map(|f| f.name).collect();
@@ -139,7 +157,7 @@ fn external_broker_uses_its_login_and_prefix() {
     let ini = m17_gateway_ini(&config, &rt()).unwrap().unwrap();
     assert!(ini.contains(
         "[MQTT]\nEnable=true\nHost=broker.example\nPort=1884\nAuth=true\nUsername=user\n\
-         Password=pass\nKeepalive=60\nName=hs1/m17-gateway\nLogLevel=INFO\n"
+         Password=pass\nKeepalive=60\nName=hs1/m17-gateway\nLogLevel=INFO\nCommands=false\n"
     ));
     if let Mqtt::External { username, .. } = &mut config.mqtt {
         *username = None;
