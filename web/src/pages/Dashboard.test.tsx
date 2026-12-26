@@ -1307,9 +1307,13 @@ describe('Layout options: this hotspot’s default (#426 part B6)', () => {
   const DEFAULT = { version: 2, desktop: { items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] } }
   const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
   const options = () => screen.getByRole('button', { name: 'Layout options' })
-  /** The hotspot holds `def` as its default; a change answers `answer`. */
-  function hotspot(def: unknown, answer: number | 'offline' = 204) {
+  /** The hotspot holds `def` as its default; a change answers `answer`.
+   * `source`: what `/layout/default/source` says (else set here or built in). */
+  function hotspot(def: unknown, answer: number | 'offline' = 204, source?: object) {
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/layout/default/source') {
+        return Promise.resolve(Response.json(source ?? { source: def ? 'here' : 'built_in', path: null, problem: null }))
+      }
       if (url === '/api/v1/layout/default' && init?.method) {
         return answer === 'offline' ? Promise.reject(new TypeError('offline')) : Promise.resolve(new Response(null, { status: answer }))
       }
@@ -1409,6 +1413,46 @@ describe('Layout options: this hotspot’s default (#426 part B6)', () => {
     expect(changes(f).map(([, init]) => init!.method)).toEqual(['DELETE'])
     expect(options()).toHaveFocus()
     expect(toolbar().getByRole('status')).toHaveTextContent('The default is back to the built-in layout.')
+  })
+
+  it('names the config file the default comes from, and resets back to it (#426 part B6b)', async () => {
+    const file = { source: 'file', path: '/config/layout.json', problem: null }
+    hotspot(DEFAULT, 204, file)
+    let box = await open()
+    expect(box).toHaveTextContent('Current default: From the config file /config/layout.json')
+    expect(within(box).getByText('/config/layout.json').tagName).toBe('CODE')
+    expect(within(box).getByText('/config/layout.json')).toHaveAttribute('dir', 'ltr')
+    // Only a default set here can be reset.
+    expect(within(box).queryByRole('button', { name: 'Reset the default…' })).toBeNull()
+    cleanup()
+    resetLayoutSync()
+
+    // Set here over a usable file: a reset goes back to the file.
+    const f = hotspot(DEFAULT, 204, { ...file, source: 'here' })
+    box = await open()
+    expect(box).toHaveTextContent('Current default: Set here')
+    fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+    const ask = screen.getByRole('alertdialog', { name: "Reset the hotspot's default?" })
+    expect(ask).toHaveAccessibleDescription(
+      "The default goes back to the one in the hotspot's config file. Everyone without their own layout sees it the next time they load the page.",
+    )
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Reset the default' }))
+    })
+    expect(changes(f).map(([, init]) => init!.method)).toEqual(['DELETE'])
+    expect(toolbar().getByRole('status')).toHaveTextContent('The default is back to the config file.')
+  })
+
+  it('says when the config file isn’t used, with a way to System health', async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    hotspot(null, 204, { source: 'built_in', path: '/config/layout.json', problem: 'damaged' })
+    const box = await open()
+    expect(box).toHaveTextContent("Current default: Built-in. The config file isn't used: see System health.")
+    expect(box).not.toHaveTextContent('/config/layout.json')
+    fireEvent.click(within(box).getByRole('button', { name: 'System health' }))
+    expect(screen.queryByRole('dialog', { name: 'Layout options' })).toBeNull()
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
   })
 
   it('downloads the default as a file of its own', async () => {

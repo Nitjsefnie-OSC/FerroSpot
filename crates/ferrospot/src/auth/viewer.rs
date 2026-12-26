@@ -17,7 +17,9 @@
 //!
 //! `health` keeps `under_voltage` (#443): it tells only that the hotspot is a
 //! Raspberry Pi whose supply dipped, nothing about where it is or how it is
-//! set up, and a visitor told the hotspot is flaky deserves the reason.
+//! set up, and a visitor told the hotspot is flaky deserves the reason. Its
+//! `default_layout` (#426 part B6b) keeps the reason a configured layout
+//! file isn't used, and loses the file's path.
 
 use axum::Extension;
 use serde_json::Value;
@@ -67,11 +69,27 @@ pub fn redact_status(v: &mut Value) {
     }
 }
 
-/// The typed stream's `snapshot` data for a viewer: the status and GPS
-/// redacted, without the config status and logs.
+/// System health's `default_layout` (#426 part B6b) for a viewer: the
+/// reason only, not the path inside the container.
+pub fn redact_default_layout(v: &mut Value) {
+    remove(v, "path");
+}
+
+/// A `health` event's or snapshot part's data for a viewer.
+fn redact_health(v: &mut Value) {
+    if let Some(d) = v.get_mut("default_layout") {
+        redact_default_layout(d);
+    }
+}
+
+/// The typed stream's `snapshot` data for a viewer: the status, GPS and
+/// health redacted, without the config status and logs.
 pub fn redact_snapshot(v: &mut Value) {
     if let Some(status) = v.get_mut("status") {
         redact_status(status);
+    }
+    if let Some(health) = v.get_mut("health") {
+        redact_health(health);
     }
     if let Some(gps) = v.get_mut("gps") {
         crate::gps::redact(gps);
@@ -96,11 +114,15 @@ pub fn event_data(kind: Kind, data: &str) -> Option<String> {
     if kind == Kind::Gps {
         return Some(crate::gps::viewer_data(data));
     }
-    if kind != Kind::Modem {
+    if !matches!(kind, Kind::Modem | Kind::Health) {
         return Some(data.to_owned());
     }
     let mut v: Value = serde_json::from_str(data).unwrap_or_default();
-    redact_status(&mut v);
+    if kind == Kind::Health {
+        redact_health(&mut v);
+    } else {
+        redact_status(&mut v);
+    }
     Some(v.to_string())
 }
 
@@ -204,6 +226,17 @@ mod tests {
         assert_eq!(
             event_data(Kind::Health, &health.to_string()),
             Some(health.to_string())
+        );
+        // A default layout file that isn't used (#426 part B6b): the
+        // reason, not the path, in the event and in the snapshot.
+        let bad = json!({ "status": "ok", "default_layout": { "problem": "newer", "path": "/config/x.json" } });
+        let want = json!({ "status": "ok", "default_layout": { "problem": "newer" } }).to_string();
+        assert_eq!(event_data(Kind::Health, &bad.to_string()), Some(want));
+        let snap: Value =
+            serde_json::from_str(&snapshot_data(&json!({ "health": bad }).to_string())).unwrap();
+        assert_eq!(
+            snap["health"]["default_layout"],
+            json!({ "problem": "newer" })
         );
         let modem =
             json!({ "mode": "idle", "modem": status()["modem"], "station": status()["station"] });

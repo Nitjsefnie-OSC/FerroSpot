@@ -4,16 +4,16 @@
 //! layout.
 //!
 //! The file is read when FerroSpot starts and after each apply, never per
-//! request (NFR-1). A file that can't be used is logged once with the reason
-//! and skipped: the built-in layout is used instead, and the hotspot always
-//! starts.
+//! request (NFR-1). A file that can't be used is logged once, reported on
+//! System health (`/api/v1/health`'s `default_layout`) and skipped: the
+//! built-in layout is used instead, and the hotspot always starts.
 //! A default an admin sets in the web app (`default.json`) comes first.
 
 use std::io::Read as _;
 use std::path::Path;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Doc, VERSION, parse};
 
@@ -83,6 +83,15 @@ impl FileDefault {
     pub const fn problem(&self) -> Option<Problem> {
         match self {
             Self::Bad { problem, .. } => Some(*problem),
+            _ => None,
+        }
+    }
+
+    /// System health's `default_layout` (`{"problem", "path"}`) while the
+    /// file isn't used; viewers get it without the path.
+    pub fn health(&self) -> Option<Value> {
+        match self {
+            Self::Bad { path, problem } => Some(json!({ "problem": problem, "path": path })),
             _ => None,
         }
     }

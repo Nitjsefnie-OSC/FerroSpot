@@ -428,6 +428,23 @@
   font-size: var(--text-sm);
 }
 
+.dash-options-source code {
+  overflow-wrap: anywhere;
+}
+
+/* *System health* in the source line: a link in the sentence, a full-size
+   target. */
+.dash-options-link {
+  min-height: var(--target-min);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 /* Confirming a change of the hotspot's default: the Leave dialog's shape. */
 .overlay.dash-confirm-overlay {
   align-items: center;

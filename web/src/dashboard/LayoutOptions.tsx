@@ -69,11 +69,13 @@ function Options({
   onExport,
   onImport,
   onAsk,
+  onHealth,
 }: {
   admin: boolean
   onExport: (version: string, doc?: LayoutDoc | null) => void
   onImport: () => void
-  onAsk: (change: DefaultChange) => void
+  onAsk: (change: DefaultChange, toFile: boolean) => void
+  onHealth: () => void
 }) {
   const health = useHealth()
   const version = health.state === 'ok' ? health.data.version : ''
@@ -86,7 +88,7 @@ function Options({
       <button type="button" className="button ghost" onClick={onImport}>
         {t('dashboard.options.import')}
       </button>
-      {admin && <DefaultOptions onExport={(doc) => onExport(version, doc)} onAsk={onAsk} />}
+      {admin && <DefaultOptions onExport={(doc) => onExport(version, doc)} onAsk={onAsk} onHealth={onHealth} />}
     </>
   )
 }
@@ -134,7 +136,7 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
   }
   const auth = useAuth()
   const admin = auth.status === 'signed-in' && auth.user.role === 'admin'
-  const [asking, setAsking] = useState<DefaultChange | null>(null)
+  const [asking, setAsking] = useState<{ change: DefaultChange; toFile: boolean } | null>(null)
   const stopAsking = useCallback(() => setAsking(null), [])
   /** `doc`: the hotspot's default (`null`: the built-in layout). */
   const onExport = (version: string, doc?: LayoutDoc | null) => {
@@ -149,17 +151,25 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
     picker.current?.click()
   }
   // The popover goes first, so the dialog gives the focus back to the button.
-  const onAsk = (change: DefaultChange) => {
+  const onAsk = (change: DefaultChange, toFile: boolean) => {
     leave()
-    setAsking(change)
+    setAsking({ change, toFile })
   }
   const onConfirm = async () => {
-    const change = asking
+    const ask = asking
     setAsking(null)
-    if (change === 'set') share.changed(await setDefault(currentLayout()), t('dashboard.default.setDone'))
-    else share.changed(await resetDefault(), t('dashboard.default.resetDone', { source: t('dashboard.default.toBuiltIn') }))
+    if (ask?.change === 'set') share.changed(await setDefault(currentLayout()), t('dashboard.default.setDone'))
+    else {
+      const source = t(ask?.toFile ? 'dashboard.default.toFile' : 'dashboard.default.toBuiltIn')
+      share.changed(await resetDefault(), t('dashboard.default.resetDone', { source }))
+    }
   }
-  const options = <Options admin={admin} onExport={onExport} onImport={onImport} onAsk={onAsk} />
+  // *System health* in the source line (B6-28): the card, where the row is.
+  const onHealth = () => {
+    leave()
+    document.querySelector('[data-card="health"]')?.scrollIntoView({ block: 'nearest' })
+  }
+  const options = <Options admin={admin} onExport={onExport} onImport={onImport} onAsk={onAsk} onHealth={onHealth} />
   return (
     <div className="dash-options-wrap">
       <button type="button" className="button ghost" ref={share.opener} aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -190,7 +200,7 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
           if (file) void share.onFile(file)
         }}
       />
-      {asking && <DefaultConfirm change={asking} onCancel={stopAsking} onConfirm={() => void onConfirm()} />}
+      {asking && <DefaultConfirm change={asking.change} toFile={asking.toFile} onCancel={stopAsking} onConfirm={() => void onConfirm()} />}
     </div>
   )
 }

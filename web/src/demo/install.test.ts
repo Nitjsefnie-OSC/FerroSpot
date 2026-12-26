@@ -22,6 +22,7 @@ import {
   resetDemoSetupDraft,
   setDemoAuth,
   setDemoFresh,
+  setDemoLayoutFile,
   setDemoStall,
 } from './install.ts'
 import { decodeServiceRuns, decodeServices } from '../decode.ts'
@@ -117,6 +118,24 @@ describe('demo dashboard layouts (#296)', () => {
     expect(demoResponse('GET', '/api/v1/me/layout').status).toBe(401)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{}').status).toBe(404)
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+  })
+
+  it('has a config file default with ?demo-layout-file, and a damaged one (#426 part B6b)', async () => {
+    const source = async () => demoResponse('GET', '/api/v1/layout/default/source').json()
+    expect(await source()).toEqual({ source: 'built_in', path: null, problem: null })
+    setDemoLayoutFile('')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual({ version: 2 })
+    expect(await source()).toEqual({ source: 'file', path: '/config/layout.json', problem: null })
+    demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 }))
+    expect((await source()).source).toBe('here')
+    resetDemoLayout()
+    setDemoLayoutFile('damaged')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+    expect(await source()).toEqual({ source: 'built_in', path: '/config/layout.json', problem: 'damaged' })
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged', path: '/config/layout.json' })
+    setDemoAuth('signed-out')
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged' })
+    expect(demoResponse('GET', '/api/v1/layout/default/source').status).toBe(401)
   })
 })
 
