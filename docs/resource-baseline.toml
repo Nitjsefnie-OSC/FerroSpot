@@ -139,7 +139,12 @@ image_gzip_bytes_armv7 = 48593101
 # never on a page load. No dependency added. Main measured 270938 here (8.4 %
 # over the old value); with the manifest, measured locally with
 # `scripts/size-check.sh web web/dist`: 305384.
-web_gzip_bytes = 305384
+# Raised by the M17 MQTT evaluation tile (#819, draft PR #828, evaluation on
+# rig-cm4 only): its component, requests and 18 messages, about 2.2 KiB
+# gzip. Main had already grown to 327.0 KiB (9.6 % over 305384) without a
+# baseline change, so this tile tipped it over 10 %. No dependency added.
+# Measured locally with `scripts/size-check.sh web web/dist`: 337132.
+web_gzip_bytes = 337132
 # Translations (docs/i18n.md, decision 75): each web/src/i18n/<lang>.json is
 # its own chunk, assets/i18n-<lang>-<hash>.js, loaded only when that
 # language is shown. They are left out of web_gzip_bytes, so a new language
