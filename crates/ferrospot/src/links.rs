@@ -183,10 +183,10 @@ pub enum Plan {
     /// Run `call` on a blocking thread, for a gateway with its own control
     /// protocol (D-Star's remote control over UDP). `what` names the change
     /// for the audit line and the answer; `call` returns what to run on the
-    /// feed afterwards (the new link state), or a sentence for the user.
+    /// feed afterwards (the new link state), or why not.
     Call {
         what: String,
-        call: Box<dyn FnOnce() -> Result<Then, String> + Send>,
+        call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
     },
 }
 
@@ -220,6 +220,12 @@ pub trait Provider: Sync {
     fn call_mode(&self) -> &'static str;
     /// Whether the mode is on in `config`.
     fn enabled(&self, config: &Config) -> bool;
+    /// Whether its gateway holds a change until no call is on air (M17,
+    /// #819): a live change then needs no `confirm`, since it cuts nothing
+    /// off.
+    fn holds_until_idle(&self) -> bool {
+        false
+    }
     /// What it can do with this config (only asked while it is enabled).
     fn capabilities(&self, ctx: &Context<'_>) -> Capabilities;
     /// Its link state, from the live snapshot.
@@ -391,7 +397,7 @@ pub(crate) async fn run(
         let reason = caps.reason.as_deref().unwrap_or(NO_CONFIG);
         return refuse(StatusCode::CONFLICT, reason);
     }
-    if caps.how == How::Live && !request.confirm {
+    if caps.how == How::Live && !request.confirm && !provider.holds_until_idle() {
         let busy = state.feed.busy_modes(crate::apply::idle::HANG_TIME);
         if busy.contains(provider.call_mode()) {
             let answer = json!({
@@ -463,14 +469,14 @@ pub(super) async fn run_call(
     provider: &dyn Provider,
     request: &LinkRequest,
     what: String,
-    call: Box<dyn FnOnce() -> Result<Then, String> + Send>,
+    call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
 ) -> Response {
     let done = tokio::task::spawn_blocking(call)
         .await
-        .unwrap_or_else(|_| Err(CALL_FAILED.to_owned()));
+        .unwrap_or_else(|_| Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CALL_FAILED)));
     let then = match done {
         Ok(then) => then,
-        Err(message) => return refuse(StatusCode::SERVICE_UNAVAILABLE, &message),
+        Err(r) => return refuse(r.status, &r.message),
     };
     then(&state.feed);
     let audit = format!(

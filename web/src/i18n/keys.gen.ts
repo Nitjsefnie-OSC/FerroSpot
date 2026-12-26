@@ -419,6 +419,7 @@ export interface Messages {
   'links.m17.badModule': Record<never, never>
   'links.m17.find': Record<never, never>
   'links.m17.how': Record<never, never>
+  'links.m17.howLive': Record<never, never>
   'links.m17.link': Record<never, never>
   'links.m17.linkTo': { target: string | number }
   'links.m17.linkedNow': { target: string | number }

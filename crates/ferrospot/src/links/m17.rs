@@ -1,23 +1,40 @@
-//! M17 link control (#273, decision 78): m17-gateway has no command topic
-//! (#280), so linking sets `[m17] reflector` and `module` in the config and
-//! m17-gateway restarts with it once no call is on air (the restart gate,
-//! #179): [`How::Restart`], "applies after a short restart".
+//! M17 link control (#273, decision 78).
+//!
+//! - **Live** ([`How::Live`], #819): while m17-gateway's control service
+//!   (FerroSpot's patch 0002) answers on the socket the rendered INI names,
+//!   a change goes to it ([`control`]): no restart, the modem stays open,
+//!   and m17-gateway itself holds the change until no call is on air. It
+//!   isn't saved: `[m17] reflector` and `module` stay the startup link.
+//! - **Restart** ([`How::Restart`], the fallback): linking sets `[m17]
+//!   reflector` and `module` in the config and m17-gateway restarts with it
+//!   once no call is on air (the restart gate, #179).
 //!
 //! The target is `<reflector> <module>` as m17-gateway's `/INFO` says it,
 //! e.g. `M17-M17 C`: a reflector from `M17Hosts.txt` and a module `A`-`Z`.
-//! Unlinking clears both, so the hotspot runs RF only. The result arrives as
-//! m17-gateway's own `link` messages in the feed (#275).
+//! Unlinking leaves the hotspot RF only. The result arrives as m17-gateway's
+//! own `link` messages in the feed (#275; reason `remote` for a live change).
+
+use std::path::PathBuf;
 
 use axum::http::StatusCode;
-use ferrospot_config::m17::{self, M17_HOSTS_FILE, M17Reflector};
+use ferrospot_config::m17::{self, M17_GATEWAY_INI, M17_HOSTS_FILE, M17Reflector};
 use ferrospot_config::model::Config;
 use ferrospot_config::own_hosts::{m17_hosts, parse_m17};
 use serde_json::{Value, json};
 
-use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal};
+use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then};
 use crate::feed::Snapshot;
 
+pub(super) mod control;
+
 pub struct M17;
+
+/// m17-gateway's control socket, when the rendered INI turns the service on
+/// and it answers: the live path. `None` is the restart path.
+fn live(ctx: &Context<'_>) -> Option<PathBuf> {
+    let ini = std::fs::read_to_string(ctx.paths.rendered_dir.join(M17_GATEWAY_INI)).ok()?;
+    control::socket_in(&ini).filter(|s| control::answers(s))
+}
 
 /// The snapshot field the M17 feed (#275) keeps m17-gateway's link in.
 const STATE_FIELD: &str = "m17_gateway";
@@ -35,6 +52,13 @@ impl Provider for M17 {
         m17::enabled(config)
     }
 
+    fn holds_until_idle(&self) -> bool {
+        // m17-gateway waits for the channel to be clear itself, and the
+        // restart path waits for the call to end (#179): a change never
+        // cuts a call off.
+        true
+    }
+
     fn capabilities(&self, ctx: &Context<'_>) -> Capabilities {
         let (reflectors, own) = listed(
             parse_m17(&ctx.config.hostfiles.own.m17).unwrap_or_default(),
@@ -44,7 +68,11 @@ impl Provider for M17 {
         // holds (decision 98); a viewer has no picker to tag anyway.
         let own = if ctx.viewer { Vec::new() } else { own };
         Capabilities {
-            how: How::Restart,
+            how: if live(ctx).is_some() {
+                How::Live
+            } else {
+                How::Restart
+            },
             reason: None,
             actions: vec![Action::Link, Action::Unlink],
             targets: json!({
@@ -78,6 +106,24 @@ impl Provider for M17 {
             Action::Unlink => None,
             Action::Link => Some(target(ctx, request.target.as_deref().unwrap_or(""))?),
         };
+        if let Some(socket) = live(ctx) {
+            let what = link.as_ref().map_or_else(
+                || "unlink, live when idle".to_owned(),
+                |(r, m)| format!("link to {r} {m}, live when idle"),
+            );
+            return Ok(Plan::Call {
+                what,
+                call: Box::new(move || {
+                    match &link {
+                        Some((r, m)) => control::link(&socket, r, m)?,
+                        None => control::unlink(&socket)?,
+                    }
+                    // The result comes as m17-gateway's `link` message.
+                    let then: Then = Box::new(|_| {});
+                    Ok(then)
+                }),
+            });
+        }
         let toml = m17::with_link(
             ctx.config_text,
             link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),

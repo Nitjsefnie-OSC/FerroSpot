@@ -475,3 +475,46 @@ describe('a call on air', () => {
     expect(hold?.signal?.aborted).toBe(true)
   })
 })
+
+describe('live link control (#819)', () => {
+  const live = { body: { mode: 'm17', action: 'link', how: 'live', sent: ['link to M17-XOR A, live when idle'] }, status: 202 }
+
+  it('says a live change is not saved, and offers Unlink while the stream shows a link the config lacks', async () => {
+    providers = [provider({ how: 'live' }, { current: { reflector: null, module: null } })]
+    conn.snapshot = { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'established' }, last_heard: [] }
+    ui()
+    await reflector()
+    expect(screen.getByTestId('link-help-m17')).toHaveTextContent("It isn't saved")
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+  })
+
+  it('sends a change again when only the config names it, since the live link differs', async () => {
+    providers = [provider({ how: 'live' })]
+    conn.snapshot = { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] }
+    replies = [live]
+    ui()
+    type(await reflector(), 'M17-DEMO C')
+    submit()
+    await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
+  })
+
+  it('waits for a call without giving up or offering Stop waiting, then reports the link', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    vi.useFakeTimers()
+    feed(rerender, { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [onAir] })
+    expect(progress()).toHaveTextContent('Waiting for the call on M17 to end.')
+    expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
+    act(() => void vi.advanceTimersByTime(M17_SETTLE_MS * 3))
+    expect(progress()).not.toHaveAttribute('data-phase', 'failed')
+    // The call ends; m17-gateway switches (`remote`), then the reflector answers.
+    feed(rerender, { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'remote' }, last_heard: [] })
+    expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+  })
+})

@@ -4,7 +4,9 @@
 // (`POST /api/v1/links/m17`), so the panel says so before it acts, sends
 // nothing that would restart it for no change, and tells the result from
 // the live stream. While an M17 call is on air the hotspot holds the
-// request; *Stop waiting* ends it, and nothing is changed. The rules
+// request; *Stop waiting* ends it, and nothing is changed. On a hotspot
+// whose m17-gateway changes links live (`how: live`, #819) nothing restarts
+// or is saved, and m17-gateway itself holds the change for a call. The rules
 // (matching, checking, what counts as linked) are `m17.ts`.
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { feedSlice, useFeedSlice } from '../connection.ts'
@@ -73,17 +75,32 @@ export default function M17Control({ provider }: { provider: Provider }) {
   // The stream says when m17-gateway has done it (state adjusted while
   // rendering, as in the YSF control); give up after a while.
   const settling = phase.kind === 'settling' ? phase : undefined
+  // Live (#819): m17-gateway changes the link without a restart, holding
+  // the change itself until no call is on air; nothing is saved.
+  const live = provider.how === 'live'
+  const callOnAir = feed?.last_heard?.some((c) => c.mode === provider.callMode && c.state === 'start') ?? false
+  // A live change held for a call isn't late: wait for the call.
+  const heldLive = live && settling !== undefined && callOnAir
   if (settling?.until(link)) {
     setPhase({ kind: 'done', text: settling.done })
     // Linked: the field is free for the next reflector.
     if (settling.failed) setReflector('')
   } else if (settling?.failed?.(link)) setPhase({ kind: 'failed', text: failedText(link) })
+  // Once the call has ended, m17-gateway gets the full time to report.
+  const wasHeld = useRef(false)
   useEffect(() => {
-    if (!settling) return
+    if (heldLive) wasHeld.current = true
+    else if (wasHeld.current) {
+      wasHeld.current = false
+      setPhase((p) => (p.kind === 'settling' ? { ...p, started: Date.now() } : p))
+    }
+  }, [heldLive])
+  useEffect(() => {
+    if (!settling || heldLive) return
     const left = Math.max(0, settling.started + M17_SETTLE_MS - Date.now())
     const timer = setTimeout(() => setPhase({ kind: 'failed', text: <ProblemText text={t('links.noChange', { logs: logsPlace() })} /> }), left)
     return () => clearTimeout(timer)
-  }, [settling])
+  }, [settling, heldLive])
   // A request still held when the panel goes away is ended: nothing changes.
   useEffect(() => () => request.current?.abort(), [])
   // *Stop waiting* leaves with the button that had focus: hand it to Link.
@@ -95,8 +112,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
   }, [phase.kind])
 
   const busy = phase.kind === 'sending' || phase.kind === 'settling'
-  const callOnAir = feed?.last_heard?.some((c) => c.mode === provider.callMode && c.state === 'start') ?? false
-  const waitingForCall = phase.kind === 'sending' && callOnAir
+  const waitingForCall = (phase.kind === 'sending' && callOnAir) || heldLive
   const noList = list.length === 0
   const matches = matchReflectors(list, reflector, M17_MAX_RESULTS, own)
   const selected = listedReflector(list, reflector)
@@ -143,8 +159,10 @@ export default function M17Control({ provider }: { provider: Provider }) {
     }
     setInvalid(undefined)
     const { target } = check
-    // Linked to it already: a restart would take M17 off the air for nothing.
-    if (alreadyLinked(current, check.reflector, check.module) && linkedTo(link, check.reflector, check.module)) {
+    // Linked to it already: a restart would take M17 off the air for nothing,
+    // and a live change would only announce it again. Live, the link isn't
+    // the saved one, so only the stream counts.
+    if ((live || alreadyLinked(current, check.reflector, check.module)) && linkedTo(link, check.reflector, check.module)) {
       setPhase({ kind: 'done', text: tRich('links.m17.already', { target: name(target) }) })
       return
     }
@@ -301,12 +319,14 @@ export default function M17Control({ provider }: { provider: Provider }) {
           {/* One piece of text, so the button's gap doesn't split the sentence. */}
           <span>{check.ok ? tRich('links.m17.linkTo', { target: name(check.target) }) : t('links.m17.link')}</span>
         </button>
-        {current && (
+        {(live ? !notLinked(link) : current) && (
           <button type="button" className="button" disabled={busy} aria-describedby={describedBy} onClick={unlink}>
             {t('links.m17.unlink')}
           </button>
         )}
-        {waitingForCall && (
+        {/* A held restart-based request can be dropped; a live one is
+            already with m17-gateway. */}
+        {waitingForCall && phase.kind === 'sending' && (
           <button type="button" className="button" onClick={stopWaiting}>
             {t('links.m17.stopWaiting')}
           </button>
@@ -317,7 +337,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
         {waitingForCall ? t('links.m17.waitingCall') : phase.kind !== 'idle' && phase.text}
       </p>
       <HelpDetails testId="link-help-m17">
-        <p>{t('links.m17.how')}</p>
+        <p>{live ? t('links.m17.howLive') : t('links.m17.how')}</p>
       </HelpDetails>
     </form>
   )

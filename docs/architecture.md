@@ -472,8 +472,10 @@ as `ferrospot::audit` (mode, action, target, slot, what was sent) until the
 audit log of #183.
 
 **Capabilities.** `how` is `live` (a remote command to the running gateway:
-no restart), `restart` (a config change applied when idle, the gateway
-restarts) or `unavailable` (`reason` says why in plain words: no config, mode
+no restart; M17 while m17-gateway's control socket answers, decision 135,
+where m17-gateway holds the change until no call is on air, so no `confirm`
+is asked for and nothing is saved), `restart` (a config change applied when
+idle, the gateway restarts) or `unavailable` (`reason` says why in plain words: no config, mode
 off, an external broker, no rule to change). `actions` lists what `POST`
 takes. `targets` is mode-specific, for the UI's picker. `parrot` says how to
 run an echo test, or is missing.

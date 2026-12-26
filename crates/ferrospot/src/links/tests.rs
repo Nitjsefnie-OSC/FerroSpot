@@ -1595,3 +1595,110 @@ async fn m17_links_to_a_reflector_of_your_own() {
         .collect();
     assert_eq!(replaces, [&json!(false), &json!(true), &json!(false)]);
 }
+
+/// A short socket path of its own (a Unix socket path has at most 107
+/// bytes, more than a test's temporary layout leaves).
+fn m17_socket(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("fsp-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("c.sock");
+    let _ = std::fs::remove_file(&socket);
+    socket
+}
+
+/// The rendered INI with m17-gateway's control service on `socket`.
+fn m17_control_ini(bed: &Bed, socket: &std::path::Path) {
+    std::fs::create_dir_all(&bed.t.paths.rendered_dir).unwrap();
+    std::fs::write(
+        bed.t.paths.rendered_dir.join("m17-gateway.ini"),
+        format!(
+            "[Reflector]\nName=M17-M17\n\n[Control]\nEnable=true\nSocket={}\nMode=0600\n",
+            socket.display()
+        ),
+    )
+    .unwrap();
+}
+
+/// While the control service answers (#819), M17 is live: a change goes to
+/// it, held by m17-gateway until the channel is clear, and the config (the
+/// startup link) stays as it is. Nothing restarts.
+#[tokio::test]
+async fn m17_links_and_unlinks_live_through_the_control_service() {
+    let linked = sx1255_linked();
+    let bed = Bed::new("links-m17-live", &linked).await;
+    std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
+    let socket = m17_socket("m17live");
+    m17_control_ini(&bed, &socket);
+    // The INI names it, but nothing answers yet: the restart path.
+    assert_eq!(
+        provider(&bed.list().await, "m17")["capabilities"]["how"],
+        "restart"
+    );
+    let fake = m17::control::fake::serve(&socket, 202, "{}");
+    let m17 = provider(&bed.list().await, "m17").clone();
+    assert_eq!(m17["capabilities"]["how"], "live");
+    // An anonymous viewer's answer never holds the socket.
+    assert!(!m17.to_string().contains(socket.to_str().unwrap()));
+
+    // A call on air needs no confirm: m17-gateway waits for it to end.
+    bed.feed.apply(
+        "m17-gateway",
+        br#"{"M17":{"timestamp":"t1","src_callsign":"N0CALL","dst_callsign":"M17-M17 C","source":"rf","action":"start","traffic_type":"audio","can":0}}"#,
+        "t1",
+    );
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "m17-xor a"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["how"], "live");
+    let (status, body) = bed.post("m17", json!({"action": "unlink"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let got = fake.got.lock().unwrap().clone();
+    assert_eq!(got.len(), 2, "{got:?}");
+    let put: Value = serde_json::from_str(got[0].strip_prefix("PUT /v1/link ").unwrap()).unwrap();
+    assert_eq!(
+        put,
+        json!({ "reflector": "M17-XOR", "module": "A", "when": "idle" })
+    );
+    assert_eq!(got[1], "DELETE /v1/link ");
+    // Not saved: the startup link is unchanged.
+    assert_eq!(
+        std::fs::read_to_string(&bed.t.paths.config).unwrap(),
+        linked
+    );
+    // FerroSpot still checks the target first: nothing is sent for one
+    // that isn't listed.
+    let (status, _) = bed
+        .post("m17", json!({"action": "link", "target": "M17-NOPE C"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(fake.got.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+/// m17-gateway's own refusal (its list changed since FerroSpot read it) is
+/// the user's to fix, and changes nothing.
+#[tokio::test]
+async fn m17_live_refusals_are_the_users_to_fix() {
+    let bed = Bed::new("links-m17-live-no", &sx1255_linked()).await;
+    std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
+    let socket = m17_socket("m17refuse");
+    m17_control_ini(&bed, &socket);
+    let _fake = m17::control::fake::serve(
+        &socket,
+        404,
+        r#"{"error":{"code":"unknown_reflector","message":"reflector M17-XOR not found"}}"#,
+    );
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was changed"),
+        "{body}"
+    );
+    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}

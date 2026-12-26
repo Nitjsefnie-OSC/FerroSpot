@@ -46,9 +46,12 @@ pub fn dstar_repeater(config: &Config) -> String {
 
 const NO_PASSWORD: &str = "The D-Star gateway's control password is missing, so nothing was changed. Restart the FerroSpot container to create it, then try again.";
 
-fn failed(e: &crate::dstar::remote::Error) -> String {
-    format!(
-        "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+fn failed(e: &crate::dstar::remote::Error) -> Refusal {
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+        ),
     )
 }
 
@@ -116,7 +119,7 @@ impl Provider for Dstar {
 }
 
 /// Carry the change out and read the links back.
-fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, String> {
+fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, Refusal> {
     if let Some(t) = target {
         remote.link(rpt, t).map_err(|e| failed(&e))?;
     } else {
