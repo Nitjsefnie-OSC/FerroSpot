@@ -15,7 +15,7 @@ import CallsHead from '../activity/CallsHead.tsx'
 import HeartbeatBar from '../activity/HeartbeatBar.tsx'
 import { t } from '../i18n/index.ts'
 import { isKerchunk, liveFirst } from '../activity/noise.ts'
-import { cardRows, thresholdText, useClock, useDisplayPrefs } from '../prefs/display.ts'
+import { cardRows, sizedRows, thresholdText, useClock, useDisplayPrefs } from '../prefs/display.ts'
 import {
   age,
   callBer,
@@ -59,7 +59,7 @@ import {
 import { direction, statusBarModel } from '../statusBar.ts'
 import { useNow } from '../ticker.ts'
 import { useCardCollapse } from './collapse.ts'
-import type { Variant } from './layout.ts'
+import type { CardSize, Variant } from './layout.ts'
 import { healthPill, modePills, networkPills, radioLine, servicePills, type SummaryPill } from './summaries.ts'
 import {
   ACTIVITY_FIELDS,
@@ -382,9 +382,13 @@ export function ActivityCard({
   history,
   knownSince,
   counts,
+  size = 'normal',
 }: {
   feed: FeedOf<Fields<typeof ACTIVITY_FIELDS>>
   variant?: Variant
+  /** Its height on the pager (#811): Compact is the last 3 calls alone;
+   * Tall twice the rows, at most 20. */
+  size?: CardSize
   stale?: boolean
   /** The kept history (activity/history.ts), for a heartbeat bar that
    * reaches further back than the feed's recent calls. */
@@ -401,7 +405,8 @@ export function ActivityCard({
   const [open, setOpen] = useState<Call | null>(null)
   const close = useCallback(() => setOpen(null), [])
   const [prefs] = useDisplayPrefs()
-  const rows = cardRows(prefs.rows, variant)
+  const compact = size === 'compact'
+  const rows = sizedRows(cardRows(prefs.rows, variant), size)
   // Kerchunks are always left out here (#178); the heartbeat bar dims them.
   const matching = calls.filter((c) => filter === 'all' || c.source === filter)
   const kept = matching.filter((c) => !isKerchunk(c, prefs.kerchunkS))
@@ -426,11 +431,13 @@ export function ActivityCard({
         <p className="empty">Radio activity shows here once the live feed reconnects.</p>
       ) : (
         <>
-          <HeartbeatBar
-            calls={history ?? calls}
-            knownSince={history ? knownSince : undefined}
-            counts={history ? counts : undefined}
-          />
+          {!compact && (
+            <HeartbeatBar
+              calls={history ?? calls}
+              knownSince={history ? knownSince : undefined}
+              counts={history ? counts : undefined}
+            />
+          )}
           {variant === 'full' && (
           <div className="chips" role="group" aria-label="Source">
             {FILTERS.map(([id, label]) => (
@@ -456,15 +463,15 @@ export function ActivityCard({
             // The box is what the list's columns follow on the grid (#426):
             // a wide card shows the target and source too.
             <div className="calls-box">
-              <CallsHead id={headId} className="calls-head" />
-              <ul className="calls" data-testid="last-heard" aria-describedby={headId}>
+              {!compact && <CallsHead id={headId} className="calls-head" />}
+              <ul className="calls" data-testid="last-heard" aria-describedby={compact ? undefined : headId}>
                 {shown.map((c, i) => (
                   <CallRow key={keys[i]} call={c} live={live} onOpen={setOpen} />
                 ))}
               </ul>
             </div>
           )}
-          {hidden > 0 && (
+          {hidden > 0 && !compact && (
             <p className="detail kerchunk-note" data-testid="kerchunks-hidden">
               <Link to="/activity?kerchunks=show">
                 {t('dashboard.lastHeard.kerchunksHidden', { hidden, threshold: thresholdText(prefs.kerchunkS) })}

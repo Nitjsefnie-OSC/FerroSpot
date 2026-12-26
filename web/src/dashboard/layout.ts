@@ -45,8 +45,9 @@ export interface CardSpec {
   variants: { phone: Variant | null; tablet: Variant | null; desktop: Variant }
   /** Share of a phone page it takes (a page holds PAGE_CAPACITY). */
   phoneSize: number
-  /** The sizes it offers on the pager besides Normal (#811). The cards
-   * still draw Normal at every size until #811 parts B and C. */
+  /** The sizes it offers on the pager besides Normal (#811), each drawn by
+   * the card (dashboard/live.tsx). A card that offers none has no size
+   * control. #811 part C adds Now, Radio, Networks and Services. */
   sizes?: readonly Exclude<CardSize, 'normal'>[]
   /** An optional card: shown only while `needs` holds. While it doesn't,
    * the card isn't drawn or offered and keeps its place in the layout, and
@@ -55,12 +56,7 @@ export interface CardSpec {
 }
 
 export const CARDS: Readonly<Record<CardId, CardSpec>> = {
-  now: {
-    title: 'Now',
-    variants: { phone: 'compact', tablet: 'full', desktop: 'full' },
-    phoneSize: 2,
-    sizes: ['compact', 'tall'],
-  },
+  now: { title: 'Now', variants: { phone: 'compact', tablet: 'full', desktop: 'full' }, phoneSize: 2 },
   activity: {
     title: 'Activity',
     variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
@@ -68,25 +64,10 @@ export const CARDS: Readonly<Record<CardId, CardSpec>> = {
     sizes: ['compact', 'tall'],
   },
   // The radio's facts fill a phone page; Modes and Networks share the next.
-  radio: {
-    title: 'Radio',
-    variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
-    phoneSize: 2,
-    sizes: ['compact', 'tall'],
-  },
+  radio: { title: 'Radio', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
   modes: { title: 'Modes', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 1 },
-  networks: {
-    title: 'Networks',
-    variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
-    phoneSize: 1,
-    sizes: ['compact'],
-  },
-  services: {
-    title: 'Services',
-    variants: { phone: null, tablet: 'compact', desktop: 'full' },
-    phoneSize: 2,
-    sizes: ['compact'],
-  },
+  networks: { title: 'Networks', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 1 },
+  services: { title: 'Services', variants: { phone: null, tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
   health: { title: 'System health', variants: { phone: null, tablet: 'full', desktop: 'full' }, phoneSize: 2 },
   // The first optional card (#284).
   satellites: {

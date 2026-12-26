@@ -33,6 +33,36 @@ describe('SatellitesCard', () => {
     ])
   })
 
+  it('Compact: the fix, the satellites and the locator; the clock offset only while it is off (#811)', () => {
+    const { rerender } = render(<SatellitesCard gps={gps()} folded={false} toggle={() => {}} size="compact" />)
+    const card = screen.getByRole('region', { name: 'Satellites' })
+    expect(within(card).getByTestId('sat-fix')).toHaveTextContent('3D fix')
+    expect(within(card).getByTestId('sat-count')).toHaveTextContent('9 used, 14 visible')
+    expect(within(card).getByTestId('sat-locator')).toHaveTextContent('CN94ib')
+    for (const gone of ['sat-dop', 'sat-position', 'sat-clock', 'sky-plot', 'sat-table']) {
+      expect(within(card).queryByTestId(gone)).not.toBeInTheDocument()
+    }
+    expect(within(card).queryByText('No satellites reported yet.')).not.toBeInTheDocument()
+    // Compact never hides trouble: the same chip and words as Normal.
+    rerender(<SatellitesCard gps={gps({ clock: { offset_ms: 2400, warn: true } })} folded={false} toggle={() => {}} size="compact" />)
+    expect(screen.getByTestId('sat-clock')).toHaveTextContent('Off by 2.4 s')
+    expect(screen.getByTestId('sat-clock').querySelector('[data-tone="warn"]')).not.toBeNull()
+    // The waiting text is the same in every size.
+    rerender(<SatellitesCard gps={gps({ connection: undefined })} folded={false} toggle={() => {}} size="compact" />)
+    expect(screen.getByText('Waiting for gpsd.')).toBeInTheDocument()
+  })
+
+  it('Tall: the satellite list open, still a disclosure; Normal keeps it closed (#811)', () => {
+    const { rerender } = render(<SatellitesCard gps={gps()} folded={false} toggle={() => {}} size="tall" />)
+    const list = () => screen.getByTestId('sat-table').closest('details')!
+    expect(list()).toHaveAttribute('open')
+    expect(screen.getByTestId('sky-plot')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Satellite list'))
+    expect(list()).not.toHaveAttribute('open')
+    rerender(<SatellitesCard gps={gps()} folded={false} toggle={() => {}} />)
+    expect(list()).not.toHaveAttribute('open')
+  })
+
   it("gives a visitor the grid square's centre, or nothing", () => {
     const viewer = gps({ fix: { ...WIRE.fix, lat: undefined, lon: undefined } })
     const { rerender } = render(<SatellitesCard gps={viewer} folded={false} toggle={() => {}} />)

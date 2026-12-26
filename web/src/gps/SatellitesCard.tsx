@@ -7,6 +7,7 @@
 import { memo, useId } from 'react'
 import { t } from '../i18n/index.ts'
 import { useCardCollapse } from '../dashboard/collapse.ts'
+import type { CardSize } from '../dashboard/layout.ts'
 import Pill from '../tiles/Pill.tsx'
 import StatusChip from '../tiles/StatusChip.tsx'
 import Tile from '../tiles/Tile.tsx'
@@ -95,11 +96,12 @@ function SkyPlot({ satellites }: { satellites: readonly Satellite[] }) {
   )
 }
 
-function SatelliteTable({ satellites }: { satellites: readonly Satellite[] }) {
+/** `open`: drawn open (the Tall card, #811), and still a disclosure. */
+function SatelliteTable({ satellites, open }: { satellites: readonly Satellite[]; open: boolean }) {
   const sorted = [...satellites].sort((a, b) => Number(b.used) - Number(a.used) || b.el - a.el)
   const id = useId()
   return (
-    <details className="sat-list">
+    <details className="sat-list" open={open}>
       <summary id={`${id}-list`}>{t('gps.card.list')}</summary>
       {/* Scrolls sideways in a narrow card: named and reachable by keyboard. */}
       <div className="table-scroll" role="region" aria-labelledby={`${id}-list`} tabIndex={0} data-testid="sat-table-scroll">
@@ -145,12 +147,28 @@ function position(gps: Gps): string {
 
 const dop = (n: number | undefined) => (n === undefined ? '—' : n.toFixed(1))
 
-export function SatellitesCard({ gps, folded, toggle }: { gps: Gps; folded: boolean; toggle: () => void }) {
+/** `size` is its height on the pager (#811): Compact is the fix, the
+ * satellites and the locator, plus the clock offset while it is off; Tall
+ * opens the satellite list. */
+export function SatellitesCard({
+  gps,
+  folded,
+  toggle,
+  size = 'normal',
+}: {
+  gps: Gps
+  folded: boolean
+  toggle: () => void
+  size?: CardSize
+}) {
   const f = gps.fix
   const status = fixStatus(gps)
   const pill = fixPill(gps)
   const clock = clockStatus(gps)
   const sats = gps.satellites ?? []
+  const compact = size === 'compact'
+  // Compact never hides trouble (#811 criteria line 2).
+  const showClock = !compact || clock.tone === 'warn' || clock.tone === 'error'
   return (
     <Tile
       id="satellites"
@@ -164,7 +182,11 @@ export function SatellitesCard({ gps, folded, toggle }: { gps: Gps; folded: bool
         <p className="empty">{t('gps.card.waiting')}</p>
       ) : (
         <div className="sky-card">
-          {sats.length > 0 ? <SkyPlot satellites={sats} /> : <p className="empty sky-empty">{t('gps.card.noSky')}</p>}
+          {compact ? null : sats.length > 0 ? (
+            <SkyPlot satellites={sats} />
+          ) : (
+            <p className="empty sky-empty">{t('gps.card.noSky')}</p>
+          )}
           <dl className="facts">
             <div className="fact">
               <dt>{t('gps.card.fix')}</dt>
@@ -174,12 +196,14 @@ export function SatellitesCard({ gps, folded, toggle }: { gps: Gps; folded: bool
               <dt>{t('gps.card.satellites')}</dt>
               <dd data-testid="sat-count">{t('gps.card.satellitesValue', { used: f?.used ?? 0, visible: f?.visible ?? 0 })}</dd>
             </div>
-            <div className="fact">
-              <dt>{t('gps.card.dop')}</dt>
-              <dd className="mono" data-testid="sat-dop">
-                {dop(f?.hdop)} / {dop(f?.pdop)}
-              </dd>
-            </div>
+            {!compact && (
+              <div className="fact">
+                <dt>{t('gps.card.dop')}</dt>
+                <dd className="mono" data-testid="sat-dop">
+                  {dop(f?.hdop)} / {dop(f?.pdop)}
+                </dd>
+              </div>
+            )}
             {gps.location?.locator && (
               <div className="fact">
                 <dt>{t('gps.card.locator')}</dt>
@@ -188,21 +212,25 @@ export function SatellitesCard({ gps, folded, toggle }: { gps: Gps; folded: bool
                 </dd>
               </div>
             )}
-            <div className="fact" data-fact="position">
-              <dt>{t('gps.card.position')}</dt>
-              <dd data-testid="sat-position" className="mono">
-                <bdi>{position(gps)}</bdi>
-              </dd>
-            </div>
-            <div className="fact" data-fact="clock">
-              <dt>{t('gps.card.clock')}</dt>
-              <dd data-testid="sat-clock">
-                <StatusChip tone={clock.tone} text={clock.text} />
-                {clock.detail && <span className="detail">{clock.detail}</span>}
-              </dd>
-            </div>
+            {!compact && (
+              <div className="fact" data-fact="position">
+                <dt>{t('gps.card.position')}</dt>
+                <dd data-testid="sat-position" className="mono">
+                  <bdi>{position(gps)}</bdi>
+                </dd>
+              </div>
+            )}
+            {showClock && (
+              <div className="fact" data-fact="clock">
+                <dt>{t('gps.card.clock')}</dt>
+                <dd data-testid="sat-clock">
+                  <StatusChip tone={clock.tone} text={clock.text} />
+                  {clock.detail && <span className="detail">{clock.detail}</span>}
+                </dd>
+              </div>
+            )}
           </dl>
-          {sats.length > 0 && <SatelliteTable satellites={sats} />}
+          {sats.length > 0 && !compact && <SatelliteTable satellites={sats} open={size === 'tall'} />}
         </div>
       )}
     </Tile>
@@ -215,12 +243,12 @@ const WAITING: Gps = { enabled: true, sky_card: true, precision: 'grid6' }
 
 /** The card with its data, folded like the other cards. Renders only for
  * `gps` and fold changes. */
-function LiveSatellites() {
+function LiveSatellites({ size }: { size?: CardSize }) {
   const gps = useGps() ?? WAITING
   const { collapsed, toggle } = useCardCollapse('satellites')
   return (
     <TileBoundary title={t('gps.card.title')} resetKey={gps}>
-      <SatellitesCard gps={gps} folded={collapsed} toggle={toggle} />
+      <SatellitesCard gps={gps} folded={collapsed} toggle={toggle} size={size} />
     </TileBoundary>
   )
 }
