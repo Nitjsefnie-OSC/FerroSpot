@@ -1188,7 +1188,8 @@ describe('desktop layout manager', () => {
 
 })
 
-describe('Layout options: export (#426 part B6)', () => {
+describe('Layout options: export and import (#426 part B6)', () => {
+  const titles = () => [...document.querySelectorAll('.card-slot h2')].map((h) => h.textContent)
   const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
   const options = () => screen.getByRole('button', { name: 'Layout options' })
   const open = () => {
@@ -1197,6 +1198,15 @@ describe('Layout options: export (#426 part B6)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     fireEvent.click(options())
   }
+  /** Choose `text` in the file picker. */
+  const choose = async (text: string) => {
+    const file = new File([text], 'layout.json', { type: 'application/json' })
+    Object.defineProperty(file, 'text', { value: () => Promise.resolve(text) })
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('layout-import'), { target: { files: [file] } })
+    })
+  }
+  const RADIO_FIRST = JSON.stringify({ version: 2, desktop: { items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] } })
 
   it('sits between Reset layout and Done, and opens a popover that Escape or a click outside closes', () => {
     open()
@@ -1205,7 +1215,7 @@ describe('Layout options: export (#426 part B6)', () => {
     expect(options()).toHaveAttribute('aria-expanded', 'true')
     const box = screen.getByRole('dialog', { name: 'Layout options' })
     expect(within(box).getByRole('heading', { name: 'Your layout' })).toBeInTheDocument()
-    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout'])
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout', 'Import layout…'])
     expect(within(box).getByRole('button', { name: 'Export layout' })).toHaveFocus()
     fireEvent.keyDown(box, { key: 'Escape' })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -1237,13 +1247,59 @@ describe('Layout options: export (#426 part B6)', () => {
     expect(toolbar().getByRole('status')).toHaveTextContent(`Layout exported as ${names[0]}`)
   })
 
+  it('imports a file at once, offers Undo import with the focus, and undoes the whole import', async () => {
+    open()
+    const before = titles()
+    fireEvent.click(screen.getByRole('button', { name: 'Import layout…' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await choose(RADIO_FIRST)
+    expect(titles()[0]).toBe('Radio')
+    const undo = screen.getByRole('button', { name: 'Undo import' })
+    expect(undo).toHaveFocus()
+    expect(undo.closest('p')).toHaveTextContent('Layout imported')
+    expect(toolbar().getByRole('status')).toHaveTextContent('Layout imported')
+    fireEvent.click(undo)
+    expect(titles()).toEqual(before)
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent('Import undone')
+    expect(screen.queryByRole('button', { name: 'Undo import' })).toBeNull()
+    // The next change ends the offer.
+    await choose(RADIO_FIRST)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Radio' }))
+    expect(screen.queryByRole('button', { name: 'Undo import' })).toBeNull()
+  })
+
+  it('says why a file was not imported, and leaves the layout as it was', async () => {
+    open()
+    const before = titles()
+    const cases = [
+      ['not json', "This file isn't a FerroSpot layout. Choose a file made with Export layout."],
+      [JSON.stringify({ version: 3 }), 'This layout is from a newer FerroSpot. Update this hotspot, then import it again.'],
+      [JSON.stringify({ version: 2, desktop: { items: [{ id: '<b>x</b>', x: 0, y: 0, w: 1, h: 1 }], hidden: [] } }), 'This layout file is damaged, so nothing was imported.'],
+    ]
+    for (const [text, said] of cases) {
+      await choose(text!)
+      expect(toolbar().getByRole('alert')).toHaveTextContent(said!)
+      expect(titles()).toEqual(before)
+      expect(options()).toHaveFocus()
+    }
+    // No text from the file reaches the page.
+    expect(document.body.innerHTML).not.toContain('&lt;b&gt;x')
+    // Done clears it.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(toolbar().queryByRole('alert')).toBeNull()
+  })
+
   it('opens the bottom sheet on a phone', () => {
     mockViewport(390)
     open()
     const sheet = screen.getByRole('dialog', { name: 'Layout options' })
     expect(sheet).toHaveAttribute('aria-modal', 'true')
-    expect(within(sheet).getByRole('heading', { name: 'Your layout' })).toBeInTheDocument()
     expect(within(sheet).getByRole('button', { name: 'Export layout' })).toBeInTheDocument()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Import layout…' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
 

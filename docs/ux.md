@@ -834,11 +834,11 @@ or one a later version adds) keep their place in a saved layout; the dashboard
 leaves them out when it draws. Phones and tablets
 get curated pages instead of the grid squeezed into one column (below).
 
-**Export** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
+**Export and import** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
 `layoutFile.ts`). In edit mode, *Layout options* sits between *Reset layout*
 and *Done*. On the desktop it opens a popover under the button, which Escape
 or a click outside closes, with focus going back to the button. On phones and
-tablets it opens the bottom sheet. Its **Your layout** group has plain
+tablets it opens the bottom sheet. Its **Your layout** group has two plain
 buttons, with no helper text:
 
 - *Export layout* downloads `ferrospot-layout-YYYY-MM-DD.json` (the local
@@ -849,6 +849,27 @@ buttons, with no helper text:
   the built-in one). Signed in, it holds the account's layout with any change
   not yet sent; signed out, this browser's. Nothing personal goes in it: no
   user, hotspot or callsign.
+- *Import layout…* opens the file picker, and the chosen file applies at
+  once. The file is checked first, and the layout stays as it was if a check
+  fails:
+  - over 64 KiB, not JSON, or neither the wrapper nor a bare layout document:
+    *This file isn't a FerroSpot layout. Choose a file made with Export
+    layout.*;
+  - a newer layout version: *This layout is from a newer FerroSpot. Update
+    this hotspot, then import it again.*;
+  - anything the server's checks refuse, unknown fields included: *This
+    layout file is damaged, so nothing was imported.*
+
+  The error goes in an alert line, and no text from the file is ever shown. A
+  version 1 file is laid out like a stored one. Only the parts the file has
+  are replaced: a missing device class stays, and one that is `null` goes back
+  to built-in.
+- After an import, *Layout imported* shows with **Undo import**, which takes
+  the focus. Undo puts back the whole layout from before (every class and the
+  folds), says *Import undone* and returns focus to *Layout options*. It's
+  offered until the next layout change or *Done*.
+- An import counts as an edit: it syncs to the account like any change, and a
+  browser stops following the station default.
 
 The kiosk view has none of this.
 

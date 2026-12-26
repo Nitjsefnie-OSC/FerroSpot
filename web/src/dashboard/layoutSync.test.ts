@@ -16,12 +16,15 @@ import {
   decodeDoc,
   currentLayout,
   flushLayout,
+  importLayout,
   isEmpty,
   keepUnknown,
   keepUnknownPages,
   layoutChanged,
+  layoutEdits,
   layoutRevision,
   localDoc,
+  replaceLayout,
   resetLayoutSync,
   startLayoutSync,
   withUnknown,
@@ -669,7 +672,7 @@ describe('viewers', () => {
   })
 })
 
-describe('export (#426 part B6)', () => {
+describe('export and import (#426 part B6)', () => {
   it('exports what this page shows, an unsent change and the hotspot’s unknown cards included', async () => {
     server.me = SERVER
     await startLayoutSync('user:admin')
@@ -683,5 +686,32 @@ describe('export (#426 part B6)', () => {
     resetAuth({ status: 'viewer' })
     await startLayoutSync('viewer')
     expect(currentLayout()).toEqual(localDoc(store))
+  })
+
+  it('imports only the parts a file has, as an edit that goes to the account, and undoes it', async () => {
+    vi.useFakeTimers()
+    server.def = SERVER
+    resetAuth({ status: 'viewer' })
+    await startLayoutSync('viewer')
+    expect(store.getItem(OWNER_KEY)).toBe(DEFAULT_OWNER)
+    const edits = layoutEdits.get()
+    const tablet = { pages: [['radio']], hidden: [] }
+    const before = importLayout({ phone: null, tablet })
+    expect(before).toEqual(SERVER)
+    expect(localDoc(store)).toEqual({ ...SERVER, phone: null, tablet })
+    // Seeded no more; the dashboard draws it, and it counts as an edit.
+    expect(store.getItem(OWNER_KEY)).toBeNull()
+    expect(layoutRevision.get()).toBe(2)
+    expect(layoutEdits.get()).toBe(edits + 1)
+    replaceLayout(before)
+    expect(localDoc(store)).toEqual(SERVER)
+    // Signed in, an import reaches the hotspot like any edit.
+    resetLayoutSync()
+    resetAuth({ status: 'signed-in', user: { username: 'admin', role: 'admin' }, csrf: 'tok' })
+    server.me = SERVER
+    await startLayoutSync('user:admin')
+    importLayout({ folded: null })
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts().at(-1)?.body).toEqual({ ...SERVER, folded: null })
   })
 })

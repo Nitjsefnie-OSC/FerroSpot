@@ -54,7 +54,8 @@ import {
   type Variant,
 } from '../dashboard/layout.ts'
 import { layoutChanged, useLayoutSync } from '../dashboard/layoutSync.ts'
-import { LayoutOptions } from '../dashboard/LayoutOptions.tsx'
+import { ImportResult, LayoutOptions } from '../dashboard/LayoutOptions.tsx'
+import { useLayoutShare } from '../dashboard/layoutShare.ts'
 import { reducedMotion, useDeviceClass, useShort, useTallWide, type DeviceClass } from '../deviceClass.ts'
 import { list } from '../format.ts'
 import Icon, { type IconName } from '../icons.tsx'
@@ -166,6 +167,7 @@ function Toolbar({
    * the cards that keep a slot while their mode is off, no card is drawn. */
   grid?: { narrow: boolean; modeOff: CardId[]; empty: boolean }
 }) {
+  const share = useLayoutShare(editing, tell)
   return (
     <div className="dash-toolbar" ref={root}>
       {/* The sidebar says where you are; the heading stays for screen readers (#130, decision 54). */}
@@ -207,6 +209,7 @@ function Toolbar({
       <p className="visually-hidden" role="status">
         {editing ? said.text + (said.n % 2 === 0 && said.text !== '' ? '\u00a0' : '') : ''}
       </p>
+      {editing && <ImportResult share={share} />}
       <div className="dash-actions">
         {editing && (
           <>
@@ -214,7 +217,7 @@ function Toolbar({
               <Icon name="reset" />
               {t('dashboard.resetLayout')}
             </button>
-            <LayoutOptions sheet={!grid} tell={tell} />
+            <LayoutOptions share={share} sheet={!grid} tell={tell} />
           </>
         )}
         {/* One button, so focus stays on it: an icon while browsing, Done
