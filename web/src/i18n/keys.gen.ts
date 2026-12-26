@@ -177,6 +177,11 @@ export interface Messages {
   'dashboard.radio.txAbove': { mhz: string | number }
   'dashboard.radio.txBelow': { mhz: string | number }
   'dashboard.resetLayout': Record<never, never>
+  'dashboard.size.compact': Record<never, never>
+  'dashboard.size.legend': { card: string | number }
+  'dashboard.size.normal': Record<never, never>
+  'dashboard.size.pages': { count: number }
+  'dashboard.size.tall': Record<never, never>
   'dashboard.tileScroll': { title: string | number }
   'dashboard.title': Record<never, never>
   'dashboard.trx.fromNetwork': { mode: string | number }

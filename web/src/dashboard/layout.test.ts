@@ -30,6 +30,10 @@ import {
   savePage,
   savePaged,
   showPaged,
+  sizeIn,
+  sizePaged,
+  sizesOf,
+  resized,
   isAvailable,
   variantOf,
   type CardId,
@@ -291,6 +295,89 @@ describe('paged layout persistence and editing', () => {
     s.data.set(pageKey('phone'), 'x')
     expect(loadPage(s, 'phone', 3)).toBe(0)
     expect(loadPage(broken, 'phone', 3)).toBe(0)
+  })
+})
+
+describe('card sizes on the pager (#811)', () => {
+  it('lists the sizes each card offers, Normal always, Compact · Normal · Tall', () => {
+    expect(sizesOf('activity')).toEqual(['compact', 'normal', 'tall'])
+    expect(sizesOf('satellites')).toEqual(['compact', 'normal', 'tall'])
+    // Part C gives Now, Radio, Networks and Services theirs.
+    expect(sizesOf('now')).toEqual(['normal'])
+    expect(sizesOf('modes')).toEqual(['normal'])
+    expect(sizesOf('health')).toEqual(['normal'])
+  })
+
+  it('stores Normal as nothing, so layouts from before stay as they are', () => {
+    const s = memory()
+    const raw = JSON.stringify({ pages: [['now'], ['activity']], hidden: ['modes'] })
+    const l = parsePaged(raw, 'phone')
+    expect(l).not.toHaveProperty('sizes')
+    expect(sizeIn(l, 'now')).toBe('normal')
+    savePaged(s, 'phone', hidePaged(defaultPaged('phone'), 'modes', 'phone'))
+    expect(s.data.get(layoutKey('phone'))).not.toContain('sizes')
+    // Setting a card back to Normal leaves no trace either.
+    // The default follows the desktop grid's reading order (#426).
+    const base = defaultPaged('phone', pagerOrder(s))
+    const back = sizePaged(sizePaged(base, 'activity', 'compact', 'phone'), 'activity', 'normal', 'phone')
+    expect(back).toEqual(base)
+    savePaged(s, 'phone', back)
+    expect(s.data.has(layoutKey('phone'))).toBe(false)
+  })
+
+  it('reads a size the card does not offer, or any other value, as Normal', () => {
+    const raw = JSON.stringify({
+      pages: [['activity', 'modes', 'networks', 'satellites']],
+      hidden: [],
+      sizes: { activity: 'compact', modes: 'tall', networks: 'compact', satellites: 'tall', radio: 'huge', aprs: 'tall' },
+    })
+    // Aprs isn't a card this build knows.
+    expect(parsePaged(raw, 'phone').sizes).toEqual({ activity: 'compact', satellites: 'tall' })
+    expect(parsePaged(raw, 'tablet').sizes).toEqual({ activity: 'compact', satellites: 'tall' })
+    expect(parsePaged(JSON.stringify({ pages: [], hidden: [], sizes: ['now'] }), 'phone')).not.toHaveProperty('sizes')
+    // sizePaged refuses one the card doesn't offer.
+    const l = defaultPaged('phone')
+    expect(sizePaged(l, 'modes', 'tall', 'phone')).toBe(l)
+  })
+
+  it('counts phone page shares by size: Compact 1, Normal its own, Tall a page; a tablet by cards', () => {
+    const l = defaultPaged('phone') // [now] [activity] [radio] [modes, networks] [satellites]
+    const compact = sizePaged(sizePaged(l, 'satellites', 'compact', 'phone'), 'activity', 'compact', 'phone')
+    expect(compact.sizes).toEqual({ satellites: 'compact', activity: 'compact' })
+    expect(fitPages([['satellites', 'activity']], 'phone', compact.sizes)).toEqual([['satellites', 'activity']])
+    // Stored pages are kept where they fit: two Compact cards fit one page.
+    // (fitPages counts any size it is given; parsePaged checks them.)
+    const two = { ...l, sizes: { now: 'compact', activity: 'compact' } } as const
+    expect(fitPages([['now', 'activity'], ['radio']], 'phone', two.sizes)).toEqual([['now', 'activity'], ['radio']])
+    expect(fitPages([['now', 'activity']], 'phone')).toEqual([['now'], ['activity']])
+    // Tall takes a page of its own, also for a card whose Normal shares one.
+    expect(fitPages([['radio', 'modes']], 'phone', { radio: 'compact' })).toEqual([['radio', 'modes']])
+    expect(fitPages([['now', 'networks']], 'phone', { now: 'tall', networks: 'compact' })).toEqual([['now'], ['networks']])
+    // Moves refit with the sizes.
+    expect(moveToPage(two, 'activity', -1, 'phone').pages[0]).toEqual(['now', 'activity'])
+    // A tablet page holds two cards whatever their size.
+    expect(fitPages([['now', 'activity', 'radio']], 'tablet', { now: 'compact', activity: 'compact' })).toEqual([
+      ['now', 'activity'],
+      ['radio'],
+    ])
+  })
+
+  it('keeps sizes through hide, show and moves; Reset sets every card back to Normal', () => {
+    const l = sizePaged(defaultPaged('phone'), 'satellites', 'tall', 'phone')
+    const hidden = hidePaged(l, 'satellites', 'phone')
+    expect(hidden.sizes).toEqual({ satellites: 'tall' })
+    expect(showPaged(hidden, 'satellites', 'phone').sizes).toEqual({ satellites: 'tall' })
+    expect(moveInPage(l, 'modes', 1).sizes).toEqual({ satellites: 'tall' })
+    const s = memory()
+    savePaged(s, 'phone', l)
+    expect(loadPaged(s, 'phone')).toEqual(l)
+    expect(defaultPaged('phone')).not.toHaveProperty('sizes')
+  })
+
+  it('names the cards whose size changed', () => {
+    expect(resized(undefined, undefined)).toEqual([])
+    expect(resized({ now: 'compact' }, { now: 'compact', radio: 'tall' })).toEqual(['radio'])
+    expect(resized({ now: 'compact', activity: 'tall' }, undefined)).toEqual(['now', 'activity'])
   })
 })
 

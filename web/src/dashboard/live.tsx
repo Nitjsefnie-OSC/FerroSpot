@@ -23,7 +23,7 @@ import {
   RADIO_FIELDS,
   SERVICES_FIELDS,
 } from './fields.ts'
-import type { CardId, Variant } from './layout.ts'
+import type { CardId, CardSize, Variant } from './layout.ts'
 import { useNoReply } from './parrotReply.ts'
 
 const NOW = feedSlice(...NOW_FIELDS)
@@ -49,13 +49,13 @@ function LiveNow({ variant }: { variant: Variant }) {
   )
 }
 
-function LiveActivity({ variant }: { variant: Variant }) {
+function LiveActivity({ variant, size }: { variant: Variant; size?: CardSize }) {
   const feed = useFeedSlice(ACTIVITY)
   const { calls: history, knownSince, counts } = useCallHistory()
   const stale = useStale(feed.snapshot !== undefined)
   return (
     <TileBoundary title="Activity" className="activity" resetKey={feed.snapshot}>
-      <ActivityCard feed={feed} variant={variant} stale={stale} history={history} knownSince={knownSince} counts={counts} />
+      <ActivityCard feed={feed} variant={variant} size={size} stale={stale} history={history} knownSince={knownSince} counts={counts} />
     </TileBoundary>
   )
 }
@@ -136,13 +136,14 @@ function ViewerHealth() {
  * plot: a dashboard that doesn't draw it loads none of it. */
 const LiveSatellites = lazyPage(() => import('../gps/SatellitesCard.tsx'))
 
-/** Card `id` in `variant`, with its data. */
-export function LiveCard({ id, variant }: { id: CardId; variant: Variant }) {
+/** Card `id` in `variant`, with its data. `size` is its height on the pager
+ * (#811), drawn by the cards that offer sizes (`CARDS` in layout.ts). */
+export function LiveCard({ id, variant, size }: { id: CardId; variant: Variant; size?: CardSize }) {
   switch (id) {
     case 'now':
       return <LiveNow variant={variant} />
     case 'activity':
-      return <LiveActivity variant={variant} />
+      return <LiveActivity variant={variant} size={size} />
     case 'modes':
       return <LiveModes variant={variant} />
     case 'radio':
@@ -156,7 +157,7 @@ export function LiveCard({ id, variant }: { id: CardId; variant: Variant }) {
     case 'satellites':
       return (
         <Suspense fallback={null}>
-          <LiveSatellites />
+          <LiveSatellites size={size} />
         </Suspense>
       )
   }
