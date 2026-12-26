@@ -1400,11 +1400,19 @@ fn only_the_station_default_layout_needs_an_admin() {
         .filter(|r| r.access == Access::Admin)
         .map(|r| (r.method, r.path))
         .collect();
-    assert_eq!(admin, [("PUT", "/api/v1/layout/default")]);
     assert_eq!(
-        super::policy::access(&axum::http::Method::PUT, "/api/v1/layout/default"),
-        Access::Admin
+        admin,
+        [
+            ("PUT", "/api/v1/layout/default"),
+            ("DELETE", "/api/v1/layout/default"),
+        ]
     );
+    for method in [axum::http::Method::PUT, axum::http::Method::DELETE] {
+        assert_eq!(
+            super::policy::access(&method, "/api/v1/layout/default"),
+            Access::Admin
+        );
+    }
     // Reading it stays open to viewers.
     assert_eq!(
         super::policy::access(&axum::http::Method::GET, "/api/v1/layout/default"),

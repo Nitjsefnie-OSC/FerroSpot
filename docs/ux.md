@@ -871,6 +871,35 @@ buttons, with no helper text:
 - An import counts as an edit: it syncs to the account like any change, and a
   browser stops following the station default.
 
+**This hotspot's default** (#426 part B6, `DefaultOptions.tsx`,
+`layoutDefault.ts`) is a second group in the same popover or sheet. It's
+rendered only for a signed-in session with the `admin` role, never shown
+disabled. It reads the default when it opens, so viewers pay nothing. It
+holds:
+
+- a quiet source line, *Current default: Set here* (an admin set it) or
+  *Built-in* (nobody did);
+- *Export the default*, which downloads the station default as it stands
+  (the built-in one as all `null`) in the export format, named
+  `ferrospot-default-layout-YYYY-MM-DD.json`;
+- *Use as the default…*, which sends this account's whole layout (every
+  device class and the folds) to `PUT /api/v1/layout/default`;
+- *Reset the default…*, shown only while the source is *Set here*, which
+  sends `DELETE /api/v1/layout/default`, so the built-in layout is the
+  default again.
+
+Both changes ask first in an alert dialog, with the focus on *Cancel*:
+*Use this layout as the hotspot's default?* (everyone who hasn't made their
+own layout sees it at their next load, and layouts people have made stay),
+and *Reset the hotspot's default?* (back to the built-in layout). Cancel,
+Escape and the action all return the focus to *Layout options*. The status
+line then says *This layout is now the hotspot's default.* or *The default
+is back to the built-in layout.*, and a refusal goes in the alert line: *Only
+an admin can set the default layout.* (403), *Sign in again to change the
+default.* (401), or *The hotspot didn't save the default. Try again.*
+Neither change touches the admin's own layout or leaves edit mode. Browsers
+that follow the default pick it up at their next load, never mid-session.
+
 The kiosk view has none of this.
 
 #### The desktop grid

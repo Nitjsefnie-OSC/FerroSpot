@@ -427,6 +427,80 @@ fn put(
     b.body(body.into()).unwrap()
 }
 
+fn delete(path: &str, cookie: Option<&str>, csrf: Option<&str>) -> Request<Body> {
+    let mut b = Request::delete(path);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if let Some(c) = csrf {
+        b = b.header("x-csrf-token", c);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn an_admin_resets_the_default_and_nobody_else_can() {
+    let a = app("layout-reset").await;
+    let (c, x) = (Some(a.cookie.as_str()), Some(a.csrf.as_str()));
+    let set = send(&a.app, put(DEFAULT_PATH, c, x, full().to_string())).await;
+    assert_eq!(set.0, StatusCode::NO_CONTENT);
+
+    // A viewer, a missing or wrong CSRF token, a cross-site page: refused,
+    // and the default stays.
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, None, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for csrf in [None, Some("nope")] {
+        assert_eq!(
+            send(&a.app, delete(DEFAULT_PATH, c, csrf)).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut req = delete(DEFAULT_PATH, c, x);
+    req.headers_mut()
+        .insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(send(&a.app, req).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&a.app, get(DEFAULT_PATH, None)).await.1, full());
+
+    // The admin: gone, the built-in layout again; an account's own stays.
+    let mine = send(&a.app, put(ME_PATH, c, x, full().to_string())).await;
+    assert_eq!(mine.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, c, x)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&a.app, get(DEFAULT_PATH, None)).await,
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(send(&a.app, get(ME_PATH, c)).await.1, full());
+    // Resetting with none set is a reset too.
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, c, x)).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_default_that_cannot_be_removed_is_a_server_error() {
+    crate::app::security_tests::capture_logs();
+    let a = app("layout-reset-unwritable").await;
+    // The layouts directory is a file: nothing under it can be removed.
+    std::fs::write(&a.t.paths.layouts_dir, "").unwrap();
+    let (status, body) = send(&a.app, delete(DEFAULT_PATH, Some(&a.cookie), Some(&a.csrf))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["error"],
+        "Could not reset the default layout. Open System → Logs to see why, then try again."
+    );
+    let logs = crate::app::security_tests::take_logs();
+    assert!(
+        logs.contains("cannot reset the default dashboard layout"),
+        "{logs}"
+    );
+}
+
 #[tokio::test]
 async fn the_policy_rows_hold_for_each_kind_of_caller() {
     let a = app("layout-policy").await;
@@ -640,6 +714,10 @@ async fn without_a_session_the_handlers_refuse_too() {
         send(&app, put(DEFAULT_PATH, None, None, full().to_string()))
             .await
             .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, delete(DEFAULT_PATH, None, None)).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(

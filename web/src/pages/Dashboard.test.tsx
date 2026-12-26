@@ -1,7 +1,7 @@
 // Dashboard (docs/ux.md, "Dashboard" and "Small screens: curate, then page"):
 // cards, skeletons and error boundaries, the desktop layout manager, and the
 // curated, paged phone and tablet dashboards.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.tsx'
 import { resetAuth } from '../auth/session.ts'
@@ -1300,6 +1300,145 @@ describe('Layout options: export and import (#426 part B6)', () => {
     expect(within(sheet).getByRole('button', { name: 'Export layout' })).toBeInTheDocument()
     fireEvent.click(within(sheet).getByRole('button', { name: 'Import layout…' }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('Layout options: this hotspot’s default (#426 part B6)', () => {
+  const DEFAULT = { version: 2, desktop: { items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] } }
+  const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+  const options = () => screen.getByRole('button', { name: 'Layout options' })
+  /** The hotspot holds `def` as its default; a change answers `answer`. */
+  function hotspot(def: unknown, answer: number | 'offline' = 204) {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/layout/default' && init?.method) {
+        return answer === 'offline' ? Promise.reject(new TypeError('offline')) : Promise.resolve(new Response(null, { status: answer }))
+      }
+      if (url === '/api/v1/me/layout' && init?.method === 'PUT') return Promise.resolve(new Response(null, { status: 204 }))
+      if (url === '/api/v1/me/layout') return Promise.resolve(Response.json(null))
+      if (url === '/api/v1/layout/default') return Promise.resolve(Response.json(def))
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+  const changes = (f: ReturnType<typeof hotspot>) => f.mock.calls.filter(([url, init]) => url === '/api/v1/layout/default' && init?.method)
+  async function open(role = 'admin') {
+    resetAuth({ status: 'signed-in', user: { username: 'admin', role }, csrf: 'tok' })
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(options())
+    await act(async () => {})
+    return screen.getByRole('dialog', { name: 'Layout options' })
+  }
+  afterEach(() => {
+    resetLayoutSync()
+    resetAuth()
+  })
+
+  it('is for admins only', async () => {
+    hotspot(null)
+    const box = await open('viewer')
+    expect(within(box).queryByRole('heading', { name: "This hotspot's default" })).toBeNull()
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout', 'Import layout…'])
+  })
+
+  it('says the default is built in, and sets this layout as the default after a confirmation', async () => {
+    const f = hotspot(null)
+    const box = await open()
+    expect(within(box).getByRole('heading', { name: "This hotspot's default" })).toBeInTheDocument()
+    expect(box).toHaveTextContent('Current default: Built-in')
+    // No reset while nothing was set here.
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Export layout',
+      'Import layout…',
+      'Export the default',
+      'Use as the default…',
+    ])
+    fireEvent.click(within(box).getByRole('button', { name: 'Use as the default…' }))
+    let ask = screen.getByRole('alertdialog', { name: "Use this layout as the hotspot's default?" })
+    expect(ask).toHaveAttribute('aria-modal', 'true')
+    expect(ask).toHaveAccessibleDescription(/Everyone who hasn't made their own layout will see it/)
+    expect(within(ask).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    // Escape changes nothing, and gives the focus back.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(changes(f)).toEqual([])
+
+    fireEvent.click(options())
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Use as the default…' }))
+    ask = screen.getByRole('alertdialog')
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Use as default' }))
+    })
+    const [[, init]] = changes(f)
+    expect(init!.method).toBe('PUT')
+    expect((init!.headers as Record<string, string>)['X-CSRF-Token']).toBe('tok')
+    // The whole layout, every device class.
+    expect(Object.keys(JSON.parse(init!.body as string)).sort()).toEqual(['desktop', 'desktop_narrow', 'folded', 'phone', 'tablet', 'version'])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent("This layout is now the hotspot's default.")
+    // Still editing.
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+  })
+
+  it('resets a default set here, after a confirmation', async () => {
+    const f = hotspot(DEFAULT)
+    const box = await open()
+    expect(box).toHaveTextContent('Current default: Set here')
+    fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+    const ask = screen.getByRole('alertdialog', { name: "Reset the hotspot's default?" })
+    expect(ask).toHaveAccessibleDescription(
+      'The default goes back to the built-in layout. Everyone without their own layout sees it the next time they load the page.',
+    )
+    expect(within(ask).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Reset the default' }))
+    })
+    expect(changes(f).map(([, init]) => init!.method)).toEqual(['DELETE'])
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent('The default is back to the built-in layout.')
+  })
+
+  it('downloads the default as a file of its own', async () => {
+    const blobs: Blob[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), 'blob:x'), revokeObjectURL: () => {} }))
+    const names: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    hotspot(DEFAULT)
+    const box = await open()
+    fireEvent.click(within(box).getByRole('button', { name: 'Export the default' }))
+    expect(names).toEqual([expect.stringMatching(/^ferrospot-default-layout-\d{4}-\d{2}-\d{2}\.json$/)])
+    const file = JSON.parse(await blobs[0]!.text())
+    expect(file.layout.desktop).toEqual(DEFAULT.desktop)
+    expect(file.layout.phone).toBeNull()
+    expect(options()).toHaveFocus()
+  })
+
+  it('says why the default did not change', async () => {
+    const cases: [number | 'offline', string][] = [
+      [403, 'Only an admin can set the default layout.'],
+      [401, 'Sign in again to change the default.'],
+      [500, "The hotspot didn't save the default. Try again."],
+      ['offline', "The hotspot didn't save the default. Try again."],
+    ]
+    for (const [answer, said] of cases) {
+      hotspot(DEFAULT, answer)
+      const box = await open()
+      fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Reset the default' }))
+      })
+      expect(toolbar().getByRole('alert')).toHaveTextContent(said)
+      expect(options()).toHaveFocus()
+      cleanup()
+      resetLayoutSync()
+    }
   })
 })
 
