@@ -61,12 +61,14 @@ export function setDemoAuth(state: DemoAuth, anonymousView = true): void {
   demoAnonymous = anonymousView
 }
 
-/** The demo account's dashboard layout (#296), kept in this tab only; the
- * demo has no station default. */
+/** The demo account's dashboard layout (#296) and the station default an
+ * admin sets (#426 part B6), kept in this tab only. */
 let demoLayout: unknown = null
+let demoDefaultLayout: unknown = null
 
 export function resetDemoLayout(): void {
   demoLayout = null
+  demoDefaultLayout = null
 }
 
 /** The first-run setup's progress (#127), kept in this tab only. */
@@ -281,7 +283,7 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
       case '/api/v1/me/layout':
         return demoAuth === 'signed-in' ? json(demoLayout) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/layout/default':
-        return json(null)
+        return json(demoDefaultLayout)
       case '/api/v1/gps':
         return json(demoGps(now, demoAuth !== 'signed-in'))
       case '/api/v1/gps/settings':
@@ -325,12 +327,19 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
     demoSetupDraft = { ...draft, config: demoDropSecrets(draft.config) }
     return new Response(null, { status: 204 })
   }
-  if (m === 'PUT' && path === '/api/v1/me/layout' && demoAuth === 'signed-in') {
+  if (m === 'PUT' && (path === '/api/v1/me/layout' || path === '/api/v1/layout/default') && demoAuth === 'signed-in') {
+    let doc: unknown
     try {
-      demoLayout = JSON.parse(body ?? '')
+      doc = JSON.parse(body ?? '')
     } catch {
       return json({ error: 'Not a layout.' }, 400)
     }
+    if (path === '/api/v1/me/layout') demoLayout = doc
+    else demoDefaultLayout = doc
+    return new Response(null, { status: 204 })
+  }
+  if (m === 'DELETE' && path === '/api/v1/layout/default' && demoAuth === 'signed-in') {
+    demoDefaultLayout = null
     return new Response(null, { status: 204 })
   }
   if (m === 'PUT' && path === '/api/v1/auth/settings') {

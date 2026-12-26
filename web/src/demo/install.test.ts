@@ -100,13 +100,18 @@ describe('demo dashboard layouts (#296)', () => {
     resetDemoLayout()
   })
 
-  it('keeps the demo account’s layout in this tab and has no station default', async () => {
+  it('keeps the demo account’s layout and the station default in this tab', async () => {
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toBeNull()
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     const layout = { version: 1, desktop: { order: ['activity'], hidden: [] } }
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify(layout)).status).toBe(204)
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toEqual(layout)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{').status).toBe(400)
+    // The demo's admin sets and resets the default (#426 part B6).
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify(layout)).status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual(layout)
+    expect(demoResponse('DELETE', '/api/v1/layout/default').status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     // A viewer has no account layout.
     setDemoAuth('signed-out')
     expect(demoResponse('GET', '/api/v1/me/layout').status).toBe(401)

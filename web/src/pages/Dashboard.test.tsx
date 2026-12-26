@@ -1315,7 +1315,7 @@ describe('Layout options: this hotspot’s default (#426 part B6)', () => {
       }
       if (url === '/api/v1/me/layout' && init?.method === 'PUT') return Promise.resolve(new Response(null, { status: 204 }))
       if (url === '/api/v1/me/layout') return Promise.resolve(Response.json(null))
-      if (url === '/api/v1/layout/default') return Promise.resolve(Response.json(def))
+      if (url === '/api/v1/layout/default') return Promise.resolve(def instanceof Response ? def : Response.json(def))
       return Promise.resolve(new Response('not found', { status: 404 }))
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -1341,6 +1341,14 @@ describe('Layout options: this hotspot’s default (#426 part B6)', () => {
     const box = await open('viewer')
     expect(within(box).queryByRole('heading', { name: "This hotspot's default" })).toBeNull()
     expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout', 'Import layout…'])
+  })
+
+  it('shows the heading only while the default can’t be read', async () => {
+    hotspot(new Response('down', { status: 500 }))
+    const box = await open()
+    expect(within(box).getByRole('heading', { name: "This hotspot's default" })).toBeInTheDocument()
+    expect(box).not.toHaveTextContent('Current default')
+    expect(within(box).getAllByRole('button')).toHaveLength(2)
   })
 
   it('says the default is built in, and sets this layout as the default after a confirmation', async () => {
@@ -1373,7 +1381,7 @@ describe('Layout options: this hotspot’s default (#426 part B6)', () => {
     await act(async () => {
       fireEvent.click(within(ask).getByRole('button', { name: 'Use as default' }))
     })
-    const [[, init]] = changes(f)
+    const init = changes(f)[0]![1]
     expect(init!.method).toBe('PUT')
     expect((init!.headers as Record<string, string>)['X-CSRF-Token']).toBe('tok')
     // The whole layout, every device class.
