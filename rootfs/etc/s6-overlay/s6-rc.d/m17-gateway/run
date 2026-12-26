@@ -44,6 +44,14 @@ if [ -f "$ini" ]; then
 		done
 		return 1
 	}
+	# The control service's socket directory (#819): systemd's
+	# RuntimeDirectory doesn't exist in a container, and m17-gateway runs
+	# without the service when the directory is missing. Only the FerroSpot
+	# user, which every program here runs as, may open it.
+	sock=$(ini_key Control Socket)
+	if [ -n "$sock" ]; then
+		mkdir -p "${sock%/*}" && chmod 0700 "${sock%/*}"
+	fi
 	if [ -n "$reflector" ] && ! listed; then
 		echo "m17-gateway: reflector $reflector isn't in the M17 reflector list $(ini_key Reflector HostFile), so M17 stays off: choose a reflector from the list (checking the list again every minute)" >&2
 		until listed; do

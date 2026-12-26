@@ -65,6 +65,17 @@ fn a_linked_reflector_renders_its_name_module_and_announcements() {
 }
 
 #[test]
+fn the_control_service_is_on_and_private_to_the_ferrospot_user() {
+    let ini = m17_gateway_ini(&example(), &rt()).unwrap().unwrap();
+    assert!(
+        ini.contains("[Control]\nEnable=true\nSocket=/run/m17-gateway/control.sock\nMode=0600\n\n"),
+        "{ini}"
+    );
+    // No group: m17-gateway would refuse one the container doesn't have.
+    assert!(!ini.contains("Group="), "{ini}");
+}
+
+#[test]
 fn sx1255_renders_m17_gateway_and_no_mmdvm_host() {
     let files = render_all(&example(), &rt()).unwrap();
     let names: Vec<_> = files.iter().map(|f| f.name).collect();
