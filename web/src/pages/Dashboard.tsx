@@ -54,6 +54,7 @@ import {
   type Variant,
 } from '../dashboard/layout.ts'
 import { layoutChanged, useLayoutSync } from '../dashboard/layoutSync.ts'
+import { LayoutOptions } from '../dashboard/LayoutOptions.tsx'
 import { reducedMotion, useDeviceClass, useShort, useTallWide, type DeviceClass } from '../deviceClass.ts'
 import { list } from '../format.ts'
 import Icon, { type IconName } from '../icons.tsx'
@@ -144,6 +145,7 @@ function Toolbar({
   hidden,
   unavailable,
   said,
+  tell,
   onShow,
   onReset,
   grid,
@@ -151,6 +153,8 @@ function Toolbar({
   root: RefObject<HTMLDivElement | null>
   editing: boolean
   setEditing: (on: boolean) => void
+  /** Says `text` in the status line (*Layout options*, #426 part B6). */
+  tell: (text: string) => void
   /** Hidden cards that can be shown now. */
   hidden: CardId[]
   /** Optional cards this device class shows, but the hotspot can't now. */
@@ -205,10 +209,13 @@ function Toolbar({
       </p>
       <div className="dash-actions">
         {editing && (
-          <button type="button" className="button ghost" onClick={onReset}>
-            <Icon name="reset" />
-            {t('dashboard.resetLayout')}
-          </button>
+          <>
+            <button type="button" className="button ghost" onClick={onReset}>
+              <Icon name="reset" />
+              {t('dashboard.resetLayout')}
+            </button>
+            <LayoutOptions sheet={!grid} tell={tell} />
+          </>
         )}
         {/* One button, so focus stays on it: an icon while browsing, Done
             while editing. Its name changes, so it carries no pressed state
@@ -452,6 +459,7 @@ function DesktopGrid({ render, revision }: { render: RenderCard; revision: numbe
         hidden={showable}
         unavailable={unavailableOn('desktop', available).filter((id) => !off.includes(id))}
         said={said}
+        tell={tell}
         onShow={(id) => {
           setLayout(showCard(layout, id, DESKTOP_SPECS, cols))
           shown(id, showable)
@@ -865,7 +873,7 @@ function PagedDashboard({
   }
   const [editing, setEditing] = useState(false)
   const toolbar = useRef<HTMLDivElement>(null)
-  const { said, hid, shown } = useEditFocus(toolbar, editing)
+  const { said, hid, shown, tell } = useEditFocus(toolbar, editing)
   const available = useAvailableCards()
   const edit = (next: PagedLayout) => {
     savePaged(window.localStorage, device, next)
@@ -882,6 +890,7 @@ function PagedDashboard({
         hidden={showable}
         unavailable={unavailableOn(device, available)}
         said={said}
+        tell={tell}
         onShow={(id) => {
           edit(showPaged(layout, id, device))
           shown(id, showable)

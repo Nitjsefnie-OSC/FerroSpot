@@ -175,8 +175,15 @@
 
 .dash-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
   margin-left: auto;
+}
+
+/* A narrow phone wraps whole buttons, never the words inside one (#426). */
+.dash-actions .button {
+  white-space: nowrap;
 }
 
 .dash-toolbar .chips {
@@ -373,6 +380,41 @@
   background: var(--surface);
   box-shadow: var(--shadow);
   font-size: var(--text-sm);
+}
+
+/* Layout options (#426 part B6): a popover under its button on the
+ * desktop, built like Position and size; the sheet on phones and tablets. */
+.dash-options-wrap {
+  position: relative;
+}
+
+.dash-options,
+.dash-options-sheet {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.dash-options {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  z-index: var(--z-popover);
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, 90vw);
+  margin-block-start: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dash-options-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
 }
 
 .grid-place-row {

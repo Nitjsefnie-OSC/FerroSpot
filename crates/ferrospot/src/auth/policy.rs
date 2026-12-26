@@ -25,6 +25,11 @@ pub enum Access {
     Viewer,
     /// A session (and, for a change, its CSRF token).
     SignedIn,
+    /// An admin's session (and, for a change, its CSRF token): what every
+    /// signed-in user may not change, such as the station's default layout
+    /// (#426). Every account is an admin until roles with less arrive with
+    /// #183; a session of another role is refused with `403`.
+    Admin,
     /// `/metrics` (#299): a session, or a source address in
     /// `[metrics] allow`; never the anonymous view (`crate::metrics::gate`).
     Scrape,
@@ -95,11 +100,11 @@ pub const ROUTES: &[Rule] = &[
     rule("GET", "/api/v1/https", Access::SignedIn),
     // Dashboard layouts (#296). Each account's own: a session, never a
     // viewer (nor, with #183, an API key). The station default: viewers
-    // read it to start from; only a session (an admin) changes it.
+    // read it to start from; only an admin changes it (#426).
     rule("GET", "/api/v1/me/layout", Access::SignedIn),
     rule("PUT", "/api/v1/me/layout", Access::SignedIn),
     rule("GET", "/api/v1/layout/default", Access::Viewer),
-    rule("PUT", "/api/v1/layout/default", Access::SignedIn),
+    rule("PUT", "/api/v1/layout/default", Access::Admin),
     // The YSF startup picker's reflector list (#353), part of Settings.
     rule("GET", "/api/v1/hostfiles/ysf-reflectors", Access::SignedIn),
     // The DMR talkgroup picker's names (#603), part of the link control.

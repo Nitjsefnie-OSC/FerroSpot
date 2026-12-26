@@ -834,6 +834,24 @@ or one a later version adds) keep their place in a saved layout; the dashboard
 leaves them out when it draws. Phones and tablets
 get curated pages instead of the grid squeezed into one column (below).
 
+**Export** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
+`layoutFile.ts`). In edit mode, *Layout options* sits between *Reset layout*
+and *Done*. On the desktop it opens a popover under the button, which Escape
+or a click outside closes, with focus going back to the button. On phones and
+tablets it opens the bottom sheet. Its **Your layout** group has plain
+buttons, with no helper text:
+
+- *Export layout* downloads `ferrospot-layout-YYYY-MM-DD.json` (the local
+  date) at once, and the status line says *Layout exported as {file}*. The
+  file is pretty-printed JSON: `{"kind": "ferrospot-layout", "exported",
+  "ferrospot": <version>, "layout": {…}}`, where `layout` is exactly the body
+  `PUT /api/v1/me/layout` takes, with every device class written (`null` for
+  the built-in one). Signed in, it holds the account's layout with any change
+  not yet sent; signed out, this browser's. Nothing personal goes in it: no
+  user, hotspot or callsign.
+
+The kiosk view has none of this.
+
 #### The desktop grid
 
 On desktop the dashboard is a **grid of placed cards** (#426, decision 132,

@@ -1391,6 +1391,27 @@ fn the_anonymous_rows_of_the_table_are_exactly_the_allowlist() {
     );
 }
 
+#[test]
+fn only_the_station_default_layout_needs_an_admin() {
+    // What one account changes for everyone (#426); each new admin row is
+    // a decision, so it's named here.
+    let admin: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|r| r.access == Access::Admin)
+        .map(|r| (r.method, r.path))
+        .collect();
+    assert_eq!(admin, [("PUT", "/api/v1/layout/default")]);
+    assert_eq!(
+        super::policy::access(&axum::http::Method::PUT, "/api/v1/layout/default"),
+        Access::Admin
+    );
+    // Reading it stays open to viewers.
+    assert_eq!(
+        super::policy::access(&axum::http::Method::GET, "/api/v1/layout/default"),
+        Access::Viewer
+    );
+}
+
 #[tokio::test]
 async fn the_table_names_every_method_the_router_answers() {
     // Let every request through, so only the router decides: a method a

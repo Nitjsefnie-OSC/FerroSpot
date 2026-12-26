@@ -279,6 +279,19 @@ const OPEN_STATES: { name: string; open: (p: Page) => Promise<unknown>; close: (
     },
     close: (p) => p.getByRole('button', { name: 'Done' }).click(),
   },
+  {
+    // #426 part B6: export and import.
+    name: 'layout options',
+    open: async (p) => {
+      await p.getByRole('button', { name: 'Edit layout' }).click()
+      await p.getByRole('button', { name: 'Layout options' }).click()
+      await expect(p.getByRole('dialog', { name: 'Layout options' })).toBeVisible()
+    },
+    close: async (p) => {
+      await p.keyboard.press('Escape')
+      await p.getByRole('button', { name: 'Done' }).click()
+    },
+  },
 ]
 
 for (const scheme of ['light', 'dark'] as const) {
