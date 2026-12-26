@@ -9,18 +9,19 @@
 //! - `PUT /api/v1/layout/default`: replace it (`204`); an admin's session.
 //!
 //! A layout ([`Doc`]) mirrors what the web app keeps in `localStorage`: the
-//! desktop grid's order and hidden cards, the phone's and the tablet's pages
-//! and hidden cards, and which cards are folded (and which open on a
-//! problem). A device class or the fold state that is `null` (or left out)
-//! is the built-in default. Card ids are checked for their shape only:
-//! an id this build doesn't know is kept, so a card that only some stations
-//! have, or that a later version adds, keeps its place.
+//! desktop grid's order and hidden cards, the phone's and the tablet's pages,
+//! hidden cards and card heights (#811), and which cards are folded (and
+//! which open on a problem). A device class or the fold state that is
+//! `null` (or left out) is the built-in default. Card ids are checked for
+//! their shape only: an id this build doesn't know is kept, so a card that
+//! only some stations have, or that a later version adds, keeps its place.
 //!
 //! Each layout is one small JSON file under `FSP_LAYOUTS_DIR` (default
 //! `/data/layouts`): `users/<user name in lower case>.json` and
 //! `default.json`, mode 0600, written atomically. They hold no secrets. They
 //! are read on each request and never cached (NFR-1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -83,7 +84,15 @@ pub struct Grid {
 pub struct Paged {
     pub pages: Vec<Vec<String>>,
     pub hidden: Vec<String>,
+    /// Card heights on the pager (#811): card id to `compact` or `tall`.
+    /// A card left out is Normal, and so is every card when this is left
+    /// out (a layout from before #811).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<BTreeMap<String, Value>>,
 }
+
+/// The card heights a layout may store; Normal is stored as nothing.
+pub const SIZES: [&str; 2] = ["compact", "tall"];
 
 /// Folded cards (#260), on every device class. A list left out is the
 /// default.
@@ -139,7 +148,23 @@ fn check_paged(device: &str, p: &Paged) -> Result<(), String> {
     for page in &p.pages {
         check_ids(&format!("{device}.pages"), page, &mut seen)?;
     }
-    check_list(&format!("{device}.hidden"), &p.hidden)
+    check_list(&format!("{device}.hidden"), &p.hidden)?;
+    let sizes = p.sizes.as_ref();
+    // A map's keys are unique, so only their shape and count are checked.
+    let ids: Vec<String> = sizes
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .cloned()
+        .collect();
+    check_list(&format!("{device}.sizes"), &ids)?;
+    for (id, size) in sizes.into_iter().flatten() {
+        if !size.as_str().is_some_and(|s| SIZES.contains(&s)) {
+            return Err(format!(
+                "{device}.sizes.{id}: {size} is not a card size (\"compact\" or \"tall\")."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A request body, checked: the right version, the right shape and ids that

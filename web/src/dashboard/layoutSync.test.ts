@@ -18,6 +18,7 @@ import {
   isEmpty,
   keepUnknown,
   keepUnknownPages,
+  keepUnknownSizes,
   layoutChanged,
   layoutRevision,
   localDoc,
@@ -206,6 +207,40 @@ describe('the layout document', () => {
     expect(withUnknown(SERVER, { ...local, folded: { collapsed: [] } }).folded).toEqual({ collapsed: ['aprs'] })
     // Reset to the default: no unknown ids to keep.
     expect(withUnknown(SERVER, EMPTY)).toEqual(EMPTY)
+  })
+
+  it('decodes card sizes (#811) like the server, and keeps those of unknown cards', () => {
+    const phone = (sizes: unknown) => decodeDoc({ version: 1, phone: { pages: [], hidden: [], sizes } })?.phone
+    // Sorted by id, so layouts compare by content; bad ids and values go.
+    expect(phone({ radio: 'tall', aprs: 'compact', Now: 'tall', modes: 'normal', now: 3 })).toEqual({
+      pages: [],
+      hidden: [],
+      sizes: { aprs: 'compact', radio: 'tall' },
+    })
+    // None, or none left: no `sizes` at all.
+    expect(phone({})).toEqual({ pages: [], hidden: [] })
+    expect(phone(['now'])).toEqual({ pages: [], hidden: [] })
+    const many = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`c${i}`, 'tall']))
+    expect(Object.keys(phone(many)?.sizes ?? {})).toHaveLength(64)
+
+    expect(keepUnknownSizes(undefined, undefined)).toBeUndefined()
+    expect(keepUnknownSizes({ aprs: 'tall', now: 'compact' }, { radio: 'compact' })).toEqual({
+      aprs: 'tall',
+      radio: 'compact',
+    })
+    // The dashboard's own choice wins.
+    expect(keepUnknownSizes({ aprs: 'tall' }, { aprs: 'compact' })).toEqual({ aprs: 'compact' })
+    const sized: LayoutDoc = { ...SERVER, phone: { ...SERVER.phone!, sizes: { aprs: 'tall', now: 'compact' } } }
+    expect(withUnknown(sized, { ...EMPTY, phone: { pages: [['now']], hidden: [] } }).phone).toEqual({
+      pages: [['now', 'aprs']],
+      hidden: [],
+      sizes: { aprs: 'tall' },
+    })
+    // Reset: every card Normal again, unknown ones too.
+    expect(withUnknown(sized, EMPTY).phone).toBeNull()
+    // A stored layout round-trips through the dashboard's keys.
+    writeLocal(store, sized)
+    expect(localDoc(store)).toEqual(sized)
   })
 })
 
