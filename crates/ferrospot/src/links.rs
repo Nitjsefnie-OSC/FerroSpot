@@ -238,6 +238,12 @@ pub fn routes() -> Router<Arc<State>> {
     Router::new()
         .api_route(PATH, get(list))
         .api_route(MODE_PATH, post(change))
+        // The evaluation's MQTT tile (#819), off unless FSP_M17_MQTT_COMMANDS=1.
+        .api_route(
+            m17::mqtt::PATH,
+            get(m17::mqtt::status).post(m17::mqtt::change),
+        )
+        .api_route(m17::mqtt::REFLECTORS_PATH, get(m17::mqtt::reflectors))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
 

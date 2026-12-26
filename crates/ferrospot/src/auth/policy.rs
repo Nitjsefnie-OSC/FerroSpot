@@ -125,6 +125,11 @@ pub const ROUTES: &[Rule] = &[
     // anonymous view, whatever `anonymous_view` says.
     rule("GET", "/api/v1/links", Access::Viewer),
     rule("POST", "/api/v1/links/{mode}", Access::SignedIn),
+    // The M17 MQTT evaluation tile (#819): even its status read publishes a
+    // command on the broker, so all three need a session.
+    rule("GET", "/api/v1/links/m17/mqtt", Access::SignedIn),
+    rule("POST", "/api/v1/links/m17/mqtt", Access::SignedIn),
+    rule("GET", "/api/v1/links/m17/mqtt/reflectors", Access::SignedIn),
     // The first-run setup's modem probe (#127, decision 93): which serial
     // ports exist, and what answers on one. Opens hardware, so never the
     // anonymous view or `Viewer`; with #183's scopes both need

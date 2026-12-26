@@ -1702,3 +1702,120 @@ async fn m17_live_refusals_are_the_users_to_fix() {
     );
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
 }
+
+/// The M17 MQTT evaluation tile (#819): off by default; on, one command at a
+/// time, each answer matched on its command, link changes 10 s apart.
+#[tokio::test]
+async fn m17_mqtt_commands_go_one_at_a_time_and_changes_wait() {
+    use std::sync::atomic::Ordering;
+    let bed = Bed::new("links-m17-mqtt", &sx1255_linked()).await;
+    let get = |path: &str| {
+        Request::get(path)
+            .header(header::COOKIE, &bed.cookie)
+            .body(Body::empty())
+            .unwrap()
+    };
+    let post = |body: Value| {
+        Request::post(m17::mqtt::PATH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &bed.cookie)
+            .header("x-csrf-token", &bed.csrf)
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    // Off unless the evaluation turns the commands on.
+    let (status, _) = bed.send(get(m17::mqtt::PATH)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    m17::mqtt::FORCE_ON.store(true, Ordering::Relaxed);
+    // Signed in only, even to read.
+    let anon = Request::get(m17::mqtt::PATH).body(Body::empty()).unwrap();
+    assert_eq!(bed.send(anon).await.0, StatusCode::UNAUTHORIZED);
+    let (status, _) = bed.send(get(m17::mqtt::PATH)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "no broker yet");
+
+    let mut broker = bed.connect().await;
+    broker
+        .expect(|s| *s == Seen::Subscribe("m17-gateway/response".into()))
+        .await;
+    let app = bed.app.clone();
+    let pending = tokio::spawn(app.oneshot(get(m17::mqtt::PATH)));
+    broker
+        .expect(published("m17-gateway/command", "status"))
+        .await;
+    // A second command while the first waits is refused, not sent.
+    let (status, _) = bed
+        .send(get(&format!("{}?q=xor", m17::mqtt::REFLECTORS_PATH)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    broker.publish(
+        "m17-gateway/response",
+        br#"{"command":"status","ok":true,"result":{"state":"linked","reflector":"M17-M17","module":"C"}}"#,
+    );
+    let (status, body) = body_of(pending.await.unwrap().unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["state"], "answered");
+    assert_eq!(body["result"]["reflector"], "M17-M17");
+
+    // A link: the answer echoes the command; a refusal comes back as is.
+    let app = bed.app.clone();
+    let link = tokio::spawn(app.oneshot(post(
+        json!({"action": "link", "reflector": "M17-NO", "module": "A"}),
+    )));
+    broker
+        .expect(published("m17-gateway/command", "link M17-NO A"))
+        .await;
+    broker.publish(
+        "m17-gateway/response",
+        br#"{"command":"link M17-NO A","ok":false,"error":{"code":"unknown_reflector","message":"reflector M17-NO not found"}}"#,
+    );
+    let (status, body) = body_of(link.await.unwrap().unwrap()).await;
+    assert_eq!((status, body["ok"].clone()), (StatusCode::OK, json!(false)));
+    assert_eq!(body["error"]["code"], "unknown_reflector");
+    // A refused change doesn't start the wait; an accepted one does.
+    let app = bed.app.clone();
+    let link = tokio::spawn(app.oneshot(post(
+        json!({"action": "link", "reflector": "M17-XOR", "module": "A"}),
+    )));
+    broker
+        .expect(published("m17-gateway/command", "link M17-XOR A"))
+        .await;
+    broker.publish(
+        "m17-gateway/response",
+        br#"{"command":"link M17-XOR A","ok":true,"result":{"request":{}}}"#,
+    );
+    assert_eq!(
+        body_of(link.await.unwrap().unwrap()).await.0,
+        StatusCode::OK
+    );
+    let (status, body) = bed.send(post(json!({"action": "unlink"}))).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body["retry_after"].as_u64().unwrap() <= 10);
+
+    // Reads still go through; an answer to something else is "unknown".
+    let app = bed.app.clone();
+    let search = tokio::spawn(app.oneshot(get(&format!("{}?q=xor", m17::mqtt::REFLECTORS_PATH))));
+    broker
+        .expect(published("m17-gateway/command", "reflectors xor"))
+        .await;
+    broker.publish("m17-gateway/response", br#"{"command":"status","ok":true}"#);
+    let (_, body) = body_of(search.await.unwrap().unwrap()).await;
+    assert_eq!(
+        (body["state"].clone(), body["reason"].clone()),
+        (json!("unknown"), json!("mismatch"))
+    );
+
+    // Refused before anything is sent.
+    let (status, _) = bed
+        .send(get(&format!("{}?q=a%20b", m17::mqtt::REFLECTORS_PATH)))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = bed
+        .send(post(
+            json!({"action": "link", "reflector": "M17-XOR now", "module": "A"}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = bed.send(post(json!({"action": "link", "now": true}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    m17::mqtt::FORCE_ON.store(false, Ordering::Relaxed);
+}

@@ -505,11 +505,11 @@ fn read_secret(path: &Path) -> Result<String, ApplyError> {
 
 /// The container variable that turns m17-gateway's MQTT link commands on
 /// (`[MQTT] Commands`), for evaluating them on a test rig only (#819).
-const M17_MQTT_COMMANDS_ENV: &str = "FSP_M17_MQTT_COMMANDS";
+pub(crate) const M17_MQTT_COMMANDS_ENV: &str = "FSP_M17_MQTT_COMMANDS";
 
 /// Whether `FSP_M17_MQTT_COMMANDS` asks for MQTT link commands: only exactly
 /// `1` does, so anything else (unset, empty, a typo) leaves them off.
-fn m17_mqtt_commands(value: Option<&str>) -> bool {
+pub(crate) fn m17_mqtt_commands(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 

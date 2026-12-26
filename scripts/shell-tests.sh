@@ -769,7 +769,9 @@ expect "drops the user's m17 entry" lacks "$sb/run/mosquitto/passwd" 'evil'
 expect "one m17 entry" count_is "$sb/run/mosquitto/passwd" '^fsp-m17:' 1
 expect "no plaintext m17 secret" lacks "$sb/run/mosquitto/passwd" "m17-secret"
 m17_acl=$(sed -n '/^user fsp-m17$/,/^user /p' "$a" | grep '^topic')
-expect "writes its own topics" [ "$m17_acl" = "topic write m17-gateway/#" ]
+expect "writes its own topics" [ "$(printf '%s\n' "$m17_acl" | grep -c '^topic write m17-gateway/\(json\|log\|state/#\|response\)$')" -eq 4 ]
+expect "reads, never writes, its command topic" [ "$(printf '%s\n' "$m17_acl" | grep -e 'command' -e '#$' | grep -v 'state/#')" = "topic read m17-gateway/command" ]
+expect "only the internal account may publish anywhere" [ "$(grep -c '^topic readwrite #$' "$a")" -eq 1 ]
 
 begin "mosquitto: reuses an existing secret"
 s=$(mosq)

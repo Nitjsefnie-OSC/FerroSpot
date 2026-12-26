@@ -183,10 +183,16 @@ topic write mmdvm-display/log
 topic write mmdvm-display/json
 topic write mmdvm-info/command
 
-# m17-gateway (decision 51) publishes its events, log and retained state
-# under its own name and reads nothing: it has no command topic.
+# m17-gateway (decision 51) publishes its events, log, retained state and
+# command answers under its own name, and reads its command topic (MQTT
+# link commands, on only in the #819 evaluation). Its own account may not
+# publish a command: only the internal account below can.
 user ${m17_user}
-topic write m17-gateway/#
+topic write m17-gateway/json
+topic write m17-gateway/log
+topic write m17-gateway/state/#
+topic write m17-gateway/response
+topic read m17-gateway/command
 
 # Internal services always keep full access. The # wildcard doesn't match
 # \$SYS topics, so FerroSpot reads the broker's own log (log_dest topic) by

@@ -26,6 +26,7 @@ use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Ref
 use crate::feed::Snapshot;
 
 pub(super) mod control;
+pub(super) mod mqtt;
 
 pub struct M17;
 

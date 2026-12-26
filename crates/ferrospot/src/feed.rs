@@ -657,6 +657,8 @@ pub struct Feed {
     /// When the D-Star notice was last announced (#633): a repeat of it
     /// within [`dstar_header::REPEAT_WINDOW`] only moves its time.
     dstar_ignored_sent: Mutex<Option<tokio::time::Instant>>,
+    /// m17-gateway's answers on `m17-gateway/response` (#819).
+    m17_responses: broadcast::Sender<Vec<u8>>,
 }
 
 /// Why [`Feed::command`] sent nothing.
@@ -682,6 +684,7 @@ impl Default for Feed {
             cw_ids: watch::Sender::new(0),
             gps_slot: Mutex::new(None),
             dstar_ignored_sent: Mutex::new(None),
+            m17_responses: broadcast::channel(8).0,
         }
     }
 }
@@ -827,6 +830,11 @@ impl Feed {
                 payload.as_bytes().to_vec(),
             )
             .map_err(|_| CommandError::Failed)
+    }
+
+    /// m17-gateway's MQTT command answers from now on (#819).
+    pub fn m17_responses(&self) -> broadcast::Receiver<Vec<u8>> {
+        self.m17_responses.subscribe()
     }
 
     /// Changes each time MMDVM-Host reports a CW ID (decision 92).
@@ -1148,6 +1156,11 @@ impl BrokerTarget {
         format!("{}{M17_STATE}+", self.prefix)
     }
 
+    /// Topic m17-gateway answers its MQTT link commands on (#819).
+    fn m17_response_topic(&self) -> String {
+        format!("{}m17-gateway/response", self.prefix)
+    }
+
     /// The topics with log lines (#28): every service's `<prefix>+/log`,
     /// and the embedded broker's own log (`$SYS` is never prefixed, and an
     /// external broker's log is not this hotspot's).
@@ -1366,6 +1379,11 @@ pub async fn run(feed: Arc<Feed>, mut target: watch::Receiver<Option<BrokerTarge
                             // modem; ask again so a reconnect doesn't lose it.
                             let reply = t.response_topic();
                             let command = format!("{}mmdvm-host/command", t.prefix);
+                            // m17-gateway's answers to the MQTT link commands
+                            // (the evaluation's tile, links/m17/mqtt.rs).
+                            if let Err(e) = client.subscribe(t.m17_response_topic(), QoS::AtMostOnce).await {
+                                tracing::warn!(error = %e, "feed: subscribe failed"); // coverage: ignore fails only once the event loop is gone
+                            }
                             if let Err(e) = client.subscribe(&reply, QoS::AtMostOnce).await {
                                 tracing::warn!(error = %e, "feed: subscribe failed");
                             } else if let Err(e) =
@@ -1385,7 +1403,9 @@ pub async fn run(feed: Arc<Feed>, mut target: watch::Receiver<Option<BrokerTarge
                         feed.update(|s| !std::mem::replace(&mut s.connected, true));
                     }
                     Ok(Event::Incoming(Packet::Publish(p))) => {
-                        if t.remote_commands && p.topic == t.response_topic() {
+                        if t.remote_commands && p.topic == t.m17_response_topic() {
+                            let _ = feed.m17_responses.send(p.payload.to_vec());
+                        } else if t.remote_commands && p.topic == t.response_topic() {
                             if let Some(modem) = modem_reply(&p.payload) {
                                 let now = now_rfc3339();
                                 feed.apply("mmdvm-host", &modem, &now);
