@@ -18,7 +18,7 @@ use crate::auth::{Auth, Identity, LocalAccounts, PasswordParams};
 
 const PW: &str = "correct horse battery";
 
-fn full() -> Value {
+pub(super) fn full() -> Value {
     json!({
         "version": 2,
         "desktop": {
@@ -320,15 +320,15 @@ async fn writes_are_atomic_and_private_and_damage_reads_as_none() {
 
 // --- Through the router -------------------------------------------------------
 
-struct Signed {
-    app: Router,
-    auth: Arc<Auth>,
-    t: TempLayout,
-    cookie: String,
-    csrf: String,
+pub(super) struct Signed {
+    pub(super) app: Router,
+    pub(super) auth: Arc<Auth>,
+    pub(super) t: TempLayout,
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
 
-async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
+pub(super) async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -341,7 +341,11 @@ async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
 
 /// An app whose admin `admin` is signed in.
 async fn app(tag: &str) -> Signed {
-    let t = TempLayout::new(tag);
+    app_in(TempLayout::new(tag)).await
+}
+
+/// The same, on the files already in `t` (a config, a layout file).
+pub(super) async fn app_in(t: TempLayout) -> Signed {
     let auth = Arc::new(Auth::new(Box::new(LocalAccounts::in_memory(
         PasswordParams::TEST,
     ))));
@@ -403,7 +407,7 @@ fn session_of(auth: &Auth, username: &str) -> (String, String) {
     (format!("fsp_session={id}"), s.csrf_token)
 }
 
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+pub(super) fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     let mut b = Request::get(path);
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, c);
@@ -411,7 +415,7 @@ fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     b.body(Body::empty()).unwrap()
 }
 
-fn put(
+pub(super) fn put(
     path: &str,
     cookie: Option<&str>,
     csrf: Option<&str>,
@@ -427,7 +431,7 @@ fn put(
     b.body(body.into()).unwrap()
 }
 
-fn delete(path: &str, cookie: Option<&str>, csrf: Option<&str>) -> Request<Body> {
+pub(super) fn delete(path: &str, cookie: Option<&str>, csrf: Option<&str>) -> Request<Body> {
     let mut b = Request::delete(path);
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, c);

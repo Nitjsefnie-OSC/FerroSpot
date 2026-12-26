@@ -106,6 +106,8 @@ pub const ROUTES: &[Rule] = &[
     rule("GET", "/api/v1/layout/default", Access::Viewer),
     rule("PUT", "/api/v1/layout/default", Access::Admin),
     rule("DELETE", "/api/v1/layout/default", Access::Admin),
+    // Where it comes from, with the config file's path (#426 part B6b).
+    rule("GET", "/api/v1/layout/default/source", Access::Admin),
     // The YSF startup picker's reflector list (#353), part of Settings.
     rule("GET", "/api/v1/hostfiles/ysf-reflectors", Access::SignedIn),
     // The DMR talkgroup picker's names (#603), part of the link control.
