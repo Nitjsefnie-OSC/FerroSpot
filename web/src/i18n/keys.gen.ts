@@ -444,9 +444,27 @@ export interface Messages {
   'links.m17.unlink': Record<never, never>
   'links.m17.unlinkedNow': Record<never, never>
   'links.m17.unlinking': Record<never, never>
+  'links.m17.viaSocket': Record<never, never>
   'links.m17.waitingCall': Record<never, never>
   'links.m17.yours': { name: string | number }
   'links.m17.yoursAt': { name: string | number; address: string | number }
+  'links.m17mqtt.find': Record<never, never>
+  'links.m17mqtt.linked': { target: string | number }
+  'links.m17mqtt.needBoth': Record<never, never>
+  'links.m17mqtt.notLinked': Record<never, never>
+  'links.m17mqtt.off': Record<never, never>
+  'links.m17mqtt.ok': { command: string | number }
+  'links.m17mqtt.pending': Record<never, never>
+  'links.m17mqtt.reflector': Record<never, never>
+  'links.m17mqtt.refused': { command: string | number; code: string | number; message: string | number }
+  'links.m17mqtt.reread': Record<never, never>
+  'links.m17mqtt.results': Record<never, never>
+  'links.m17mqtt.search': Record<never, never>
+  'links.m17mqtt.status': Record<never, never>
+  'links.m17mqtt.title': Record<never, never>
+  'links.m17mqtt.unknown': { command: string | number; reason: string | number }
+  'links.m17mqtt.via': Record<never, never>
+  'links.m17mqtt.wait': { seconds: number }
   'links.noChange': { logs: string | number }
   'links.signInLink': Record<never, never>
   'links.signInToChange': { signIn: string | number }

@@ -219,6 +219,11 @@ export default function M17Control({ provider }: { provider: Provider }) {
 
   return (
     <form className="m17-control" noValidate onSubmit={submit}>
+      {live && (
+        <p className="detail" data-testid="m17-via-socket">
+          {t('links.m17.viaSocket')}
+        </p>
+      )}
       <div className="m17-fields">
         <div className="m17-field m17-reflector">
           <label htmlFor={`${id}-reflector`}>{t('links.m17.find')}</label>

@@ -14,6 +14,7 @@ import { networkRows, type NetworkRow } from '../dashboard/tiles.ts'
 import { NETWORKS_FIELDS } from '../dashboard/fields.ts'
 import { t } from '../i18n/index.ts'
 import LinkControl from '../links/LinkControl.tsx'
+import M17MqttControl from '../links/M17MqttControl.tsx'
 import type { Route } from '../routes.ts'
 import StatusChip from '../tiles/StatusChip.tsx'
 import '../links/links.css'
@@ -106,6 +107,8 @@ export default function Networks({ route }: { route: Route }) {
           <LinkControl mode={mode} inTile />
         </section>
       ))}
+      {/* The M17 MQTT evaluation tile (#819): only where the hotspot runs it. */}
+      {tiles.includes('m17') && <M17MqttControl />}
     </section>
   )
 }
