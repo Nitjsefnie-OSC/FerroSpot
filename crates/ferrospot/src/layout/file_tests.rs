@@ -78,8 +78,13 @@ fn a_file_that_cannot_be_read_is_named_and_logged_and_never_fatal() {
     // A huge file is read only up to the cap.
     std::fs::write(&file, vec![b' '; usize::try_from(FILE_LIMIT).unwrap() * 2]).unwrap();
     assert_eq!(load(path), Err(Problem::NotLayout));
+    // A path through a file can't be opened at all (not a directory).
+    let through = file.join("x.json");
+    assert_eq!(load(through.to_str().unwrap()), Err(Problem::Unreadable));
 
     assert_eq!(read(None), FileDefault::Unset);
+    assert_eq!(read(Some("x.json")).problem(), Some(Problem::Unreadable));
+    assert!(crate::app::security_tests::take_logs().contains("can't be read"));
     let bad = read(Some(path));
     assert_eq!(
         (bad.path(), bad.problem(), bad.doc()),
