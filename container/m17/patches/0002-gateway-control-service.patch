@@ -5,21 +5,22 @@ FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
 docs/decisions.md (the M17 live link control row). Apply with:
 patch -p1 --fuzz=0
 
-This is gx1400/m17 branch wip/mqtt-commands at e54671e4 (control-service
+This is gx1400/m17 branch wip/mqtt-commands at a258658b (control-service
 222a43d, gx1400/m17#2, plus the MQTT commands its upstream maintainer
-suggested), 1fdaec9..e54671e4 without its design note
-docs/control-service.md. Evaluation build for FerroSpot#819: not offered
-upstream by agents; the maintainer files upstream.
+suggested, off by default and with an optional #<id>), 1fdaec9..a258658b
+without its design note docs/control-service.md. Evaluation build for
+FerroSpot#819: not offered upstream by agents; the maintainer files upstream.
 
 - [Control] (on by default) runs HTTP and JSON on a Unix socket (default
   /run/m17-gateway/control.sock, mode 0660, optional Group), no TCP:
   GET /v1/status, GET /v1/reflectors[?q=], PUT /v1/link, DELETE /v1/link,
   GET /v1/link?wait=. Plus m17-gateway -ctl for the shell.
-- [MQTT] Commands (on by default while MQTT is on) takes plain-text
-  commands on <Name>/command (link <reflector> [module] [now], unlink [now],
-  status, reflectors [filter]) and answers on <Name>/response, through the
-  same calls as the socket (ctlapi.go). FerroSpot renders Commands=false:
-  it links over the socket only.
+- [MQTT] Commands (off by default; needs MQTT on) takes plain-text commands
+  on <Name>/command (link <reflector> [module] [now], unlink [now], status,
+  reflectors [filter]), each with an optional trailing #<id> that comes back
+  as "id" in the answer on <Name>/response, through the same calls as the
+  socket (ctlapi.go). FerroSpot renders Commands=false: it links over the
+  socket only.
 - A change waits until the channel is clear (no RF within RXHoldoff, no
   reflector stream, no own voice) unless "now"; the newest request wins; an
   unknown reflector or bad module is refused and changes nothing. Not
@@ -914,7 +915,7 @@ index 0000000..642d03c
 +	return linkAnswer{Request: req, Status: g.ctlStatus()}, nil
 +}
 diff --git a/cmd/m17-gateway/gateway.go b/cmd/m17-gateway/gateway.go
-index 5f406db..5e073c3 100644
+index 5f406db..95cf291 100644
 --- a/cmd/m17-gateway/gateway.go
 +++ b/cmd/m17-gateway/gateway.go
 @@ -54,9 +54,13 @@ type config struct {
@@ -931,11 +932,13 @@ index 5f406db..5e073c3 100644
  }
  
  // keyErr names a [Radio] key in its parse error; nil stays nil.
-@@ -208,6 +212,12 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+@@ -208,6 +212,14 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
  	}
  
  	mqttPub, mqttErr := loadMQTT(cfg)
-+	mqttCommands, mqttCommandsErr := true, error(nil)
++	// Off by default, unlike MMDVMHost: an upgrade mustn't give an existing
++	// MQTT setup a way to change the link (docs/control-service.md#defaults)
++	mqttCommands, mqttCommandsErr := false, error(nil)
 +	if k := cfg.Section("MQTT").Key("Commands"); k.String() != "" {
 +		mqttCommands, mqttCommandsErr = k.Bool()
 +		mqttCommandsErr = keyErr("MQTT Commands", mqttCommandsErr)
@@ -944,7 +947,7 @@ index 5f406db..5e073c3 100644
  
  	// The modem's own settings, which it otherwise checks when it opens
  	var modemErr error
-@@ -258,6 +268,8 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+@@ -258,6 +270,8 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
  		reflectorHostfileErr,
  		reflectorOverrideHostfileErr,
  		mqttErr,
@@ -953,7 +956,7 @@ index 5f406db..5e073c3 100644
  		modemErr,
  	)
  
-@@ -287,9 +299,13 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+@@ -287,9 +301,13 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
  		dashboardLogger:  dashboardLogger,
  		hostfile:         reflectorHostfile,
  		overrideHostfile: reflectorOverrideHostfile,
@@ -967,7 +970,7 @@ index 5f406db..5e073c3 100644
  	}, err
  }
  
-@@ -299,6 +315,9 @@ var (
+@@ -299,6 +317,9 @@ var (
  	configFile *string = flag.String("config", "./gateway.ini", "Configuration file")
  	reset      *bool   = flag.Bool("reset", false, "Reset modem and exit")
  	checkArg   *bool   = flag.Bool("check-config", false, "Check the configuration file and exit: one problem per line, exit status 1 if it has errors")
@@ -977,7 +980,7 @@ index 5f406db..5e073c3 100644
  	helpArg    *bool   = flag.Bool("h", false, "Print arguments")
  )
  
-@@ -314,6 +333,9 @@ func main() {
+@@ -314,6 +335,9 @@ func main() {
  	if *checkArg {
  		os.Exit(checkConfig(*configFile, os.Stdout))
  	}
@@ -987,7 +990,7 @@ index 5f406db..5e073c3 100644
  	cfg, err := loadConfig(*configFile, *inArg, *outArg)
  	if err != nil {
  		log.Fatalf("[ERROR] Bad configuration: %v", err)
-@@ -375,6 +397,14 @@ func main() {
+@@ -375,6 +399,14 @@ func main() {
  		log.Fatalf("[ERROR] Error creating Gateway: %v", err)
  	}
  	defer g.Close()
@@ -1002,7 +1005,7 @@ index 5f406db..5e073c3 100644
  	g.Run()
  }
  
-@@ -426,9 +456,16 @@ type Gateway struct {
+@@ -426,9 +458,16 @@ type Gateway struct {
  	modem            modem.Modem
  	in               *os.File
  	out              *os.File
@@ -1021,7 +1024,7 @@ index 5f406db..5e073c3 100644
  	rep              reporter // dashboard.log and MQTT
  	hostfile         *inet.Hostfile
  	overrideHostfile *inet.Hostfile
-@@ -456,6 +493,7 @@ type Gateway struct {
+@@ -456,6 +495,7 @@ type Gateway struct {
  	ownReport       *ownReport   // the gateway's own transmission being reported as network voice
  	ownTX           atomic.Int32 // the gateway's own transmissions under way: announcements and echoes
  	rfToLegacy      bool         // the current RF stream is going to a legacy reflector
@@ -1029,7 +1032,7 @@ index 5f406db..5e073c3 100644
  	rfDirectLogged  bool         // and a warning that it will probably be dropped was logged
  	rfHeld          bool         // the current RF stream's repeat is being held back
  	// The echo being recorded; only the decoder's goroutine uses it
-@@ -509,40 +547,9 @@ func NewGateway(cfg config, modem modem.Modem) (*Gateway, error) {
+@@ -509,40 +549,9 @@ func NewGateway(cfg config, modem modem.Modem) (*Gateway, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -1073,7 +1076,7 @@ index 5f406db..5e073c3 100644
  	}
  
  	modem.Start()
-@@ -556,7 +563,7 @@ func (g *Gateway) transmitNetPacket(p m17.Packet) error {
+@@ -556,7 +565,7 @@ func (g *Gateway) transmitNetPacket(p m17.Packet) error {
  	lsf := *p.LSF
  	// Replace META with Extended Callsign Data
  	// Don't swap Src for Packet
@@ -1082,7 +1085,7 @@ index 5f406db..5e073c3 100644
  	//	p.LSF.Src = g.encodedCallsign
  	err := g.modem.TransmitPacket(p)
  	if err != nil {
-@@ -575,7 +582,7 @@ func (g *Gateway) TransmitVoiceStream(sd m17.StreamDatagram) error {
+@@ -575,7 +584,7 @@ func (g *Gateway) TransmitVoiceStream(sd m17.StreamDatagram) error {
  	// Shouldn't need the next line with modern reflectors
  	// sd.LSF.Dst = *callsignAll
  	// Replace META with Extended Callsign Data
@@ -1091,7 +1094,7 @@ index 5f406db..5e073c3 100644
  	sd.LSF.Src = g.encodedCallsign
  	sd.LSF.CalcCRC()
  	// Local RF takes precedence, and so does the gateway's own voice. While
-@@ -745,7 +752,12 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
+@@ -745,7 +754,12 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
  		default:
  			// Decided once per stream, so that the probe finishing
  			// mid-stream cannot readdress it partway through.
@@ -1105,7 +1108,7 @@ index 5f406db..5e073c3 100644
  			g.rfDirectLogged = false
  			g.rfHeld = false
  			g.setState(RFStreamRX)
-@@ -771,8 +783,8 @@ func (g *Gateway) receivedRFStreamFrame(lsf m17.LSF, payload []byte, sid, fn uin
+@@ -771,8 +785,8 @@ func (g *Gateway) receivedRFStreamFrame(lsf m17.LSF, payload []byte, sid, fn uin
  	case Echo:
  		g.echoStreamRecord(sd)
  	case RFStreamRX:
@@ -1116,7 +1119,7 @@ index 5f406db..5e073c3 100644
  		}
  		// The gateway's own voice, once started, isn't interrupted: as with
  		// reflector voice, hold the repeat back and join it once the
-@@ -855,10 +867,10 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
+@@ -855,10 +869,10 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
  	case infoCommand:
  		go g.infoPacket(p)
  	default:
@@ -1131,7 +1134,7 @@ index 5f406db..5e073c3 100644
  		}
  		if g.duplex {
  			// Repeat whether or not the reflector send worked, as for voice.
-@@ -879,20 +891,20 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
+@@ -879,20 +893,20 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
  // stream (to PARROT, or a callsign) is sent unchanged, though the
  // reflector will probably drop it. The LSF is copied, not changed in
  // place: in duplex, sd is repeated on RF as received.
@@ -1155,7 +1158,7 @@ index 5f406db..5e073c3 100644
  	lsf.CalcCRC()
  	sd.LSF = &lsf
  	return sd
-@@ -909,6 +921,7 @@ func (g *Gateway) Run() {
+@@ -909,6 +923,7 @@ func (g *Gateway) Run() {
  	)
  	g.modem.StartDecoding(d.DecodeFrame)
  	g.startAnnouncing()
@@ -1163,7 +1166,7 @@ index 5f406db..5e073c3 100644
  	// Run until we're terminated then clean up
  	log.Print("[INFO] Gateway running")
  	// wait for a close signal then clean up
-@@ -924,10 +937,14 @@ func (g *Gateway) Run() {
+@@ -924,10 +939,14 @@ func (g *Gateway) Run() {
  }
  
  func (g *Gateway) Close() {
@@ -2139,10 +2142,10 @@ index 65bf137..6894a55 100644
  	if got, want := spoken(m), []string{"welcome callsign is_unlinked"}; !slices.Equal(got, want) {
 diff --git a/cmd/m17-gateway/mqttcontrol.go b/cmd/m17-gateway/mqttcontrol.go
 new file mode 100644
-index 0000000..5ca08aa
+index 0000000..bab090c
 --- /dev/null
 +++ b/cmd/m17-gateway/mqttcontrol.go
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,170 @@
 +package main
 +
 +import (
@@ -2151,24 +2154,27 @@ index 0000000..5ca08aa
 +	"strings"
 +)
 +
-+// MQTT commands: with [MQTT] Enable and Commands on (Commands is on by
-+// default), the gateway listens on <Name>/command, as MMDVMHost and the
-+// G4KLX gateways do, and answers each command with one JSON message on
-+// <Name>/response. A command is plain text, words separated by spaces:
++// MQTT commands: with [MQTT] Enable and Commands on (Commands is off by
++// default, see docs/control-service.md#defaults), the gateway listens on
++// <Name>/command, as MMDVMHost and the G4KLX gateways do, and answers each
++// command with one JSON message on <Name>/response. A command is plain
++// text, words separated by spaces, with an optional #<id> at the end that
++// the answer echoes:
 +//
-+//	link <reflector> [module] [now]
-+//	unlink [now]
-+//	status
-+//	reflectors [filter]
++//	link <reflector> [module] [now] [#id]
++//	unlink [now] [#id]
++//	status [#id]
++//	reflectors [filter] [#id]
 +//
 +// They do what the control socket's requests do, through the same calls
 +// (ctlapi.go), and their link changes are reported on <Name>/json like any
 +// other. Anyone who may publish to <Name>/command can change the link, so
-+// restrict it in the broker's ACL. See docs/m17-gateway-control.md.
++// restrict it in the broker's ACL. See docs/m17-gateway-control-mqtt.md.
 +
-+// mqttResponse is the answer on <Name>/response: the command it answers,
-+// then either the result or an error.
++// mqttResponse is the answer on <Name>/response: the sender's id if it gave
++// a valid one, the command it answers, then either the result or an error.
 +type mqttResponse struct {
++	ID      string    `json:"id,omitempty"`
 +	Command string    `json:"command"`
 +	OK      bool      `json:"ok"`
 +	Result  any       `json:"result,omitempty"`
@@ -2182,15 +2188,48 @@ index 0000000..5ca08aa
 +	respond func(payload []byte)
 +}
 +
-+func startMQTTCommands(g *Gateway, c config) {
-+	if c.mqtt == nil || !c.mqttCommands {
-+		return
-+	}
-+	mc := &mqttCommands{g: g, respond: func(b []byte) { c.mqtt.Publish("response", b) }}
-+	c.mqtt.Subscribe("command", mc.handle)
++// mqttClient is the part of the MQTT publisher the commands use.
++type mqttClient interface {
++	Subscribe(suffix string, handler func(payload []byte))
++	Publish(suffix string, payload []byte)
 +}
 +
-+const mqttUsage = "commands: link <reflector> [module] [now], unlink [now], status, reflectors [filter]"
++func startMQTTCommands(g *Gateway, c config) {
++	if c.mqtt == nil {
++		return
++	}
++	subscribeMQTTCommands(g, c.mqttCommands, c.mqtt)
++}
++
++// subscribeMQTTCommands listens on <Name>/command if on.
++func subscribeMQTTCommands(g *Gateway, on bool, m mqttClient) {
++	if !on {
++		return
++	}
++	mc := &mqttCommands{g: g, respond: func(b []byte) { m.Publish("response", b) }}
++	m.Subscribe("command", mc.handle)
++}
++
++const mqttUsage = "commands: link <reflector> [module] [now], unlink [now], status, reflectors [filter], each with an optional #<id>"
++
++// maxMQTTIDLen bounds the #<id> a sender may add to a command.
++const maxMQTTIDLen = 64
++
++// validMQTTID: 1 to 64 characters from A-Z, a-z, 0-9, '.', '_' and '-'.
++func validMQTTID(id string) bool {
++	if len(id) == 0 || len(id) > maxMQTTIDLen {
++		return false
++	}
++	for i := 0; i < len(id); i++ {
++		c := id[i]
++		switch {
++		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
++		default:
++			return false
++		}
++	}
++	return true
++}
 +
 +func (mc *mqttCommands) handle(payload []byte) {
 +	text := strings.TrimSpace(string(payload))
@@ -2210,12 +2249,27 @@ index 0000000..5ca08aa
 +}
 +
 +func (mc *mqttCommands) run(text string) mqttResponse {
-+	r := mqttResponse{Command: text}
++	args := strings.Fields(text)
++	// An optional #<id> is only ever the last word. It comes off before
++	// the "now" check, so "link M17-M17 C now #x" works, and the answer
++	// names the command without it.
++	id := ""
++	if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "#") {
++		tok := args[n-1]
++		args = args[:n-1]
++		text = strings.Join(args, " ")
++		if !validMQTTID(tok[1:]) {
++			// Not echoed: the gateway can't trust it
++			log.Printf("[INFO] Control: invalid MQTT command id in %q", text)
++			return mqttResponse{Command: text, Error: badRequest("invalid id: #<id> is 1 to 64 characters from A-Z, a-z, 0-9, '.', '_' and '-'")}
++		}
++		id = tok[1:]
++	}
++	r := mqttResponse{ID: id, Command: text}
 +	fail := func(e *ctlError) mqttResponse {
 +		r.Error = e
 +		return r
 +	}
-+	args := strings.Fields(text)
 +	if len(args) == 0 {
 +		return fail(badRequest("empty command; " + mqttUsage))
 +	}
@@ -2227,7 +2281,10 @@ index 0000000..5ca08aa
 +		now = true
 +		args = args[:len(args)-1]
 +	}
-+	const via = "MQTT"
++	via := "MQTT"
++	if id != "" {
++		via = "MQTT #" + id
++	}
 +	switch {
 +	case verb == "status" && len(args) == 0:
 +		r.OK, r.Result = true, mc.g.ctlStatus()
@@ -2254,17 +2311,17 @@ index 0000000..5ca08aa
 +		}
 +		r.OK, r.Result = true, a
 +	default:
-+		log.Printf("[INFO] Control: invalid MQTT command %q", text)
++		log.Printf("[INFO] Control: invalid MQTT command %q from %s", text, via)
 +		return fail(badRequest("invalid command; " + mqttUsage))
 +	}
 +	return r
 +}
 diff --git a/cmd/m17-gateway/mqttcontrol_test.go b/cmd/m17-gateway/mqttcontrol_test.go
 new file mode 100644
-index 0000000..430d579
+index 0000000..43fc176
 --- /dev/null
 +++ b/cmd/m17-gateway/mqttcontrol_test.go
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,221 @@
 +package main
 +
 +import (
@@ -2427,23 +2484,30 @@ index 0000000..430d579
 +		{"link M17-BBB 9", `{"reflector":"M17-BBB","module":"9"}`},
 +	} {
 +		_, sv := call(t, c, "PUT", "/v1/link", tc.body)
-+		mv := h.send(t, tc.mqtt)
 +		se, _ := sv["error"].(map[string]any)
-+		me, _ := mv["error"].(map[string]any)
-+		if se["code"] != me["code"] || se["message"] != me["message"] {
-+			t.Errorf("%s: socket %v, MQTT %v", tc.mqtt, se, me)
++		// T8: an id on the MQTT side changes neither code nor message
++		for _, suffix := range []string{"", " #agree-1"} {
++			h.mc.handle([]byte(tc.mqtt + suffix))
++			var mv map[string]any
++			if err := json.Unmarshal(h.sent[len(h.sent)-1], &mv); err != nil {
++				t.Fatal(err)
++			}
++			me, _ := mv["error"].(map[string]any)
++			if se["code"] != me["code"] || se["message"] != me["message"] || mv["command"] != tc.mqtt {
++				t.Errorf("%s%s: socket %v, MQTT %v", tc.mqtt, suffix, se, mv)
++			}
 +		}
 +	}
 +}
 +
-+// TestMQTTCommandsConfig: [MQTT] Commands is on by default.
++// TestMQTTCommandsConfig: [MQTT] Commands is off by default.
 +func TestMQTTCommandsConfig(t *testing.T) {
 +	for _, tc := range []struct {
 +		extra string
 +		want  bool
 +		bad   bool
 +	}{
-+		{"", true, false},
++		{"", false, false},
 +		{"Commands=false\n", false, false},
 +		{"Commands=true\n", true, false},
 +		{"Commands=perhaps\n", false, true},
@@ -2479,6 +2543,327 @@ index 0000000..430d579
 +[MQTT]
 +Enable=true
 +`
+diff --git a/cmd/m17-gateway/mqttid_test.go b/cmd/m17-gateway/mqttid_test.go
+new file mode 100644
+index 0000000..8500036
+--- /dev/null
++++ b/cmd/m17-gateway/mqttid_test.go
+@@ -0,0 +1,315 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"reflect"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// fakeMQTTClient records what the commands subscribe to and publish.
++type fakeMQTTClient struct {
++	mu       sync.Mutex
++	subs     []string
++	handlers map[string]func([]byte)
++	pubs     []string
++}
++
++func (f *fakeMQTTClient) Subscribe(suffix string, h func([]byte)) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.subs = append(f.subs, suffix)
++	if f.handlers == nil {
++		f.handlers = map[string]func([]byte){}
++	}
++	f.handlers[suffix] = h
++}
++
++func (f *fakeMQTTClient) Publish(suffix string, _ []byte) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.pubs = append(f.pubs, suffix)
++}
++
++// T1 TestMQTTCommandsDefaultOff: [MQTT] Enable=true with no Commands key
++// takes no commands (no subscription to <Name>/command); Commands=true
++// subscribes.
++func TestMQTTCommandsDefaultOff(t *testing.T) {
++	for _, tc := range []struct {
++		extra string
++		want  []string
++	}{
++		{"", nil},
++		{"Commands=false\n", nil},
++		{"Commands=true\n", []string{"command"}},
++	} {
++		cfg, err := ini.Load([]byte(validConfigForCommands + tc.extra))
++		if err != nil {
++			t.Fatal(err)
++		}
++		c, err := parseConfig(cfg, "", "", true)
++		if err != nil {
++			t.Fatalf("%q: %v", tc.extra, err)
++		}
++		f := &fakeMQTTClient{}
++		subscribeMQTTCommands(&Gateway{}, c.mqttCommands, f)
++		if !reflect.DeepEqual(f.subs, tc.want) {
++			t.Errorf("%q: subscribed to %v, want %v", tc.extra, f.subs, tc.want)
++		}
++		if tc.want != nil {
++			// The subscription answers on <Name>/response
++			f.handlers["command"]([]byte("frobnicate #t1"))
++			if !reflect.DeepEqual(f.pubs, []string{"response"}) {
++				t.Errorf("%q: published to %v, want response", tc.extra, f.pubs)
++			}
++		}
++	}
++}
++
++// sendRaw runs one command and returns the raw answer bytes.
++func (h *mqttHarness) sendRaw(t *testing.T, cmd string) []byte {
++	t.Helper()
++	h.mu.Lock()
++	n := len(h.sent)
++	h.mu.Unlock()
++	h.mc.handle([]byte(cmd))
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if len(h.sent) != n+1 {
++		t.Fatalf("%q: %d answers, want 1", cmd, len(h.sent)-n)
++	}
++	return h.sent[n]
++}
++
++// topKeys decodes the top level of an answer, so a nested "id" (the link
++// request's own number) isn't mistaken for the sender's.
++func topKeys(t *testing.T, raw []byte) map[string]json.RawMessage {
++	t.Helper()
++	var m map[string]json.RawMessage
++	if err := json.Unmarshal(raw, &m); err != nil {
++		t.Fatalf("answer %s isn't JSON: %v", raw, err)
++	}
++	return m
++}
++
++func decode(t *testing.T, raw []byte) map[string]any {
++	t.Helper()
++	var v map[string]any
++	if err := json.Unmarshal(raw, &v); err != nil {
++		t.Fatalf("answer %s isn't JSON: %v", raw, err)
++	}
++	return v
++}
++
++// waitSettled waits until no link change is pending or in progress.
++func waitSettled(t *testing.T, g *Gateway) {
++	t.Helper()
++	deadline := time.Now().Add(5 * time.Second)
++	for {
++		s := g.linkSnapshot()
++		if s.Pending == nil && s.State != "linking" {
++			return
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("link didn't settle: %+v", s)
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++}
++
++// sameAnswer: the parts of an answer that don't change between two runs
++// of the same command (link answers carry a fresh request number).
++func sameAnswer(v map[string]any) map[string]any {
++	out := map[string]any{"ok": v["ok"], "code": mqttErrCode(v)}
++	r := result(v)
++	if req, ok := r["request"].(map[string]any); ok {
++		out["request"] = []any{req["reflector"], req["module"], req["now"]}
++	} else if r != nil {
++		out["result"] = r
++	}
++	return out
++}
++
++// T2 TestMQTTCommandID: every verb with a valid id is answered with that
++// id, names the command without it, and does what it does without one.
++func TestMQTTCommandID(t *testing.T) {
++	h := newMQTTHarness(t)
++	const id = "a.b_c-1"
++	// Each command starts from the link start and ends at end
++	type link struct{ state, refl, mod string }
++	aaa, bbb, none := link{"linked", "M17-AAA", "C"}, link{"linked", "M17-BBB", "C"}, link{"unlinked", "", ""}
++	setLink := func(l link) {
++		t.Helper()
++		if s := h.g.linkSnapshot(); s.State == l.state && s.Reflector == l.refl && s.Module == l.mod {
++			return
++		}
++		if _, err := h.g.requestLink(l.refl, l.mod, true, reasonRemote); err != nil {
++			t.Fatal(err)
++		}
++		waitLink(t, h.g, l.state, l.refl, l.mod)
++	}
++	for _, tc := range []struct {
++		cmd        string
++		start, end link
++	}{
++		{"status", aaa, aaa},
++		{"reflectors", aaa, aaa},
++		{"reflectors M17-", aaa, aaa},
++		{"link M17-BBB C", aaa, bbb},
++		{"link M17-AAA C now", bbb, aaa},
++		{"unlink", aaa, none},
++		{"unlink now", aaa, none},
++	} {
++		cmd := tc.cmd
++		setLink(tc.start)
++		plain := decode(t, h.sendRaw(t, cmd))
++		waitLink(t, h.g, tc.end.state, tc.end.refl, tc.end.mod)
++		setLink(tc.start)
++		withID := decode(t, h.sendRaw(t, cmd+" #"+id))
++		waitLink(t, h.g, tc.end.state, tc.end.refl, tc.end.mod)
++		if withID["id"] != id {
++			t.Errorf("%q #%s: id %v, want %q", cmd, id, withID["id"], id)
++		}
++		if withID["command"] != cmd {
++			t.Errorf("%q #%s: command %v, want it without the id", cmd, id, withID["command"])
++		}
++		if a, b := sameAnswer(plain), sameAnswer(withID); !reflect.DeepEqual(a, b) || plain["ok"] != true {
++			t.Errorf("%q: without id %v, with id %v", cmd, a, b)
++		}
++	}
++}
++
++// T3 TestMQTTCommandNoID: without a token the answer has no "id" key at
++// all.
++func TestMQTTCommandNoID(t *testing.T) {
++	h := newMQTTHarness(t)
++	for _, cmd := range []string{"status", "reflectors M17-", "link M17-BBB D", "link M17-ZZZ C", "unlink now", "frobnicate"} {
++		raw := h.sendRaw(t, cmd)
++		if _, ok := topKeys(t, raw)["id"]; ok {
++			t.Errorf("%q: answer %s has an id", cmd, raw)
++		}
++		if !strings.HasPrefix(string(raw), `{"command":`) {
++			t.Errorf("%q: answer %s doesn't start with command", cmd, raw)
++		}
++		waitSettled(t, h.g)
++	}
++}
++
++// T4 TestMQTTCommandBadID: a badly formed id is bad_request, echoes no id
++// and changes nothing.
++func TestMQTTCommandBadID(t *testing.T) {
++	h := newMQTTHarness(t)
++	for _, tok := range []string{"#", "#" + strings.Repeat("x", 65), "#bad/id", "#ünï", "#a#b", "#a+b"} {
++		for _, cmd := range []string{"status", "link M17-BBB D", "unlink now"} {
++			raw := h.sendRaw(t, cmd+" "+tok)
++			v := decode(t, raw)
++			if v["ok"] != false || mqttErrCode(v) != "bad_request" {
++				t.Errorf("%q %q: %s, want bad_request", cmd, tok, raw)
++			}
++			if _, ok := topKeys(t, raw)["id"]; ok {
++				t.Errorf("%q %q: answer %s echoes an id", cmd, tok, raw)
++			}
++			if v["command"] != cmd {
++				t.Errorf("%q %q: command %v", cmd, tok, v["command"])
++			}
++		}
++	}
++	// 64 characters is still fine
++	long := strings.Repeat("y", 64)
++	if v := decode(t, h.sendRaw(t, "status #"+long)); v["id"] != long || v["ok"] != true {
++		t.Errorf("64-character id: %v", v)
++	}
++	time.Sleep(3 * linkPoll)
++	if s := h.g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Module != "C" || s.Pending != nil || s.Last != nil {
++		t.Errorf("after bad ids: %+v", s)
++	}
++}
++
++// T5 TestMQTTCommandIDOnRefusal: a valid id is echoed on refusals too.
++func TestMQTTCommandIDOnRefusal(t *testing.T) {
++	h := newMQTTHarness(t)
++	for cmd, code := range map[string]string{
++		"link M17-ZZZ C #r1":     "unknown_reflector",
++		"link M17-BBB 1 #r1":     "bad_reflector",
++		"unlink please #r1":      "bad_request",
++		"frobnicate #r1":         "bad_request",
++		"#r1":                    "bad_request",
++		"link M17-ZZZ C now #r1": "unknown_reflector",
++	} {
++		v := decode(t, h.sendRaw(t, cmd))
++		if v["ok"] != false || mqttErrCode(v) != code || v["id"] != "r1" {
++			t.Errorf("%q: %v, want %s with id r1", cmd, v, code)
++		}
++	}
++}
++
++// T6 TestMQTTHandleDoesNotBlock: while the channel is busy, a link command
++// is answered at once and the change waits until the channel is idle.
++func TestMQTTHandleDoesNotBlock(t *testing.T) {
++	h := newMQTTHarness(t)
++	busy := 600 * time.Millisecond
++	go keepRFBusy(h.g, busy)
++	time.Sleep(50 * time.Millisecond)
++	start := time.Now()
++	raw := h.sendRaw(t, "link M17-BBB C #w1")
++	if d := time.Since(start); d > 100*time.Millisecond {
++		t.Errorf("handle took %v while the channel was busy", d)
++	}
++	v := decode(t, raw)
++	if v["ok"] != true || v["id"] != "w1" {
++		t.Fatalf("answer %s", raw)
++	}
++	if s := h.g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending == nil {
++		t.Errorf("while busy: %+v, want still M17-AAA with the change pending", s)
++	}
++	waitLink(t, h.g, "linked", "M17-BBB", "C")
++}
++
++// T7 TestMQTTConcurrentIDs: 20 commands with ids at once get exactly one
++// answer each.
++func TestMQTTConcurrentIDs(t *testing.T) {
++	h := newMQTTHarness(t)
++	const n = 20
++	var wg sync.WaitGroup
++	for i := range n {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			cmd := fmt.Sprintf("status #g%d", i)
++			switch i % 3 {
++			case 1:
++				cmd = fmt.Sprintf("link M17-BBB D #g%d", i)
++			case 2:
++				cmd = fmt.Sprintf("reflectors M17- #g%d", i)
++			}
++			h.mc.handle([]byte(cmd))
++		}()
++	}
++	wg.Wait()
++	h.mu.Lock()
++	sent := append([][]byte(nil), h.sent...)
++	h.mu.Unlock()
++	seen := map[string]int{}
++	for _, raw := range sent {
++		v := decode(t, raw)
++		id, _ := v["id"].(string)
++		seen[id]++
++		if v["ok"] != true {
++			t.Errorf("%s: not ok", raw)
++		}
++	}
++	if len(sent) != n {
++		t.Errorf("%d answers, want %d", len(sent), n)
++	}
++	for i := range n {
++		if id := fmt.Sprintf("g%d", i); seen[id] != 1 {
++			t.Errorf("id %s answered %d times", id, seen[id])
++		}
++	}
++	waitLink(t, h.g, "linked", "M17-BBB", "D")
++}
 diff --git a/cmd/m17-gateway/ownqueue_test.go b/cmd/m17-gateway/ownqueue_test.go
 index a4bd6cf..d517072 100644
 --- a/cmd/m17-gateway/ownqueue_test.go
@@ -2521,7 +2906,7 @@ index cae95bf..13bf50d 100644
  mkdir -p /opt/m17/m17-gateway
  
 diff --git a/cmd/m17-gateway/packaging/m17-gateway.ini.sample b/cmd/m17-gateway/packaging/m17-gateway.ini.sample
-index 21201fc..4d013d2 100644
+index 21201fc..3aebedf 100644
 --- a/cmd/m17-gateway/packaging/m17-gateway.ini.sample
 +++ b/cmd/m17-gateway/packaging/m17-gateway.ini.sample
 @@ -60,6 +60,19 @@ Level=INFO
@@ -2529,9 +2914,9 @@ index 21201fc..4d013d2 100644
  ; Lowest log level sent to <Name>/log: NONE, ERROR, WARN, INFO or DEBUG
  ;LogLevel=INFO
 +; Take link commands on <Name>/command (docs/m17-gateway-control-mqtt.md).
-+; Anyone who may publish there can change the link: restrict it in the
-+; broker, or turn this off
-+;Commands=true
++; Off by default: anyone who may publish there can change the link, so
++; restrict it in the broker's ACL before turning this on
++;Commands=false
 +
 +[Control]
 +; Link, relink and unlink the reflector while the gateway runs, from this
@@ -2966,14 +3351,14 @@ index f801f9d..8c60ccd 100644
  ## Link announcements
  
 diff --git a/docs/m17-gateway-configuration.md b/docs/m17-gateway-configuration.md
-index d8b8e48..8eb0ce2 100644
+index d8b8e48..495725c 100644
 --- a/docs/m17-gateway-configuration.md
 +++ b/docs/m17-gateway-configuration.md
 @@ -103,11 +103,25 @@ Status over MQTT, in the format MMDVMHost and G4KLX's gateway programs use. [mqt
  | `Keepalive` | `60` | Seconds, at least 5 | How often the connection is checked. |
  | `Name` | `m17-gateway` | Text without `/`, `#` or `+` | The topic prefix: events on `<Name>/json`, log lines on `<Name>/log`, current state (retained) on `<Name>/state/<type>`. |
  | `LogLevel` | `INFO` | `NONE`, `ERROR`, `WARN`, `INFO` or `DEBUG` | The lowest level sent to `<Name>/log`. It's separate from `[Log] Level`. |
-+| `Commands` | `true` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker, or set `false`. |
++| `Commands` | `false` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker before setting `true`. |
  
  MQTT is off unless `Enable` is set, and the gateway needs no broker otherwise. To use it on Raspberry Pi OS, install a broker (`sudo apt install mosquitto`, which listens on localhost), set `Enable=true` and restart the gateway. m17-hotspot-os runs Mosquitto and turns it on.
  
@@ -3004,21 +3389,21 @@ index d8b8e48..8eb0ce2 100644
  | `-h` | List the options. |
 diff --git a/docs/m17-gateway-control-mqtt.md b/docs/m17-gateway-control-mqtt.md
 new file mode 100644
-index 0000000..62eeeeb
+index 0000000..1de788a
 --- /dev/null
 +++ b/docs/m17-gateway-control-mqtt.md
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,83 @@
 +# m17-gateway control: MQTT commands
 +
 +The [control interface](m17-gateway-control.md) over MQTT, the way MMDVMHost and the G4KLX gateways take remote commands: plain-text commands on `<Name>/command`, an answer for each on `<Name>/response`. `<Name>` is `[MQTT] Name`, `m17-gateway` by default.
 +
 +## Turning it on and off
 +
-+MQTT commands are on whenever MQTT is (`[MQTT] Enable=true`; MQTT itself is off by default). To keep publishing status but take no commands, set `[MQTT] Commands=false`.
++MQTT commands are off by default, even with MQTT on. To take commands, set `[MQTT] Commands=true` as well as `[MQTT] Enable=true`, and restrict the broker first (below). This differs from MMDVMHost on purpose: an upgrade shouldn't give existing MQTT setups a way to change the link that nobody turned on ([control-service.md](control-service.md#defaults)).
 +
 +| `[MQTT]` key | Default | What it does |
 +|---|---|---|
-+| `Commands` | `true` | Listen on `<Name>/command` while MQTT is on |
++| `Commands` | `false` | Listen on `<Name>/command` while MQTT is on |
 +
 +The gateway subscribes again whenever it reconnects to the broker, so commands keep working after a broker restart.
 +
@@ -3036,11 +3421,13 @@ index 0000000..62eeeeb
 +topic write m17-gateway/command
 +```
 +
-+If you can't restrict the broker, set `Commands=false` and use the [Unix socket](m17-gateway-control-socket.md).
++If you can't restrict the broker, leave `Commands` off and use the [Unix socket](m17-gateway-control-socket.md).
++
++The gateway can't tell who published a command: MQTT 3.1.1 doesn't pass the sender on to subscribers, so its log says only `from MQTT`. The broker's ACL decides who may send commands, and the broker's own log records who did.
 +
 +## Commands
 +
-+One command per message, words separated by spaces, the command word in any case:
++One command per message, words separated by spaces, the command word in any case. Any command may end with an optional id, `#<id>`, described under [Matching answers to commands](#matching-answers-to-commands):
 +
 +| Command | Operation |
 +|---|---|
@@ -3050,7 +3437,7 @@ index 0000000..62eeeeb
 +| `reflectors [filter]` | reflectors, e.g. `reflectors M17-` |
 +
 +```
-+mosquitto_pub -t m17-gateway/command -m 'link M17-M17 C'
++mosquitto_pub -t m17-gateway/command -m 'link M17-M17 C #dash-42'
 +mosquitto_sub -v -t m17-gateway/response -t m17-gateway/json
 +```
 +
@@ -3066,6 +3453,23 @@ index 0000000..62eeeeb
 +```
 +
 +`command` is the command answered, `result` the answer as described in the [control interface](m17-gateway-control.md#answers), and `error` a refusal. An unknown command, or the wrong arguments, is `bad_request`, and its message lists the commands.
++
++### Matching answers to commands
++
++Every answer goes to the same `<Name>/response` topic, so two controllers sending commands at the same time can't tell whose answer is whose from the topic alone. To match them up, end a command with `#<id>`: one to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, chosen by the sender. The answer then carries the same id:
++
++```
++link M17-M17 C #dash-42
++{"id": "dash-42", "command": "link M17-M17 C", "ok": true, "result": {…}}
++```
++
++- The id is optional. A command without one gets an answer without an `id` field, so plain MMDVMHost-style commands work unchanged.
++- The id is only ever the last word, and only if it starts with `#`. Reflector names, modules and filters never contain `#`.
++- A badly formed id (empty, too long, other characters) is refused as `bad_request` and nothing changes. The answer echoes no id then, because the gateway can't trust it.
++- The gateway doesn't check that ids are unique; use a fresh one per command. It logs the id with the request (`from MQTT #dash-42`), so a log line can be matched to the sender's own records.
++- The `request.id` in a link or unlink answer is a different number: the gateway's own count of link requests.
++
++MQTT v5 has a standard way to do this (Correlation Data and a Response Topic), but it needs a v5 broker and a different client library, so the gateway uses the id suffix, which works with any broker. Moving to v5 properties is possible later without dropping the suffix.
 +
 +## Messages that are ignored
 +
@@ -3136,7 +3540,7 @@ index 0000000..e47b26d
 +Bodies are at most 4096 bytes.
 diff --git a/docs/m17-gateway-control.md b/docs/m17-gateway-control.md
 new file mode 100644
-index 0000000..f215737
+index 0000000..3833930
 --- /dev/null
 +++ b/docs/m17-gateway-control.md
 @@ -0,0 +1,69 @@
@@ -3149,7 +3553,7 @@ index 0000000..f215737
 +| Way in | Default | Access control | Reference |
 +|---|---|---|---|
 +| **Unix socket**: HTTP with JSON on `/run/m17-gateway/control.sock` | **On** | File permissions: root and the `m17-gateway-control` group | [m17-gateway-control-socket.md](m17-gateway-control-socket.md) |
-+| **MQTT commands**: text commands on `<Name>/command`, JSON answers on `<Name>/response` | On whenever `[MQTT] Enable` is on | The broker's ACLs: whoever may publish to `<Name>/command` | [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md) |
++| **MQTT commands**: text commands on `<Name>/command`, JSON answers on `<Name>/response` | **Off**; `[MQTT] Commands=true` | The broker's ACLs: whoever may publish to `<Name>/command` | [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md) |
 +
 +Use the socket on the gateway's own machine. Use MQTT where the controller already talks to the broker, as MMDVMHost-style dashboards do, and the broker restricts who may publish.
 +
@@ -3208,7 +3612,7 @@ index 0000000..f215737
 +
 +## Security
 +
-+Whoever can use a way in can change what the gateway links to, and so what it transmits. Neither way in authenticates the caller itself: the socket relies on file permissions, MQTT on the broker. Keep the socket's group to the people and programs that should control the gateway, and restrict publishing to `<Name>/command` on any broker others can reach, or set `[MQTT] Commands=false`.
++Whoever can use a way in can change what the gateway links to, and so what it transmits. Neither way in authenticates the caller itself: the socket relies on file permissions, MQTT on the broker. Keep the socket's group to the people and programs that should control the gateway, and restrict publishing to `<Name>/command` before turning MQTT commands on (`[MQTT] Commands=true`).
 diff --git a/docs/mqtt-design.md b/docs/mqtt-design.md
 index 3f63050..4f85be4 100644
 --- a/docs/mqtt-design.md
