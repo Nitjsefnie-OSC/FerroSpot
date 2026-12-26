@@ -177,21 +177,25 @@ fn enabled(state: &State) -> bool {
 const OFF: &str = "MQTT link commands are off on this hotspot.";
 const PENDING: &str = "Another MQTT command is waiting for its answer. Try again in a moment.";
 
+/// How long a link change must still wait at `now`, after the last accepted
+/// one at `last`; `None` when it may go.
+fn wait_left(last: Option<Instant>, now: Instant) -> Option<Duration> {
+    let left = MIN_CHANGE_GAP.saturating_sub(now.saturating_duration_since(last?));
+    (!left.is_zero()).then_some(left)
+}
+
 /// Send one command and answer with its outcome. `change` marks a link
 /// change, which must wait [`MIN_CHANGE_GAP`] after the last accepted one.
 async fn send(state: &State, text: &str, change: bool) -> Response {
     let Ok(mut last) = ONE_AT_A_TIME.try_lock() else {
         return refuse(StatusCode::CONFLICT, PENDING);
     };
-    if change && let Some(at) = *last {
-        let left = MIN_CHANGE_GAP.saturating_sub(at.elapsed());
-        if !left.is_zero() {
-            let answer = json!({
-                "error": "Wait a few seconds between link changes: each one is announced on the air.",
-                "retry_after": left.as_secs() + 1,
-            });
-            return (StatusCode::TOO_MANY_REQUESTS, Json(answer)).into_response();
-        }
+    if change && let Some(left) = wait_left(*last, Instant::now()) {
+        let answer = json!({
+            "error": "Wait a few seconds between link changes: each one is announced on the air.",
+            "retry_after": left.as_secs() + 1,
+        });
+        return (StatusCode::TOO_MANY_REQUESTS, Json(answer)).into_response();
     }
     let feed = &state.feed;
     let sent = exchange(
