@@ -129,6 +129,10 @@
             "string",
             "null"
           ]
+        },
+        "disable_user_layouts": {
+          "description": "Enforce the station default (#426 part B6c): everyone sees it, and\nonly an admin may change the layout, which changes the default.\nUsers' own layouts are kept, unused, and come back when this goes\noff. Off when not set: everyone may make their own.",
+          "type": "boolean"
         }
       },
       "type": "object"
