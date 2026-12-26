@@ -128,6 +128,14 @@ describe('the M17 MQTT tile', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unlink' }))
     expect(await screen.findByText('Wait a few seconds.')).toBeVisible()
     expect(screen.getByText('Next link change in 7 seconds: each change is announced on the air.')).toBeVisible()
+    // The evaluation turned off meanwhile, or no answer at all.
+    replies = [() => Promise.resolve(json({ error: 'off' }, 404))]
+    fireEvent.click(screen.getByRole('button', { name: 'Read status' }))
+    expect(await screen.findByText('MQTT link commands are off on this hotspot now.')).toBeVisible()
+    replies = [() => Promise.reject(new TypeError('network down'))]
+    fireEvent.click(screen.getByRole('button', { name: 'Read status' }))
+    await waitFor(() => expect(screen.queryByText('MQTT link commands are off on this hotspot now.')).toBeNull())
+    expect(screen.getByTestId('m17-mqtt-answer')).not.toBeEmptyDOMElement()
     // A bad entry is caught before anything is sent.
     const before = calls.length
     fireEvent.change(screen.getByLabelText('Reflector'), {
