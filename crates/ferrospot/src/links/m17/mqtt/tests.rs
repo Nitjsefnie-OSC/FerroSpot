@@ -72,6 +72,18 @@ fn answers_are_matched_on_the_echoed_command() {
     );
 }
 
+#[test]
+fn link_changes_wait_ten_seconds_after_an_accepted_one() {
+    let at = Instant::now();
+    assert_eq!(wait_left(None, at), None);
+    assert_eq!(
+        wait_left(Some(at), at + Duration::from_secs(3)),
+        Some(Duration::from_secs(7))
+    );
+    assert_eq!(wait_left(Some(at), at + MIN_CHANGE_GAP), None);
+    assert_eq!(wait_left(Some(at), at + Duration::from_secs(60)), None);
+}
+
 #[tokio::test]
 async fn an_exchange_sends_then_waits_for_the_answer() {
     let (tx, rx) = broadcast::channel(8);
