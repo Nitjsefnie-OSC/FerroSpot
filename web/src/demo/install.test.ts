@@ -22,6 +22,7 @@ import {
   resetDemoSetupDraft,
   setDemoAuth,
   setDemoFresh,
+  setDemoEnforced,
   setDemoLayoutFile,
   setDemoStall,
 } from './install.ts'
@@ -136,6 +137,19 @@ describe('demo dashboard layouts (#296)', () => {
     setDemoAuth('signed-out')
     expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged' })
     expect(demoResponse('GET', '/api/v1/layout/default/source').status).toBe(401)
+  })
+
+  it('enforces the default with ?demo-enforced (#426 part B6c)', async () => {
+    const policy = async () => demoResponse('GET', '/api/v1/layout/policy').json()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
+    setDemoEnforced(true)
+    expect(await policy()).toEqual({ user_layouts_disabled: true })
+    const refused = demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify({ version: 2 }))
+    expect(refused.status).toBe(403)
+    expect((await refused.json()).code).toBe('user_layouts_disabled')
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 })).status).toBe(204)
+    resetDemoLayout()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
   })
 })
 
