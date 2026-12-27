@@ -87,6 +87,9 @@ pub(crate) fn validate(config: &Config, errors: &mut Vec<ValidationError>) {
              for M17: m17-gateway takes no other speed",
         ));
     }
+    // The firmware sees the tuned frequency, so that's what is checked here.
+    // The band check (`validate_band`) uses `[rf]` as entered; the offsets
+    // are a few hundred Hz, so the two differ only that close to a band edge.
     let (rx, tx) = tuned(config);
     for (path, hz) in [("rf.rx_frequency_hz", rx), ("rf.tx_frequency_hz", tx)] {
         if REFUSED.iter().any(|&(lo, hi)| (lo..=hi).contains(&hz)) {
@@ -109,9 +112,13 @@ pub(crate) fn validate(config: &Config, errors: &mut Vec<ValidationError>) {
 /// m17-gateway's `[Radio]` section for an MMDVM modem.
 pub(crate) fn radio_section(config: &Config, ini: &mut Ini) {
     let (rx, tx) = tuned(config);
+    // m17-gateway requires `FrequencyCorr` for every modem type and adds it
+    // to both frequencies. The offsets are already in them (`tuned`), so it
+    // is 0 here: one value can't carry separate RX and TX offsets.
     ini.section("Radio")
         .set("RXFrequency", rx)
         .set("TXFrequency", tx)
+        .set("FrequencyCorr", 0)
         .set("Duplex", config.station.duplex);
 }
 

@@ -45,7 +45,9 @@ fn the_example_renders_m17_gateway_for_the_mmdvm_modem() {
          RXInvert=false\nTXInvert=true\nPTTInvert=false\nTXDelay=100\nRXLevel=50\n\
          TXLevel=50\nRFLevel=100\n"
     ));
-    assert!(ini.contains("[Radio]\nRXFrequency=433450000\nTXFrequency=433450000\nDuplex=false\n"));
+    assert!(ini.contains(
+        "[Radio]\nRXFrequency=433450000\nTXFrequency=433450000\nFrequencyCorr=0\nDuplex=false\n"
+    ));
 }
 
 #[test]
@@ -86,8 +88,8 @@ fn the_calibration_offsets_go_into_the_frequencies() {
     let ini = m17_gateway_ini(&crate::load_toml(&text).unwrap(), &rt())
         .unwrap()
         .unwrap();
-    assert!(ini.contains("RXFrequency=433449750\nTXFrequency=433450300\n"));
-    assert!(!ini.contains("FrequencyCorr"));
+    // m17-gateway requires FrequencyCorr; 0, as the offsets are already in.
+    assert!(ini.contains("RXFrequency=433449750\nTXFrequency=433450300\nFrequencyCorr=0\n"));
 }
 
 #[test]
@@ -98,7 +100,7 @@ fn duplex_is_passed_on() {
     let ini = m17_gateway_ini(&crate::load_toml(&text).unwrap(), &rt())
         .unwrap()
         .unwrap();
-    assert!(ini.contains("TXFrequency=438450000\nDuplex=true\n"));
+    assert!(ini.contains("TXFrequency=438450000\nFrequencyCorr=0\nDuplex=true\n"));
 }
 
 #[test]
