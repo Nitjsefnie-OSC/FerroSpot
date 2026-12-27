@@ -70,6 +70,9 @@ the tags dropped, and the web shows them as text. No user counts, online
 state or last-heard time are sent: the snapshot has none that mean it
 (`last_verified_at` is DVRef's own check date).
 
+URF reflectors that serve M17 aren't in the M17 list yet; see
+[URF reflectors in the M17 list](research/urf-m17-host-files.md) (#845).
+
 ## A source of your own
 
 The DMR ID database and the talkgroup names can come from a mirror instead
