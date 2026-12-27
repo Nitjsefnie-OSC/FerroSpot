@@ -1276,8 +1276,15 @@ ignore sizes.
 |---|---|---|
 | Activity | the last 3 calls (a live call first), *Show all*; no heartbeat bar, column headings or short key-up note, whatever the *Rows* setting | the heartbeat bar and twice the Normal rows, at most 20, scrolling in the tile past its bound (decision 90) |
 | Satellites | *Fix*, *Satellites* and *Locator*, plus *Clock offset* while it isn't *In step*; no sky plot, DOP, position or list | Normal with the *Satellite list* open (still a disclosure) |
-| Now, Radio, Networks, Services | not yet (#811 part C) | not yet (#811 part C) |
+| Now | the pill, then the callsign one type step smaller with its ID, the mode line (mode, → destination, source) and, idle, the *Last heard* eyebrow; *Was on air* while not live; no name or location, *On air*/RSSI/BER, *Links*, *Before that*, or the phone's health line while it says OK | Normal with *Before that* at 8 calls |
+| Radio | the frequency line (`438.800/433.800 · duplex`), then *Modem* and *TRX*, plus *Mode* while it is at fault; no *Program your radio* or facts grid | Normal plus what the desktop card adds: the RSSI and BER sparklines and the fact details |
+| Networks | each network on one line, its name and state chip, wrapping; D-Star's REF rows fold into the D-Star item; a problem keeps its words and its fix link (*Check the password for BM*); no *Open Networks* | not offered |
+| Services (tablet) | a chip per service by its short name (`host dmrgw ysfgw mqtt`), wrapping; a problem adds its state in words (`host Stopped`); no details or *Open System* | not offered |
 | Modes, System health | not offered | not offered |
+
+Screenshots: `img/screenshots/dashboard-sizes-*.png` (a phone mix in 2
+pages, a tablet mix in 1), `dashboard-size-now-problem-390x844-dark.png`
+and `dashboard-size-networks-auth-390x844-dark.png` (trouble in Compact).
 
 ### First start
 
