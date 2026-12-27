@@ -2218,7 +2218,12 @@ vertical scroll.
      open height, so folding it leaves every card on its page: the cards
      under it move up, none jumps to another page. A card folded from the
      start (Health's "All OK" line) packs at its folded height. While editing the layout the stored pages are
-     shown, which the edit controls move cards between.
+     shown, which the edit controls move cards between. A size change
+     (#842 part A) packs them by height as *Done* will, at the room view
+     mode last had, so the preview shows the pages *Done* gives, cards
+     pulled back onto earlier pages included; the resized card keeps the
+     focus and the pager shows its page. The move arrows and *Hide* don't
+     repack.
    - Pagination dots below the pages are a tab list (`role="tablist"`/`tab`,
      `aria-selected`, labelled "Page 2 of 3: Activity"), with previous/next
      buttons so it works without swiping, and ArrowLeft/ArrowRight. Only the

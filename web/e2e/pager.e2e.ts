@@ -183,6 +183,50 @@ test.describe('phone 390x844: Satellites in the layout', () => {
     const last = page.locator('.pager-page').last().locator('[data-card]')
     await expect(last.last()).toHaveAttribute('data-card', 'satellites')
   })
+
+  // #842 part A: a size change packs the edit preview as Done will, pulling
+  // cards back onto earlier pages; the resized card keeps focus on its page.
+  test('the edit preview after a size change shows the pages Done gives', { annotation: issue(842) }, async ({ page }) => {
+    await page.addInitScript(offerSky, WIRE)
+    await page.goto(TARGETS.sim + '/')
+    await expect(page.locator('.pager-page [data-card="satellites"] .card')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.pager[data-packed]')).toHaveCount(1)
+    const cards = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.pager-page')].map((p) =>
+          [...p.querySelectorAll<HTMLElement>(':scope > [data-card]')].map((s) => s.dataset.card!),
+        ),
+      )
+    const tabs = page.getByRole('tablist', { name: 'Dashboard pages' }).getByRole('tab')
+    await page.getByRole('button', { name: 'Edit layout' }).click()
+    for (const id of ['activity', 'now', 'radio', 'satellites']) {
+      // Turn to the card's page (the others are inert), then make it Compact.
+      const p = (await cards()).findIndex((pg) => pg.includes(id))
+      if ((await tabs.count()) > 0) await tabs.nth(p).click()
+      const control = page.getByTestId(`size-${id}`)
+      await control.getByText('Compact', { exact: true }).click()
+      const radio = control.getByRole('radio', { name: 'Compact' })
+      await expect(radio).toBeChecked()
+      // Line 2: the size control keeps focus, and its page is the one shown.
+      await expect(radio).toBeFocused()
+      const at = (await cards()).findIndex((pg) => pg.includes(id))
+      if ((await tabs.count()) > 0) await expect(tabs.nth(at)).toHaveAttribute('aria-selected', 'true')
+    }
+    // Line 1: three pages, not one per Compact card, and the ones Done gives.
+    const preview = await cards()
+    expect(preview).toHaveLength(3)
+    await page.locator('.dash-toolbar').getByRole('button', { name: 'Done', exact: true }).click()
+    await expect(page.locator('.pager[data-packed]')).toHaveCount(1)
+    await expect.poll(cards).toEqual(preview)
+
+    // Line 3: a move arrow keeps the stored pages: no repack.
+    await page.getByRole('button', { name: 'Edit layout' }).click()
+    await tabs.first().click()
+    await page.getByRole('button', { name: 'Move Now to the next page' }).click()
+    const moved = await cards()
+    expect(moved[1]?.[0]).toBe('now')
+    expect(moved).not.toEqual(preview)
+  })
 })
 
 for (const d of [
