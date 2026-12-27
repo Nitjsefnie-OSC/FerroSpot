@@ -1776,6 +1776,14 @@ async fn m17_live_link_restarts_when_more_than_the_link_differs() {
     assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
 }
 
+/// A live change whose save fails still stands: the answer says it wasn't
+/// kept.
+#[test]
+fn a_failed_save_of_the_live_link_is_reported_not_refused() {
+    assert!(!kept(&Err("the disk is full".into())));
+    assert!(kept(&Ok(crate::apply::Report::default())));
+}
+
 /// m17-gateway's own refusal (its list changed since FerroSpot read it) is
 /// the user's to fix, and changes nothing.
 #[tokio::test]

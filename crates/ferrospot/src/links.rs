@@ -513,26 +513,27 @@ async fn keep_link(state: &Arc<State>, toml: String) -> bool {
     let st = Arc::clone(state);
     let saved = tokio::task::spawn_blocking(move || {
         crate::apply::apply_m17_live_link(&toml, &st.paths, st.services.as_ref())
+            .map_err(|e| e.to_string())
     })
-    .await;
+    .await
+    .unwrap_or_else(|_| Err("saving it panicked".to_owned()));
+    if let Ok(report) = &saved {
+        // Other open pages read the new startup link.
+        crate::stream::applied(state, report);
+    }
+    kept(&saved)
+}
+
+/// Whether the startup link was saved; logs why not, and any restart that
+/// failed.
+fn kept(saved: &Result<crate::apply::Report, String>) -> bool {
     match saved {
-        Ok(Ok(report)) => {
-            // Other open pages read the new startup link.
-            crate::stream::applied(state, &report);
-            if !report.restart_errors.is_empty() {
-                tracing::warn!(
-                    "link control: saved the startup link, restarts failed: {:?}",
-                    report.restart_errors
-                );
-            }
+        Ok(report) => {
+            tracing::info!(restarted = ?report.restarted, restart_errors = ?report.restart_errors, "link control: saved the startup link");
             true
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             tracing::warn!("link control: the live link wasn't saved as the startup link: {e}");
-            false
-        }
-        Err(_) => {
-            tracing::warn!("link control: saving the startup link panicked");
             false
         }
     }
