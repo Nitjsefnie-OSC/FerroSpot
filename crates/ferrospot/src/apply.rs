@@ -1057,6 +1057,8 @@ pub(crate) mod tests {
         );
         assert_eq!(*svc.released.lock().unwrap(), ["m17-gateway"]);
         assert!(rendered("MMDVM-Host.ini") && !rendered("m17-gateway.ini"));
+        // Without a supervisor to wait on, it is a plain restart.
+        assert_eq!(NoServices.restart_released("mmdvm-host"), Ok(()));
     }
 
     /// A fresh temporary directory layout, removed on drop.
