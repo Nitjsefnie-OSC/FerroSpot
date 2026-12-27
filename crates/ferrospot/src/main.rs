@@ -33,6 +33,7 @@ mod layout;
 mod links;
 mod metrics;
 mod modem_probe;
+mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
@@ -365,6 +366,8 @@ fn start_followers(state: &app::State) {
     aprs_is::start(state);
     // The BrandMeister API key check (#508): idle without a key.
     bm_api::start(state);
+    // The YSF list with your own reflectors (#740): idle without any.
+    tokio::spawn(own_ysf::run(state.paths.clone(), own_ysf::REFRESH));
 }
 
 /// The modes that do one thing and exit instead of serving:

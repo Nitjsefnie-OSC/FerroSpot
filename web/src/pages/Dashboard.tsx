@@ -23,6 +23,7 @@ import {
   measureSlot,
   onTileScroll,
   pagerBounds,
+  scrollAtOnce,
   type SlotSize,
 } from '../dashboard/tileScroll.ts'
 import {
@@ -36,8 +37,8 @@ import {
   moveInPage,
   moveToPage,
   packHeight,
-  packPages,
   pageLabel,
+  pagesByHeight,
   pagerColumns,
   pagerOrder,
   readLayout,
@@ -50,6 +51,7 @@ import {
   sizePaged,
   sizesOf,
   variantOf,
+  withPages,
   writeLayout,
   writeNarrow,
   type CardId,
@@ -628,7 +630,8 @@ function shortRoom(el: HTMLElement): number {
  * pager. Everything on one page when it all fits, nav and all. `null` until
  * the pager has a size (or without ResizeObserver: tests, old browsers),
  * which keeps the stored pages. In the short class (#713) one column of cards
- * at their natural height, packed by the screen's room, unbounded. */
+ * at their natural height, packed by the screen's room, unbounded. With
+ * them, `preview`, the edit preview's packing (#842 part A). */
 function usePackedPages(
   pager: RefObject<HTMLDivElement | null>,
   items: readonly CardId[],
@@ -636,7 +639,7 @@ function usePackedPages(
   enabled: boolean,
   short: boolean,
   cardSizes: CardSizes | undefined,
-): CardId[][] | null {
+): { packed: CardId[][] | null; preview: (ids: readonly CardId[]) => CardId[][] | null } {
   const [packed, setPacked] = useState<CardId[][] | null>(null)
   // Back from editing, the pages packed before it are stale until measured
   // again: none until then, so the pager can tell when Done's are in.
@@ -652,6 +655,8 @@ function usePackedPages(
   // size changes, and a card that grows scrolls within its bounds.
   const frozen = useRef<Packing | null>(null)
   const packedSizes = useRef(cardSizes)
+  // What view mode last packed by, for the edit preview (#842 part A).
+  const view = useRef<{ room: number; nav: number; columns: number; gap: number } | null>(null)
   const key = items.join(' ')
   const sizesKey = JSON.stringify(cardSizes ?? {})
   useLayoutEffect(() => {
@@ -682,12 +687,11 @@ function usePackedPages(
         sizes.set(card, size)
         heights.set(card, frozen.current?.heights.get(card) ?? packHeight(slot, open.current, size.natural))
       })
-      // Three px: the page's 1 px padding, which keeps focus rings inside it,
-      // and a pixel so rounding never wraps a card into a column off the page.
       const height = (id: CardId) => heights.get(id) ?? 0
-      const all = packPages(items, height, room - 3, columns, gap)
-      const fits = all.length === 1 ? room - 3 : room - nav.current - 3
-      const next = all.length === 1 ? all : packPages(items, height, fits, columns, gap)
+      const next = pagesByHeight(items, height, room, nav.current, columns, gap)
+      // The room `pagesByHeight` packed each page by.
+      const fits = next.length === 1 ? room - 3 : room - nav.current - 3
+      view.current = { room, nav: nav.current, columns, gap }
       if (frozen.current) frozen.current.heights = heights
       else latest = { room, columns, heights }
       const natural = (id: CardId) => sizes.get(id)?.natural ?? 0
@@ -754,7 +758,23 @@ function usePackedPages(
     if (!enabled || !el) return
     return () => clearTileBounds(el.querySelectorAll<HTMLElement>('.pager-page > [data-card]'))
   }, [pager, enabled])
-  return enabled ? packed : null
+  // The pages *Done* will give `ids`, read from the cards drawn in edit mode
+  // (#842 part A): each card's height without its edit bar, packed by the
+  // room view mode last had. `null` before view mode has packed, or without
+  // ResizeObserver, where *Done* keeps the stored pages too.
+  const preview = (ids: readonly CardId[]): CardId[][] | null => {
+    const el = pager.current
+    const by = view.current
+    if (!el || !by || typeof ResizeObserver !== 'function') return null
+    const heights = new Map<string, number>()
+    el.querySelectorAll<HTMLElement>('.pager-page > [data-card]').forEach((slot) => {
+      const bar = slot.querySelector<HTMLElement>(':scope > .edit-bar')
+      const barHeight = bar ? bar.offsetHeight + (parseFloat(getComputedStyle(bar).marginBottom) || 0) : 0
+      heights.set(slot.dataset.card!, packHeight(slot, open.current, measureSlot(slot).natural - barHeight))
+    })
+    return pagesByHeight(ids, (id) => heights.get(id) ?? 0, by.room, by.nav, by.columns, by.gap)
+  }
+  return { packed: enabled ? packed : null, preview }
 }
 
 function Pager({
@@ -783,8 +803,9 @@ function Pager({
 }) {
   const stored = layout.pages.map((page) => page.filter((id) => available.includes(id))).filter((page) => page.length > 0)
   const pagerEl = useRef<HTMLDivElement>(null)
-  // While editing, the stored pages, which the edit controls move cards between.
-  const packed = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short, layout.sizes)
+  // While editing, the stored pages, which the edit controls move cards
+  // between; a size change packs them as *Done* will (#842 part A).
+  const { packed, preview } = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short, layout.sizes)
   const pages = packed ?? stored
   const track = useRef<HTMLDivElement>(null)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
@@ -858,11 +879,22 @@ function Pager({
   // now overflows its page (Tall after another card) moves on to the next,
   // so that page is shown first, at once, and the focus follows it there.
   // One page turn per size change: if the turn doesn't land, the focus
-  // still goes back now, so no later render can take it.
-  const refocus = useRef<{ id: CardId; size: CardSize; turned?: boolean } | null>(null)
+  // still goes back now, so no later render can take it. First, once the
+  // card is drawn at its new size, the preview is packed by height as
+  // *Done* will pack it (#842 part A), which can pull cards back onto
+  // earlier pages; no other edit repacks it (decision 81).
+  const refocus = useRef<{ id: CardId; size: CardSize; packed?: boolean; turned?: boolean } | null>(null)
   useLayoutEffect(() => {
     const want = refocus.current
     if (!want) return
+    if (!want.packed) {
+      want.packed = true
+      const next = preview(pages.flat())
+      if (next && JSON.stringify(next) !== JSON.stringify(pages)) {
+        edit(withPages(layout, next))
+        return
+      }
+    }
     const p = pages.findIndex((page) => page.includes(want.id))
     if (p >= 0 && p !== cur && !want.turned) {
       want.turned = true
@@ -871,7 +903,7 @@ function Pager({
     }
     refocus.current = null
     const el = track.current
-    if (el && el.clientWidth > 0) el.scrollLeft = cur * el.clientWidth
+    if (el && el.clientWidth > 0) scrollAtOnce(el, cur * el.clientWidth)
     pagerEl.current?.querySelector<HTMLInputElement>(`[data-card="${want.id}"] input[value="${want.size}"]`)?.focus()
   })
   // Done packs the pages afresh (#811 line 13): when that changes how many
