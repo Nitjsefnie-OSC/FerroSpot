@@ -13,6 +13,7 @@ import {
   parseDisplayPrefs,
   useLogClock,
   serializeDisplayPrefs,
+  sizedRows,
   thresholdText,
   useClock,
   useDisplayPrefs,
@@ -26,7 +27,7 @@ afterEach(() => {
 })
 
 describe('display prefs', () => {
-  it('defaults to a 24-hour clock, metric units, 24 hours of history, 1.5 s kerchunks, the station lookup default and an open Satellites card', () => {
+  it('defaults to a 24-hour clock, metric units, 24 hours of history, 1.5 s kerchunks and the station lookup default', () => {
     expect(parseDisplayPrefs(null)).toEqual({
       clock: '24h',
       zone: 'local',
@@ -35,7 +36,6 @@ describe('display prefs', () => {
       rows: 'auto',
       kerchunkS: 1.5,
       lookup: 'station',
-      satellites: 'shown',
       help: 'brief',
     })
     // Brief by default (#509 addendum A1): a browser that never chose keeps
@@ -44,8 +44,8 @@ describe('display prefs', () => {
     expect(parseDisplayPrefs(JSON.stringify({ help: 'loud' })).help).toBe('brief')
     expect(serializeDisplayPrefs({ ...DISPLAY_DEFAULTS, help: 'detailed' })).toBe('{"help":"detailed"}')
     expect(serializeDisplayPrefs({ ...DISPLAY_DEFAULTS, help: 'brief' })).toBeNull()
-    expect(parseDisplayPrefs(JSON.stringify({ satellites: 'folded' })).satellites).toBe('folded')
-    expect(parseDisplayPrefs(JSON.stringify({ satellites: 'maybe' })).satellites).toBe('shown')
+    // The Satellites card's old setting is a layout matter now (dashboard/migrate.ts).
+    expect(parseDisplayPrefs(JSON.stringify({ satellites: 'hidden' }))).not.toHaveProperty('satellites')
     expect(KERCHUNK_DEFAULT_S).toBe(1.5)
   })
 
@@ -127,6 +127,13 @@ describe('helpers', () => {
     expect(cardRows('auto', 'full')).toBe(8)
     expect(cardRows('auto', 'compact')).toBe(6)
     expect(cardRows(12, 'compact')).toBe(12)
+  })
+
+  it('sizes the Activity card rows on the pager: Compact 3, Tall twice at most 20 (#811)', () => {
+    expect(sizedRows(6, 'normal')).toBe(6)
+    expect(sizedRows(12, 'compact')).toBe(3)
+    expect(sizedRows(6, 'tall')).toBe(12)
+    expect(sizedRows(12, 'tall')).toBe(20)
   })
 
   it('words thresholds and distances', () => {

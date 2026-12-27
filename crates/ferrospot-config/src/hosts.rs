@@ -40,7 +40,7 @@ pub struct YsfReflector {
 }
 
 /// The reflectors in a `YSFHosts.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct YsfHosts {
     reflectors: Vec<YsfReflector>,
 }

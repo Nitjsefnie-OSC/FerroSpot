@@ -4,7 +4,8 @@
 // that (docs/ux.md "Forms"); errors show once the field has been left, then
 // live while it is fixed. Help text: Detailed shows a tip's text under the
 // field instead of the (i) (#569).
-import { useId, useState, type ReactNode } from 'react'
+import { useContext, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import type { ConfigDiagnostic } from '../api.ts'
 import HelpDetails from '../HelpDetails.tsx'
 import Icon from '../icons.tsx'
@@ -20,6 +21,7 @@ import { newTable, pathText, resolve, schemaAt, settingAt, tagOf, variant, type 
 import { setLocalError, setValue, type Editor } from './store.ts'
 import { isTable, type Doc, type Value } from './toml.ts'
 import { fieldMeta } from './words.ts'
+import { HeadingLevel, RevealMistakes } from './headingLevel.ts'
 
 /** What a section (generic or a page's own, see pages.ts) is drawn from. */
 export interface SectionProps {
@@ -62,6 +64,7 @@ function undo(path: Path, editor: Editor) {
 export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) {
   const id = useId()
   const [left, setLeft] = useState(false)
+  const reveal = useContext(RevealMistakes)
   const [{ help: helpPref }] = useDisplayPrefs()
   const schema = editor.schema!
   const setting = settingAt(schema, path, editor.draft)
@@ -77,16 +80,16 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
     ...(errors.get(key) ?? []).map(diagnosticText),
   ]
   // Mistakes already in the saved config show at once; new ones once the
-  // field is left.
-  const shown = left || unchanged ? problems : []
+  // field is left, or at once where the page asks.
+  const shown = left || unchanged || reveal ? problems : []
   const kind = setting.secret ? 'secret' : spec.control ?? setting.kind
   const label = t(spec.label)
   const m = fieldMeta({ spec, setting, kind, value, saved: getIn(editor.saved, path), fresh: !!fresh })
   const help = spec.helpFor?.(entry) ?? spec.help
   const hint = help && `${id}-help`
   // Detailed: the tip's text is one more line of help; Brief: the (i).
-  // Neither on secret or slot fields, which have no label line.
-  const tipKey = kind === 'secret' || kind === 'slots' ? undefined : spec.tip
+  // Neither on slot fields, which have no label line; a secret draws its own.
+  const tipKey = kind === 'slots' ? undefined : spec.tip
   const tipLine = tipKey && helpPref === 'detailed' ? `${id}-tip` : undefined
   const tip = tipKey && !tipLine ? <Toggletip label={label} text={t(tipKey)} /> : null
   const advice = spec.advice?.(value, entry) ?? []
@@ -97,13 +100,14 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
   const dflt = m.default !== undefined ? `${id}-default` : undefined
   const Warning = spec.warning
   const warn = Warning && `${id}-warn`
+  const After = spec.after
   const describedBy = [unit, hint, tipLine, warned, warn, was, dflt, err].filter(Boolean).join(' ') || undefined
   const props: ControlProps = { id, spec, path, setting, value, describedBy, invalid: shown.length > 0, onLeave: () => setLeft(true), editor }
   let control: ReactNode
   if (kind === 'boolean') control = <Switch {...props} />
   else if (kind === 'choice') control = <Choice {...props} />
   else if (kind === 'integer' || kind === 'number') control = <NumberInput {...props} />
-  else if (kind === 'secret') control = <Secret {...props} label={label} />
+  else if (kind === 'secret') control = <Secret {...props} label={label} tip={tip} />
   else if (kind === 'slots') control = <Slots {...props} label={label} />
   else if (kind === 'string') control = <TextInput {...props} />
   else return null // coverage: ignore no page lists a value list without a control; such a setting is kept as it is
@@ -174,6 +178,7 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
           <span>{shown.join(' ')}</span>
         </span>
       )}
+      {After && <After editor={editor} />}
     </div>
   )
 }
@@ -319,36 +324,110 @@ function TextInput(p: ControlProps) {
 
 /** Write-only (docs/ux.md "Forms"): a stored secret shows "Saved (hidden)"
  * and *Change*, never the value; the API keeps it while the placeholder is
- * sent back (decision 36). */
-function Secret(p: ControlProps & { label: string }) {
+ * sent back (decision 36). With `secret.remove` in its spec, *Remove* leaves
+ * it out of the draft, which clears it on apply. */
+function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
   const stored = p.value === PLACEHOLDER
   const [editing, setEditing] = useState(false)
   const [visible, setVisible] = useState(false)
+  // An apply (a new saved config) ends a change, unless the box still
+  // holds a new one typed during it: that one replaces a stored one, so
+  // *Keep* stays and an emptied box keeps the saved one.
+  const [seen, setSeen] = useState(p.editor.saved)
+  if (seen !== p.editor.saved) {
+    setSeen(p.editor.saved)
+    const typed = typeof p.value === 'string' && p.value !== '' && p.value !== PLACEHOLDER
+    const still = typed && getIn(p.editor.saved, p.path) === PLACEHOLDER
+    setEditing(still)
+    if (!still) setVisible(false)
+  }
+  // The button that takes focus when the one clicked goes away.
+  const next = useRef<HTMLButtonElement>(null)
+  // Focus was in the control: if what held it went away (an apply ended
+  // the change), it moves to *Change* rather than to the page.
+  const inside = useRef(false)
+  const focusIn = { onFocus: () => (inside.current = true), onBlur: (e: FocusEvent) => (inside.current = e.currentTarget.contains(e.relatedTarget)) }
+  useLayoutEffect(() => {
+    if (inside.current && (!document.activeElement || document.activeElement === document.body)) next.current?.focus()
+  })
+  const swap = (change: () => void) => {
+    flushSync(change)
+    next.current?.focus()
+  }
+  const value = typeof p.value === 'string' && p.value !== PLACEHOLDER ? p.value : ''
+  // Typed text is set on the box, never as its `value` attribute, so a
+  // secret is never in the page's markup.
+  const box = useRef<HTMLInputElement>(null)
+  useLayoutEffect(() => {
+    if (box.current && box.current.value !== value) box.current.value = value
+  })
   const labelId = `${p.id}-label`
-  if (stored && !editing) {
+  const described = [labelId, p.describedBy].filter(Boolean).join(' ')
+  const keep = (
+    <button
+      type="button"
+      className="button ghost"
+      ref={next}
+      onClick={() =>
+        swap(() => {
+          setEditing(false)
+          setValue(p.path, PLACEHOLDER)
+        })
+      }
+    >
+      {t('settings.secret.keep')}
+    </button>
+  )
+  const name = (
+    <span className="cfg-label-row">
+      <span className="cfg-label" id={labelId}>
+        {p.label}
+      </span>
+      {p.tip}
+    </span>
+  )
+  // Removed with *Remove*: only a secret that offers it says so.
+  const remove = p.spec.secret?.remove
+  if (remove && p.value === undefined && getIn(p.editor.saved, p.path) === PLACEHOLDER) {
     return (
       <>
-        <span className="cfg-label" id={labelId}>
-          {p.label}
+        <span className="cfg-secret-head">
+          {name}
+          <span className="cfg-secret-state">{t('settings.secret.removing')}</span>
         </span>
-        <span className="cfg-secret">
+        <span className="cfg-secret" {...focusIn}>{keep}</span>
+      </>
+    )
+  }
+  if (stored && !editing) {
+    const change = (
+      <button type="button" className="button" ref={next} aria-describedby={described} onClick={() => setEditing(true)}>
+        {t('settings.secret.change')}
+      </button>
+    )
+    return (
+      <>
+        {name}
+        <span className="cfg-secret" {...focusIn}>
           <span className="cfg-saved">
             <Icon name="lock" />
             {t('settings.secret.saved')}
           </span>
-          <button
-            type="button"
-            className="button"
-            aria-describedby={[labelId, p.describedBy].filter(Boolean).join(' ')}
-            onClick={() => setEditing(true)}
-          >
-            {t('settings.secret.change')}
-          </button>
+          {remove ? (
+            // Wraps as one under "Saved (hidden)" on a phone.
+            <span className="cfg-secret-actions">
+              {change}
+              <button type="button" className="button ghost" aria-describedby={described} onClick={() => swap(() => setValue(p.path, undefined))}>
+                {t(remove)}
+              </button>
+            </span>
+          ) : (
+            change
+          )}
         </span>
       </>
     )
   }
-  const value = typeof p.value === 'string' && p.value !== PLACEHOLDER ? p.value : ''
   const stateId = `${p.id}-state`
   // Said beside the label, so an empty box is never mistaken for a saved
   // password: none yet, or the new one waiting for *Apply*.
@@ -356,20 +435,25 @@ function Secret(p: ControlProps & { label: string }) {
   return (
     <>
       <span className="cfg-secret-head">
-        <label htmlFor={p.id}>{p.label}</label>
+        <span className="cfg-label-row">
+          <label htmlFor={p.id}>{p.label}</label>
+          {p.tip}
+        </span>
         <span className="cfg-secret-state" id={stateId}>
           {state}
         </span>
       </span>
-      <span className="cfg-secret">
+      <span className="cfg-secret" {...focusIn}>
         <input
           {...common(p)}
+          ref={box}
           aria-describedby={[stateId, p.describedBy].filter(Boolean).join(' ')}
           type={visible ? 'text' : 'password'}
           autoComplete={p.spec.autoComplete ?? 'new-password'}
           spellCheck={false}
+          translate={p.spec.mono ? 'no' : undefined}
+          className={p.spec.mono ? 'mono' : undefined}
           // The saved one is replaced only once something is typed.
-          value={value}
           autoFocus={editing}
           onChange={(e) => setValue(p.path, e.target.value === '' ? (editing ? PLACEHOLDER : undefined) : e.target.value)}
         />
@@ -377,23 +461,12 @@ function Secret(p: ControlProps & { label: string }) {
           type="button"
           className="icon-button"
           aria-pressed={visible}
-          aria-label={t('settings.secret.show')}
+          aria-label={t(p.spec.secret?.show ?? 'settings.secret.show')}
           onClick={() => setVisible(!visible)}
         >
           <Icon name={visible ? 'hide' : 'show'} />
         </button>
-        {editing && (
-          <button
-            type="button"
-            className="button ghost"
-            onClick={() => {
-              setEditing(false)
-              setValue(p.path, PLACEHOLDER)
-            }}
-          >
-            {t('settings.secret.keep')}
-          </button>
-        )}
+        {editing && keep}
       </span>
     </>
   )
@@ -422,6 +495,18 @@ function Slots(p: ControlProps & { label: string }) {
   )
 }
 
+/** A section's heading, `h2` unless the page says otherwise
+ * (`HeadingLevel`); `sub` for a list entry's, one deeper. */
+export function SectionHeading({ id, sub, anchor, children }: { id?: string; sub?: boolean; anchor?: string; children: ReactNode }) {
+  const H = `h${useContext(HeadingLevel) + (sub ? 1 : 0)}` as 'h2'
+  // A section a link can point at takes focus on its heading (#447).
+  return (
+    <H id={id} data-anchor={anchor} tabIndex={anchor ? -1 : undefined}>
+      {children}
+    </H>
+  )
+}
+
 /** The generic section: its fields, in order. */
 export function Section({ section, editor, errors }: SectionProps) {
   const Own = section.render
@@ -430,15 +515,15 @@ export function Section({ section, editor, errors }: SectionProps) {
     <Field key={f.path} spec={f} path={f.path.split('.')} editor={editor} errors={errors} />
   ))
   return (
-    <SectionFrame title={section.title} intro={section.intro} tip={section.tip} details={section.details}>
+    <SectionFrame title={section.title} intro={section.intro} tip={section.tip} details={section.details} anchor={section.anchor}>
       {fields}
     </SectionFrame>
   )
 }
 
-type FrameProps = Pick<SectionSpec, 'title' | 'intro' | 'tip' | 'details'> & { children: ReactNode }
+type FrameProps = Pick<SectionSpec, 'title' | 'intro' | 'tip' | 'details' | 'anchor'> & { children: ReactNode }
 
-export function SectionFrame({ title, intro, tip, details, children }: FrameProps) {
+export function SectionFrame({ title, intro, tip, details, anchor, children }: FrameProps) {
   const id = useId()
   const [{ help }] = useDisplayPrefs()
   const more = details && (
@@ -461,15 +546,20 @@ export function SectionFrame({ title, intro, tip, details, children }: FrameProp
     )
   }
   const inline = tip && help === 'detailed'
+  const heading = (
+    <SectionHeading id={id} anchor={anchor}>
+      {t(title)}
+    </SectionHeading>
+  )
   return (
     <section className="cfg-section" aria-labelledby={id}>
       {tip && !inline ? (
         <div className="cfg-label-row">
-          <h2 id={id}>{t(title)}</h2>
+          {heading}
           <Toggletip label={t(title)} text={t(tip)} />
         </div>
       ) : (
-        <h2 id={id}>{t(title)}</h2>
+        heading
       )}
       {intro && <p className="detail">{t(intro)}</p>}
       {inline && <p className="detail">{t(tip)}</p>}
@@ -492,7 +582,7 @@ export function List({ list, editor, errors }: { list: ListSpec; editor: Editor;
   }
   return (
     <section className="cfg-section" aria-labelledby={id}>
-      <h2 id={id}>{t(list.title)}</h2>
+      <SectionHeading id={id}>{t(list.title)}</SectionHeading>
       {list.intro && <p className="detail">{t(list.intro)}</p>}
       {items.length === 0 && <p className="empty">{t('settings.list.empty')}</p>}
       {items.map((entry, i) => {
@@ -527,9 +617,9 @@ function ListEntry({ name, onRemove, removeLabel, children }: { name: string; on
   return (
     <section className="cfg-entry" aria-labelledby={id}>
       <div className="cfg-entry-head">
-        <h3 id={id}>
+        <SectionHeading id={id} sub>
           <bdi translate="no">{name}</bdi>
-        </h3>
+        </SectionHeading>
         <button type="button" className="button cfg-danger" onClick={onRemove}>
           {removeLabel}
         </button>

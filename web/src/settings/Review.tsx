@@ -3,7 +3,8 @@
 // opens the diff by page (secrets masked), the modes that go off the air
 // and the services that restart, then applies, now or once the call on air
 // has ended (#179). A wait goes on with the sheet closed (#337): the bar
-// then says so, with *Stop waiting* and *Apply now instead*.
+// then says so, with *Stop waiting* and *Apply now instead*. *Discard
+// changes* leaves *Undo* in the bar.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useDeviceClass } from '../deviceClass.ts'
 import { t } from '../i18n/index.ts'
@@ -11,15 +12,68 @@ import Link from '../Link.tsx'
 import ProblemText from '../ProblemText.tsx'
 import Sheet from '../Sheet.tsx'
 import ToneIcon from '../ToneIcon.tsx'
-import type { Preview } from './api.ts'
+import { tRich } from '../i18n/rich.tsx'
+import type { Change, Preview } from './api.ts'
+import { withDmrFix } from './model.ts'
 import { PAGE_WORDS } from './pages.ts'
-import { applyEditor, cancelApply, discard, isDirty, type Editor } from './store.ts'
+import { applyEditor, cancelApply, discard, isDirty, undoDiscard, type Editor } from './store.ts'
 import type { Doc } from './toml.ts'
-import { applyText, canApply, changesByPage, changeText, fieldAt, list, loginRows, restartText, settingName, summary, talkgroupRows } from './words.ts'
+import {
+  applyText,
+  canApply,
+  changesByPage,
+  changeText,
+  fieldAt,
+  list,
+  loginRows,
+  ownLines,
+  restartText,
+  settingName,
+  summary,
+  talkgroupRows,
+  type OwnLine,
+} from './words.ts'
+
+/** A box of entries of your own in the review (#740, UI criterion 14): the
+ * lines the apply adds and those it takes away, each said in words. */
+function OwnChange({ name, lines, more }: { name: string; lines: OwnLine[]; more: number }) {
+  return (
+    <li>
+      <span className="cfg-change-name">{name}</span>
+      {lines.length === 0 ? (
+        <span>{t('settings.review.ownSame')}</span>
+      ) : (
+        <ul className="cfg-own-lines">
+          {lines.map((l, i) => (
+            <li key={i}>
+              {tRich(l.kind === 'added' ? 'settings.review.ownAdded' : 'settings.review.ownRemoved', {
+                line: (
+                  <code translate="no" dir="ltr">
+                    {l.text}
+                  </code>
+                ),
+              })}
+            </li>
+          ))}
+          {more > 0 && <li>{t('settings.hostfiles.ownMore', { n: more })}</li>}
+        </ul>
+      )}
+    </li>
+  )
+}
 
 /** The changes under the page that shows each, with a link to edit there:
  * a heading and plain rows per page. */
-function Changes({ preview, saved, draft, onEdit }: { preview: Preview; saved: Doc; draft: Doc; onEdit: () => void }) {
+function Changes({ preview, saved, draft, onEdit }: { preview: Preview; saved: Doc; draft: Doc; onEdit?: () => void }) {
+  const rows = (c: Change) =>
+    (talkgroupRows(c, saved, draft) ?? loginRows(c, saved, draft) ?? [{ name: settingName(c.path, draft), value: changeText(c, fieldAt(c.path, draft)) }]).map((row) => (
+      <li key={`${c.path} ${row.name}`}>
+        <span className="cfg-change-name">{row.name}</span>
+        <span className="cfg-change-value" translate="no">
+          {row.value}
+        </span>
+      </li>
+    ))
   return (
     <>
       {changesByPage(preview.changes).map(({ page, changes }) => {
@@ -35,16 +89,10 @@ function Changes({ preview, saved, draft, onEdit }: { preview: Preview; saved: D
               )}
             </h4>
             <ul className="cfg-changes">
-              {changes.flatMap((c) =>
-                (talkgroupRows(c, saved, draft) ?? loginRows(c, saved, draft) ?? [{ name: settingName(c.path, draft), value: changeText(c, fieldAt(c.path, draft)) }]).map((row) => (
-                  <li key={`${c.path} ${row.name}`}>
-                    <span className="cfg-change-name">{row.name}</span>
-                    <span className="cfg-change-value" translate="no">
-                      {row.value}
-                    </span>
-                  </li>
-                )),
-              )}
+              {changes.flatMap((c) => {
+                const own = ownLines(c, saved, draft)
+                return own ? [<OwnChange key={c.path} {...own} />] : rows(c)
+              })}
             </ul>
           </section>
         )
@@ -56,17 +104,42 @@ function Changes({ preview, saved, draft, onEdit }: { preview: Preview; saved: D
 
 /** The sheet: the diff, the restarts, the call on air, and the apply. */
 function ReviewSheet({ editor, onClose, onEdit }: { editor: Editor; onClose: () => void; onEdit: () => void }) {
+  return (
+    <Sheet title={t('settings.review.title')} onClose={onClose} testId="config-review">
+      <ReviewBody editor={editor} onClose={onClose} onEdit={onEdit} />
+    </Sheet>
+  )
+}
+
+/** The diff, the restarts, the call on air, the apply and its result: the
+ * review sheet's content, and the setup's last step (#127). `onClose` is
+ * the *Done* button's, once there is nothing left to apply; `onEdit` runs
+ * as an *Edit* link is followed. `afterApply` sits before *Done* once the
+ * apply has succeeded (the setup's *Program your radio*, #439). */
+export function ReviewBody({
+  editor,
+  onClose,
+  onEdit,
+  afterApply,
+}: {
+  editor: Editor
+  onClose: () => void
+  onEdit?: () => void
+  afterApply?: React.ReactNode
+}) {
   const p = editor.preview
   const a = editor.apply
+  // The preview is of the draft with the chosen DMR ID fix (#490).
+  const draft = editor.useFix && editor.dmrFix ? withDmrFix(editor.draft, editor.dmrFix) : editor.draft
   const busy = p?.busy ?? []
   const working = a.state === 'applying' || a.state === 'waiting'
   const done = a.state === 'done'
   return (
-    <Sheet title={t('settings.review.title')} onClose={onClose} testId="config-review">
+    <>
       {p && !done && (
         <>
           <h3>{t('settings.review.changesTitle')}</h3>
-          <Changes preview={p} saved={editor.saved} draft={editor.draft} onEdit={onEdit} />
+          <Changes preview={p} saved={editor.saved} draft={draft} onEdit={onEdit} />
           <h3>{t('settings.review.restartsTitle')}</h3>
           <p>{restartText(p.restarts, editor.saved)}</p>
           {busy.length > 0 && !working && (
@@ -83,9 +156,12 @@ function ReviewSheet({ editor, onClose, onEdit }: { editor: Editor; onClose: () 
       {a.state === 'waiting' && <p className="detail">{t('settings.apply.waitingClose')}</p>}
       <div className="cfg-actions cfg-review-actions">
         {done || !p ? (
-          <button type="button" className="button primary" onClick={onClose}>
-            {t('settings.review.close')}
-          </button>
+          <>
+            {done && afterApply}
+            <button type="button" className="button primary" onClick={onClose}>
+              {t('settings.review.close')}
+            </button>
+          </>
         ) : working ? (
           a.state === 'waiting' && (
             <>
@@ -112,7 +188,7 @@ function ReviewSheet({ editor, onClose, onEdit }: { editor: Editor; onClose: () 
           </button>
         )}
       </div>
-    </Sheet>
+    </>
   )
 }
 
@@ -175,6 +251,15 @@ export default function ReviewBar({ editor }: { editor: Editor }) {
     else if (!document.activeElement || document.activeElement === document.body) text.current?.focus()
     toHeading.current = false
   })
+  // *Discard changes* hands focus to *Undo*, and *Undo* hands it back.
+  const focusNext = useRef<'undo' | 'discard' | undefined>(undefined)
+  const undo = useRef<HTMLButtonElement>(null)
+  const discardButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const next = focusNext.current
+    focusNext.current = undefined
+    if (next) (next === 'undo' ? undo : discardButton).current?.focus()
+  })
   const edit = useCallback(() => {
     toHeading.current = true
     setOpen(false)
@@ -184,23 +269,29 @@ export default function ReviewBar({ editor }: { editor: Editor }) {
   const a = editor.apply
   const working = a.state === 'applying' || a.state === 'waiting'
   const status = applyText(a)
-  if (!dirty && !open && !status) return null
+  const discarded = dirty || working ? undefined : editor.discarded
+  if (!dirty && !open && !status && !discarded) return null
   // The sheet is the bar's sibling, not its child: the sticky bar is a
   // stacking context (z-index 5), and inside it the sheet's overlay would
   // sit under the sticky status bar (z-index 20, decision 76), which then
   // covers the sheet's header and its Close button.
   return (
     <>
-      <div className="cfg-bar" data-testid="config-bar" data-state={a.state} ref={setBar}>
+      <div className="cfg-bar" data-testid="config-bar" data-state={discarded ? 'discarded' : a.state} ref={setBar}>
         {/* The sheet has its own status line while it is open. */}
         <div className="cfg-bar-text" role={open ? undefined : 'status'} tabIndex={-1} ref={text}>
           {/* The apply's progress or its result, then what the draft holds
               now. Behind the open sheet, which says the first itself, only
               the second. */}
-          {status && (!open || !dirty) && (
-            <p className="cfg-bar-result" data-state={a.state}>
-              <ProblemText text={status} />
-            </p>
+          {discarded ? (
+            <p>{t('settings.review.discarded', { count: discarded.count })}</p>
+          ) : (
+            status &&
+            (!open || !dirty) && (
+              <p className="cfg-bar-result" data-state={a.state}>
+                <ProblemText text={status} />
+              </p>
+            )
           )}
           {dirty && (open || !working) && <p>{summary(editor, wide)}</p>}
         </div>
@@ -216,11 +307,33 @@ export default function ReviewBar({ editor }: { editor: Editor }) {
               {t('settings.apply.nowInstead')}
             </button>
           </div>
+        ) : discarded ? (
+          <div className="cfg-actions" key="discarded">
+            <button
+              type="button"
+              className="button"
+              ref={undo}
+              onClick={() => {
+                focusNext.current = 'discard'
+                undoDiscard()
+              }}
+            >
+              {t('settings.review.undoDiscard')}
+            </button>
+          </div>
         ) : (
           dirty &&
           !working && (
             <div className="cfg-actions">
-              <button type="button" className="button ghost" onClick={discard}>
+              <button
+                type="button"
+                className="button ghost"
+                ref={discardButton}
+                onClick={() => {
+                  focusNext.current = 'undo'
+                  discard()
+                }}
+              >
                 {t('settings.review.discard')}
               </button>
               <button type="button" className="button primary" disabled={!canApply(editor)} onClick={() => setOpen(true)}>

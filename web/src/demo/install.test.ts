@@ -3,6 +3,8 @@
 import { waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { STREAM_URL, type Call, type Snapshot } from '../feed.ts'
+import { PLACEHOLDER } from '../settings/model.ts'
+import { decodeSetupDraft } from '../setup/api.ts'
 import {
   DEMO_MARKER,
   DEMO_NOTICE_KEY,
@@ -17,8 +19,11 @@ import {
   installDemo,
   markTitle,
   resetDemoLayout,
+  resetDemoSetupDraft,
   setDemoAuth,
   setDemoFresh,
+  setDemoEnforced,
+  setDemoLayoutFile,
   setDemoStall,
 } from './install.ts'
 import { decodeServiceRuns, decodeServices } from '../decode.ts'
@@ -97,18 +102,107 @@ describe('demo dashboard layouts (#296)', () => {
     resetDemoLayout()
   })
 
-  it('keeps the demo account’s layout in this tab and has no station default', async () => {
+  it('keeps the demo account’s layout and the station default in this tab', async () => {
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toBeNull()
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     const layout = { version: 1, desktop: { order: ['activity'], hidden: [] } }
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify(layout)).status).toBe(204)
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toEqual(layout)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{').status).toBe(400)
+    // The demo's admin sets and resets the default (#426 part B6).
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify(layout)).status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual(layout)
+    expect(demoResponse('DELETE', '/api/v1/layout/default').status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     // A viewer has no account layout.
     setDemoAuth('signed-out')
     expect(demoResponse('GET', '/api/v1/me/layout').status).toBe(401)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{}').status).toBe(404)
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+  })
+
+  it('has a config file default with ?demo-layout-file, and a damaged one (#426 part B6b)', async () => {
+    const source = async () => demoResponse('GET', '/api/v1/layout/default/source').json()
+    expect(await source()).toEqual({ source: 'built_in', path: null, problem: null })
+    setDemoLayoutFile('')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual({ version: 2 })
+    expect(await source()).toEqual({ source: 'file', path: '/config/layout.json', problem: null })
+    demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 }))
+    expect((await source()).source).toBe('here')
+    resetDemoLayout()
+    setDemoLayoutFile('damaged')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+    expect(await source()).toEqual({ source: 'built_in', path: '/config/layout.json', problem: 'damaged' })
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged', path: '/config/layout.json' })
+    setDemoAuth('signed-out')
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged' })
+    expect(demoResponse('GET', '/api/v1/layout/default/source').status).toBe(401)
+  })
+
+  it('enforces the default with ?demo-enforced (#426 part B6c)', async () => {
+    const policy = async () => demoResponse('GET', '/api/v1/layout/policy').json()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
+    setDemoEnforced(true)
+    expect(await policy()).toEqual({ user_layouts_disabled: true })
+    const refused = demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify({ version: 2 }))
+    expect(refused.status).toBe(403)
+    expect((await refused.json()).code).toBe('user_layouts_disabled')
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 })).status).toBe(204)
+    resetDemoLayout()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
+  })
+})
+
+describe('demo setup draft (#127)', () => {
+  afterEach(() => {
+    setDemoAuth('signed-in')
+    resetDemoSetupDraft()
+  })
+
+  it('keeps the setup’s progress in this tab, for a signed-in user only', async () => {
+    const path = '/api/v1/setup/draft'
+    expect(await demoResponse('GET', path).json()).toBeNull()
+    const draft = { version: 1, step: 'modem', config: {} }
+    expect(demoResponse('PUT', path, 0, JSON.stringify(draft)).status).toBe(204)
+    expect(await demoResponse('GET', path).json()).toEqual(draft)
+    expect(demoResponse('PUT', path, 0, '{').status).toBe(400)
+    expect(demoResponse('DELETE', path).status).toBe(204)
+    expect(await demoResponse('GET', path).json()).toBeNull()
+    setDemoAuth('signed-out')
+    for (const m of ['GET', 'PUT', 'DELETE']) expect(demoResponse(m, path, 0, '{}').status).toBe(401)
+  })
+
+  it('refuses what isn’t a draft with 422, as the hotspot does, and keeps the draft it had', async () => {
+    const path = '/api/v1/setup/draft'
+    const draft = { version: 1, step: 'modem', config: {} }
+    demoResponse('PUT', path, 0, JSON.stringify(draft))
+    for (const bad of [{}, 'x', null, { ...draft, version: 2 }, { ...draft, step: 'Modem' }, { ...draft, config: [] }]) {
+      const r = demoResponse('PUT', path, 0, JSON.stringify(bad))
+      expect(r.status).toBe(422)
+      expect((await r.json()).error).toMatch(/^Not a setup draft/)
+    }
+    // A later GET still reads as a draft.
+    expect(decodeSetupDraft(await demoResponse('GET', path).json())).toEqual(draft)
+  })
+
+  it('stores no password, only the placeholder that keeps the saved one (decision 96)', async () => {
+    const path = '/api/v1/setup/draft'
+    const config = {
+      station: { callsign: 'N0NEW' },
+      dmr: {
+        networks: [
+          { name: 'BM', password: 'typed', api_key: 'key', options: 'TS2=91' },
+          { name: 'TGIF', password: PLACEHOLDER },
+        ],
+      },
+      mqtt: { host: 'broker', password: 'typed' },
+    }
+    demoResponse('PUT', path, 0, JSON.stringify({ version: 1, step: 'network', config }))
+    expect((await demoResponse('GET', path).json()).config).toEqual({
+      station: { callsign: 'N0NEW' },
+      dmr: { networks: [{ name: 'BM', options: 'TS2=91' }, { name: 'TGIF', password: PLACEHOLDER }] },
+      mqtt: { host: 'broker' },
+    })
   })
 })
 

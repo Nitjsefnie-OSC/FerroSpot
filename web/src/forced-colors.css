@@ -51,6 +51,19 @@
     background: HighlightText;
   }
 
+  /* The chosen card size (#811): its inset border is a shadow, which forced
+   * colours drop; a Highlight border instead, with the check in text. */
+  .size-segment:has(:checked) {
+    border: 0.125rem solid Highlight;
+  }
+
+  /* The phone tab bar's marker (#130), drawn over the current tab's
+   * selection colour. */
+  .site-nav a[aria-current='page']::before,
+  .nav-button[aria-current='page']::before {
+    border-color: HighlightText;
+  }
+
   /* The call on air: a bar at its start, as the tint is gone. */
   .calls li[data-active] .call-row,
   .activity-list li[data-active] .arow {
@@ -82,7 +95,7 @@
 
   /* A tile body with more below (decision 90): the fade is gone here, a
    * line at its foot says it instead. */
-  .pager-page .tile-body-inner[data-more]::after {
+  :is(.pager-page, .grid) .tile-body-inner[data-more]::after {
     height: 0;
     margin-top: -1px;
     border-bottom: 1px solid CanvasText;

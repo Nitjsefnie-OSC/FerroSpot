@@ -14,6 +14,7 @@ import {
   CALL_ROWS,
   openRoute,
   report,
+  stayOnDashboard,
   waitForActivity,
   waitForCalls,
   waitForRouteData,
@@ -81,11 +82,13 @@ for (const scheme of ['light', 'dark'] as const) {
       })
     }
     test('first start (no config)', async ({ page }) => {
+      await stayOnDashboard(page)
       await page.goto(TARGETS.fresh)
       await expect(page.getByTestId('config')).toHaveAttribute('aria-busy', 'false')
       await axe(page)
     })
     test('invalid config', async ({ page }) => {
+      await stayOnDashboard(page)
       await page.goto(TARGETS.invalid)
       await expect(page.getByTestId('config')).toHaveAttribute('aria-busy', 'false')
       await axe(page)
@@ -214,6 +217,7 @@ test.describe('accessible names', () => {
     })
   }
   test('first start and invalid config', async ({ page }) => {
+    await stayOnDashboard(page)
     for (const target of [TARGETS.fresh, TARGETS.invalid]) {
       await page.goto(target)
       await expect(page.getByTestId('config')).toHaveAttribute('aria-busy', 'false')
@@ -271,9 +275,22 @@ const OPEN_STATES: { name: string; open: (p: Page) => Promise<unknown>; close: (
     name: 'edit layout',
     open: async (p) => {
       await p.getByRole('button', { name: 'Edit layout' }).click()
-      await expect(p.getByRole('button', { name: /^Move .* down$/ }).first()).toBeVisible()
+      await expect(p.getByRole('button', { name: /^Move / }).first()).toBeVisible()
     },
     close: (p) => p.getByRole('button', { name: 'Done' }).click(),
+  },
+  {
+    // #426 part B6: export and import.
+    name: 'layout options',
+    open: async (p) => {
+      await p.getByRole('button', { name: 'Edit layout' }).click()
+      await p.getByRole('button', { name: 'Layout options' }).click()
+      await expect(p.getByRole('dialog', { name: 'Layout options' })).toBeVisible()
+    },
+    close: async (p) => {
+      await p.keyboard.press('Escape')
+      await p.getByRole('button', { name: 'Done' }).click()
+    },
   },
 ]
 
@@ -289,6 +306,40 @@ for (const scheme of ['light', 'dark'] as const) {
         await open.close(page)
       })
     }
+  })
+
+  // #426 part B6c (B6-43): the enforced default's note for a viewer, and an
+  // admin editing the default. The policy is answered in the browser, as in
+  // layout-enforced.e2e.ts, so no other test sees the key on.
+  test(`axe on the enforced layout, ${scheme} mode`, { annotation: issue(426) }, async ({ browser, page }) => {
+    const enforce = (p: Page) => p.route('**/api/v1/layout/policy', (r) => r.fulfill({ json: { user_layouts_disabled: true } }))
+    await test.step('viewer note', async () => {
+      const anon = await browser.newContext({ storageState: { cookies: [], origins: [] }, colorScheme: scheme })
+      try {
+        const viewer = await anon.newPage()
+        await enforce(viewer)
+        await viewer.goto(TARGETS.sim)
+        await expect(viewer.getByText("This hotspot's layout is set by its owner.")).toBeVisible()
+        await axe(viewer, { soft: true })
+      } finally {
+        await anon.close()
+      }
+    })
+    await page.emulateMedia({ colorScheme: scheme })
+    await enforce(page)
+    await page.goto(TARGETS.sim)
+    await waitForCalls(page, 2)
+    await test.step('admin editing the default', async () => {
+      await page.getByRole('button', { name: 'Edit layout' }).click()
+      await expect(page.getByText("You're editing the hotspot's layout. Everyone sees your changes.")).toBeVisible()
+      await axe(page, { soft: true })
+    })
+    await test.step('admin layout options', async () => {
+      await page.getByRole('button', { name: 'Layout options' }).click()
+      await expect(page.getByRole('dialog', { name: 'Layout options' })).toBeVisible()
+      await axe(page, { soft: true })
+      await page.keyboard.press('Escape')
+    })
   })
 }
 

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ferrospot_config::hosts::{self, YsfHosts};
+use ferrospot_config::m17;
 use ferrospot_config::render::{self, Runtime};
 use ferrospot_config::{Config, LoadError, ValidationError};
 use serde::Serialize;
@@ -57,6 +58,21 @@ pub(crate) const MANAGED: &[(&str, &str)] = &[
     ("MMDVM-Display.ini", "mmdvm-display"),
     ("DStarGateway.cfg", "dstargateway"),
     (ferrospot_config::m17::M17_GATEWAY_INI, "m17-gateway"),
+];
+
+/// Rendered files a service reads besides its [`MANAGED`] file, each with
+/// that file's name: a change to one restarts the same service. Your own
+/// M17 reflectors (#740) are m17-gateway's `OverrideHostFile`; your own YSF
+/// reflectors are merged into the list YSFGateway reads ([`crate::own_ysf`]).
+pub(crate) const SIDECARS: &[(&str, &str)] = &[
+    (
+        ferrospot_config::own_hosts::M17_OWN_HOSTS_FILE,
+        ferrospot_config::m17::M17_GATEWAY_INI,
+    ),
+    (
+        ferrospot_config::own_hosts::ysf::YSF_OWN_HOSTS_FILE,
+        "YSFGateway.ini",
+    ),
 ];
 
 /// Where versions before decision 16 kept the rendered files, on disk.
@@ -258,6 +274,7 @@ impl From<LoadError> for ApplyError {
             LoadError::Invalid(errors) => Self::Invalid(errors),
             e @ LoadError::Parse(_) => Self::Invalid(vec![ValidationError {
                 path: String::new(),
+                list_line: None,
                 message: e.to_string(),
             }]),
         }
@@ -501,6 +518,11 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
         let warning = ferrospot_config::validate::BAND_CHECK_OVERRIDE_WARNING;
         tracing::warn!("{warning}");
     }
+    // The same for a download source that isn't held to public addresses,
+    // or isn't encrypted (#741).
+    for notice in ferrospot_config::source_policy::notices(config) {
+        tracing::warn!("{notice}");
+    }
     // Only Linux has this file; elsewhere this is a development machine.
     if paths.require_memory
         && let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts")
@@ -515,6 +537,7 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
     };
     let mut rt = Runtime::new(password);
     rt.embedded_mqtt_port = paths.embedded_mqtt_port;
+    rt.rendered_dir = paths.rendered_dir.to_string_lossy().into_owned();
     if embedded && render::display_enabled(config) {
         rt.display_mqtt_password = read_secret(&paths.mqtt_display_pass())?;
     }
@@ -529,6 +552,7 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
 
     Ok(MANAGED
         .iter()
+        .chain(SIDECARS)
         .map(|(name, _)| {
             let desired = if *name == "mqtt-mode" {
                 Some(if embedded { "embedded\n" } else { "external\n" }.to_owned())
@@ -629,7 +653,7 @@ where
     let config = ferrospot_config::load_toml(text)?;
     // Only a config being applied: one already on disk still renders at
     // startup (NFR-12), and the status page warns about it instead.
-    if let Some(e) = check_ysf_startup(&config, paths).error {
+    if let Some(e) = check_startup_links(&config, paths).error {
         return Err(ApplyError::Invalid(vec![e]));
     }
     let refused = refused_dmr_ids(&config, prev_config.as_deref());
@@ -658,6 +682,7 @@ where
             report.config_changed = true;
         }
         apply_rendered_with(planned, &mut rollback, &mut report, write_fn, remove_fn)
+            .map(|set| build_ysf_list(&config, paths, set))
     })();
 
     let to_restart = match to_restart {
@@ -684,16 +709,28 @@ pub(crate) fn keep_stored_secrets<'a>(
     ferrospot_config::secrets::restore(text, stored)
 }
 
-/// The parsed `YSFHosts.json` in `dir`, `None` when it is missing or can't
-/// be parsed. Parsed again only when its size or modification time changes:
+/// The YSF list with your own reflectors, built once the rendered files
+/// are written and before the services in `to_restart` (YSFGateway among
+/// them) restart on it. A failure is logged: the files are applied by then.
+fn build_ysf_list<T>(config: &Config, paths: &Paths, to_restart: T) -> T {
+    if let Err(e) = crate::own_ysf::refresh(config, paths) {
+        let msg = format!("the YSF list with your own reflectors wasn't written: {e}");
+        tracing::error!("{msg}");
+    }
+    to_restart
+}
+
+/// The parsed YSF host file at `path` (a `YSFHosts.json`, or the merged
+/// list of [`crate::own_ysf`]), `None` when it is missing or can't be
+/// parsed. Parsed again only when its size or modification time changes:
 /// the status page asks every 30 s, and the file is about 0.5 MB (NFR-1).
-pub fn ysf_hosts(dir: &Path) -> Option<Arc<YsfHosts>> {
+pub fn ysf_hosts(path: &Path) -> Option<Arc<YsfHosts>> {
     /// The file's path, modification time and size, and what it parsed to
     /// (`None`: it didn't, which is logged once per version of the file).
-    /// Keyed by path: the server has one, tests one each.
+    /// Keyed by path: the server has two, tests one each.
     type Cached = (SystemTime, u64, Option<Arc<YsfHosts>>);
     static CACHE: Mutex<BTreeMap<PathBuf, Cached>> = Mutex::new(BTreeMap::new());
-    let path = dir.join(hosts::YSF_HOSTS_FILE);
+    let path = path.to_owned();
     let meta = std::fs::metadata(&path).ok()?;
     let modified = meta.modified().ok()?;
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -716,10 +753,37 @@ pub fn ysf_hosts(dir: &Path) -> Option<Arc<YsfHosts>> {
     parsed
 }
 
-/// `ysf.startup` checked against the host files in `paths`.
+/// `ysf.startup` checked against the host files in `paths` and the config's
+/// own YSF reflectors (#740), as YSFGateway will read them.
 pub fn check_ysf_startup(config: &Config, paths: &Paths) -> hosts::StartupCheck {
-    let hosts = ysf_hosts(&paths.hostfiles_dir);
-    hosts::check_ysf_startup(config, hosts.as_deref())
+    let downloaded = paths.hostfiles_dir.join(hosts::YSF_HOSTS_FILE);
+    crate::own_ysf::check_startup(config, &downloaded)
+        .unwrap_or_else(|| hosts::check_ysf_startup(config, ysf_hosts(&downloaded).as_deref()))
+}
+
+/// The links a config starts with, checked against the host files in
+/// `paths`: `ysf.startup` ([`check_ysf_startup`]) and `[m17] reflector`
+/// (#742, [`m17::check_reflector`]), the latter against your own reflectors
+/// (`[hostfiles.own] m17`, #740) as well as `M17Hosts.txt`, as m17-gateway
+/// reads them. They never both apply: the SX1255 radio that runs M17 can't
+/// run YSF.
+pub fn check_startup_links(config: &Config, paths: &Paths) -> hosts::StartupCheck {
+    let ysf = check_ysf_startup(config, paths);
+    if ysf != hosts::StartupCheck::default() {
+        return ysf;
+    }
+    let text = std::fs::read_to_string(paths.hostfiles_dir.join(m17::M17_HOSTS_FILE)).ok();
+    // Without a downloaded list the name is unchecked (a warning), unless it
+    // is one of your own.
+    let own = &config.hostfiles.own.m17;
+    let list = match text.as_deref() {
+        Some(text) => ferrospot_config::own_hosts::m17_hosts(own, Some(text)),
+        None => ferrospot_config::own_hosts::m17_hosts(own, None).filter(|list| {
+            list.iter()
+                .any(|r| Some(r.name.as_str()) == config.m17.reflector.as_deref())
+        }),
+    };
+    m17::check_reflector(config, list.as_deref())
 }
 
 /// The DMR IDs in `config`, a config being applied, that break the rules a
@@ -740,9 +804,14 @@ pub fn warnings(config: &Config, startup: hosts::StartupCheck) -> Vec<Validation
     warnings
 }
 
-/// Apply a new config document: validate, render, write, restart.
+/// Apply a new config document: validate, render, write, restart. Once it
+/// is applied, the first-run setup's saved progress is dropped, whichever
+/// client applied it (`setup_draft::forget_after_apply`); a refused or
+/// failed apply keeps it.
 pub fn apply(text: &str, paths: &Paths, services: &dyn Services) -> Result<Report, ApplyError> {
-    apply_with(text, paths, services, write_atomic, remove_managed)
+    let report = apply_with(text, paths, services, write_atomic, remove_managed)?;
+    crate::setup_draft::forget_after_apply(&paths.config);
+    Ok(report)
 }
 
 /// Where the dashboard feed should connect, from the config on disk.
@@ -799,6 +868,16 @@ pub fn web_settings(paths: &Paths) -> ferrospot_config::model::Web {
         .map_or_else(Default::default, |c| c.web)
 }
 
+/// `[dashboard]` of the config on disk (#426 parts B6b, B6c): the defaults
+/// (no layout file, users' own layouts allowed) without a file or with one
+/// that doesn't load.
+pub fn dashboard_settings(paths: &Paths) -> ferrospot_config::model::Dashboard {
+    std::fs::read_to_string(&paths.config)
+        .ok()
+        .and_then(|text| ferrospot_config::load_toml(&text).ok())
+        .map_or_else(Default::default, |c| c.dashboard)
+}
+
 /// Where the DMR ID database comes from, per the config on disk; `None`
 /// without a valid config.
 pub fn dmr_id_source(paths: &Paths) -> Option<crate::dmrid::Source> {
@@ -837,6 +916,14 @@ pub fn aprs_settings(paths: &Paths) -> Option<crate::aprs_is::Settings> {
     let text = std::fs::read_to_string(&paths.config).ok()?;
     let config = ferrospot_config::load_toml(&text).ok()?;
     crate::aprs_is::Settings::from_config(&config)
+}
+
+/// The `BrandMeister` API key check's settings per the config on disk
+/// (#508); `None` without a `BrandMeister` network or a valid config.
+pub fn bm_key_settings(paths: &Paths) -> Option<crate::bm_api::Settings> {
+    let text = std::fs::read_to_string(&paths.config).ok()?;
+    let config = ferrospot_config::load_toml(&text).ok()?;
+    crate::bm_api::Settings::from_config(&config)
 }
 
 /// Re-render from the config file on disk (at startup, or after a hand
@@ -889,7 +976,7 @@ where
 
     let to_restart =
         match apply_rendered_with(planned, &mut rollback, &mut report, write_fn, remove_fn) {
-            Ok(set) => set,
+            Ok(set) => build_ysf_list(&config, paths, set),
             Err(e) => {
                 rollback.restore();
                 return Err(e);

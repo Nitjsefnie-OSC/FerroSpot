@@ -5,6 +5,7 @@
 // desktop mode) gets the grid instead of pages.
 import { expect, test, type Page } from '@playwright/test'
 import { WIRE } from '../src/gps/fixture.ts'
+import { resetLayout } from './auth.ts'
 import { issue, TARGETS } from './targets.ts'
 
 /** Runs in the page before the app: the stream's snapshot offers the
@@ -120,16 +121,27 @@ for (const d of PAGED) {
 
       // Swipe on to the last page: each swipe turns a page, the Satellites
       // card comes on screen, and the document never moves. (Live data can
-      // repack the pages meanwhile, so swipe until it shows.)
+      // repack the pages meanwhile, so swipe until it shows. A repack during
+      // a swipe can take away the page it was turning to, or the page under
+      // the finger; then look again and swipe on.)
       const box = (await pager.boundingBox())!
       const skyShown = async () => {
         const sky = (await page.locator('[data-card="satellites"]').boundingBox())!
         return sky.x >= box.x - 1 && sky.x + sky.width <= box.x + box.width + 1
       }
+      const packing = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('.pager-page')]
+            .map((p) => [...p.querySelectorAll<HTMLElement>(':scope > [data-card]')].map((s) => s.dataset.card).join(','))
+            .join(' | '),
+        )
       for (let i = 0; i < 8 && !(await skyShown()); i++) {
         const before = await pager.evaluate((el) => el.scrollLeft)
+        const was = await packing()
         await swipe(page, box.x + box.width * 0.8, box.y + box.height / 2, -box.width * 0.6)
-        await expect.poll(() => pager.evaluate((el) => el.scrollLeft)).toBeGreaterThan(before + box.width / 2)
+        await expect
+          .poll(async () => (await pager.evaluate((el) => el.scrollLeft)) > before + box.width / 2 || (await packing()) !== was)
+          .toBe(true)
         await expect.poll(() => pager.evaluate((el) => el.scrollLeft % el.clientWidth)).toBeLessThan(2)
       }
       expect(await skyShown()).toBe(true)
@@ -138,6 +150,99 @@ for (const d of PAGED) {
     })
   })
 }
+
+// Satellites is a layout card on the pager too (#296 part B): hidden and
+// added back from Add card, from the keyboard, it returns to the last page.
+test.describe('phone 390x844: Satellites in the layout', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test.afterEach(({ request }) => resetLayout(request, TARGETS.sim))
+
+  test('hides and adds back the Satellites card from the keyboard', { annotation: issue(296) }, async ({ page }) => {
+    await page.addInitScript(offerSky, WIRE)
+    await page.goto(TARGETS.sim + '/')
+    await expect(page.locator('.pager-page [data-card="satellites"] .card')).toHaveCount(1, { timeout: 30_000 })
+    await page.getByRole('button', { name: 'Edit layout' }).focus()
+    await page.keyboard.press('Enter')
+    // Offered: nothing is said to be unavailable.
+    await expect(page.getByTestId('cards-unavailable')).toHaveCount(0)
+    // Its edit controls are on its own page, which is out of reach (inert)
+    // until it is turned to: the arrow keys on the page tabs.
+    const tabs = page.getByRole('tablist', { name: 'Dashboard pages' })
+    const skyTab = tabs.getByRole('tab', { name: /: Satellites$/ })
+    await tabs.getByRole('tab', { selected: true }).focus()
+    for (let i = 0; i < 8 && (await skyTab.getAttribute('aria-selected')) !== 'true'; i++) await page.keyboard.press('ArrowRight')
+    await expect(skyTab).toHaveAttribute('aria-selected', 'true')
+    await expect(skyTab).toBeFocused()
+    await page.getByRole('button', { name: 'Hide Satellites' }).focus()
+    await expect(page.getByRole('button', { name: 'Hide Satellites' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('[data-card="satellites"]')).toHaveCount(0)
+    await page.getByRole('group', { name: 'Add card' }).getByRole('button', { name: 'Show Satellites' }).focus()
+    await page.keyboard.press('Enter')
+    await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText('Satellites added to the dashboard')
+    const last = page.locator('.pager-page').last().locator('[data-card]')
+    await expect(last.last()).toHaveAttribute('data-card', 'satellites')
+  })
+
+  // #842 part A: a size change packs the edit preview as Done will, pulling
+  // cards back onto earlier pages; the resized card keeps focus on its page.
+  test('the edit preview after a size change shows the pages Done gives', { annotation: issue(842) }, async ({ page }) => {
+    await page.addInitScript(offerSky, WIRE)
+    await page.goto(TARGETS.sim + '/')
+    await expect(page.locator('.pager-page [data-card="satellites"] .card')).toHaveCount(1, { timeout: 30_000 })
+    await expect(page.locator('.pager[data-packed]')).toHaveCount(1)
+    const cards = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('.pager-page')].map((p) =>
+          [...p.querySelectorAll<HTMLElement>(':scope > [data-card]')].map((s) => s.dataset.card!),
+        ),
+      )
+    const tabs = page.getByRole('tablist', { name: 'Dashboard pages' }).getByRole('tab')
+    const shown = () => tabs.evaluateAll((ts) => ts.findIndex((t) => t.getAttribute('aria-selected') === 'true'))
+    // Turn to the page holding `id` (the others are inert), a page at a time
+    // with the arrow keys on the page tabs.
+    const turnTo = async (id: string) => {
+      for (let i = 0; i < 8 && (await tabs.count()) > 0; i++) {
+        const want = (await cards()).findIndex((pg) => pg.includes(id))
+        const at = await shown()
+        if (want === at) return
+        await tabs.nth(at).focus()
+        await page.keyboard.press(want > at ? 'ArrowRight' : 'ArrowLeft')
+        await expect(tabs.nth(at + (want > at ? 1 : -1))).toHaveAttribute('aria-selected', 'true')
+      }
+    }
+    await page.getByRole('button', { name: 'Edit layout' }).click()
+    const before = (await cards()).length
+    for (const id of ['activity', 'now', 'radio', 'satellites']) {
+      await turnTo(id)
+      // From the keyboard: a click's scroll into view re-snaps the track to
+      // the page before, which turns this one inert under the pointer.
+      const radio = page.getByTestId(`size-${id}`).getByRole('radio', { name: 'Compact' })
+      await radio.focus()
+      await page.keyboard.press('Space')
+      await expect(radio).toBeChecked()
+      // Line 2: the size control keeps focus, and its page is the one shown.
+      await expect(radio).toBeFocused()
+      if ((await tabs.count()) > 0) expect(await shown()).toBe((await cards()).findIndex((pg) => pg.includes(id)))
+    }
+    // Line 1: the cards pulled back (at most 3 pages at 390x844, fs-ux's
+    // check; the simulator's cards may fit in fewer), and the pages Done gives.
+    const preview = await cards()
+    expect(preview.length).toBeLessThan(before)
+    expect(preview.length).toBeLessThanOrEqual(3)
+    await page.locator('.dash-toolbar').getByRole('button', { name: 'Done', exact: true }).click()
+    await expect(page.locator('.pager[data-packed]')).toHaveCount(1)
+    await expect.poll(cards).toEqual(preview)
+
+    // Line 3: a move arrow keeps the stored pages: no repack.
+    await page.getByRole('button', { name: 'Edit layout' }).click()
+    await turnTo('now')
+    await page.getByRole('button', { name: 'Move Now to the next page' }).click()
+    const moved = await cards()
+    expect(moved[1]?.[0]).toBe('now')
+    expect(moved).not.toEqual(preview)
+  })
+})
 
 for (const d of [
   { name: 'desktop mode 980x2000', viewport: { width: 980, height: 2000 }, touch: true },

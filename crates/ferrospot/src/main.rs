@@ -14,17 +14,18 @@ mod app;
 mod apply;
 mod aprs_is;
 mod auth;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the key check (#508 part 2) calls it")
-)]
 mod bm_api;
 mod capabilities;
 mod cw_id;
 mod dmrid;
 mod dstar;
 mod feed;
+/// The golden-file helper, shared with `ferrospot-config` (#816).
+#[cfg(test)]
+#[path = "../../ferrospot-config/src/golden.rs"]
+mod golden;
 mod gps;
+mod hat;
 mod healthcheck;
 mod host;
 mod info;
@@ -32,9 +33,18 @@ mod layout;
 mod links;
 mod metrics;
 mod modem_probe;
+mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the updater that runs it is the next part (#741 part 1c-3)"
+    )
+)]
+mod reflectors;
 mod setup_draft;
 mod stream;
 mod supervise;
@@ -306,6 +316,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&state.services),
         system::SAMPLE_INTERVAL,
     ));
+    // The HAT's ID EEPROM (#751): written at boot, so read once.
+    state.feed.set_hat(hat::find());
     // Under-voltage on a Raspberry Pi (#443): nothing to read elsewhere.
     tokio::spawn(power::watch(
         power::Hwmon::new(power::HWMON_DIR),
@@ -346,12 +358,23 @@ fn start_followers(state: &app::State) {
     // Talkgroup names for a layout-3 Nextion (#219).
     let talkgroups = talkgroups::Updater::new(state.paths.hostfiles_dir.clone());
     tokio::spawn(talkgroups.run(state.talkgroups.subscribe()));
+    // Their names on DMR group calls (#425).
+    tokio::spawn(talkgroups::names::follow(
+        Arc::clone(&state.feed),
+        state.paths.hostfiles_dir.clone(),
+        state.talkgroups.subscribe(),
+        talkgroups::names::POLL,
+    ));
     // The gpsd client (#284): idle unless `[gps] enabled`.
     gps::start(state);
     // The CW ID timer (decision 92): idle unless `[station.cw_id] enabled`.
     cw_id::start(state);
     // The APRS-IS client (#236): idle unless `[aprs] enabled`.
     aprs_is::start(state);
+    // The BrandMeister API key check (#508): idle without a key.
+    bm_api::start(state);
+    // The YSF list with your own reflectors (#740): idle without any.
+    tokio::spawn(own_ysf::run(state.paths.clone(), own_ysf::REFRESH));
 }
 
 /// The modes that do one thing and exit instead of serving:

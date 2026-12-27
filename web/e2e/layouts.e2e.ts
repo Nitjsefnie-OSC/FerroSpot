@@ -1,8 +1,12 @@
 // Dashboard layouts follow the account (#296 part A): a layout changed in
 // one browser shows in another signed in as the same user, and the hotspot
 // keeps it, while an anonymous viewer keeps theirs in their own browser.
+// Optional cards (part B) keep their slot while the hotspot can't show them.
+// Since #426 the hotspot keeps the desktop grid's cells, so they follow too.
 import { expect, test, type Page } from '@playwright/test'
-import { AUTH_STATE, resetLayout } from './auth.ts'
+import { COLUMNS } from '../src/dashboard/grid/breakpoints.ts'
+import { GRID_SPECS, migrateV1 } from '../src/dashboard/grid/store.ts'
+import { AUTH_STATE, authHeaders, resetLayout } from './auth.ts'
 import { issue, TARGETS } from './targets.ts'
 
 const titles = (page: Page) => page.locator('.grid > .card-slot h2').allTextContents()
@@ -26,11 +30,13 @@ test('a layout saved in one browser shows in another for the same user', { annot
   const saved = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/me/layout') && r.request().method() === 'PUT' && r.status() === 204,
   )
-  await page.getByRole('button', { name: 'Move Activity up' }).click()
-  await page.getByRole('button', { name: 'Hide Radio' }).click()
+  await page.getByRole('button', { name: 'Move Now' }).press('ArrowDown')
+  await page.getByRole('button', { name: 'Hide Services' }).click()
   await page.getByRole('button', { name: 'Done' }).click()
   await saved
-  const expected = ['Activity', 'Now', 'Modes', 'Networks', 'Services', 'System health']
+  // The hotspot keeps the cells (#426), so the other browser shows the
+  // cards where this one has them.
+  const expected = ['Activity', 'Radio', 'Networks', 'Modes', 'Now', 'System health']
   expect(await titles(page)).toEqual(expected)
 
   // A second browser: same account, nothing in its storage.
@@ -40,7 +46,9 @@ test('a layout saved in one browser shows in another for the same user', { annot
   await expect.poll(() => titles(second)).toEqual(expected)
   // It came from the hotspot, and this browser keeps a copy for next time.
   const stored = await second.evaluate(() => localStorage.getItem('ferrospot.dashboard.layout.desktop'))
-  expect(JSON.parse(stored!)).toMatchObject({ hidden: ['radio'] })
+  const mine = await page.evaluate(() => localStorage.getItem('ferrospot.dashboard.layout.desktop'))
+  expect(JSON.parse(stored!)).toMatchObject({ version: 2, hidden: ['services'] })
+  expect(JSON.parse(stored!).items).toEqual(JSON.parse(mine!).items)
   await other.close()
 
   // Someone without an account keeps the built-in layout.
@@ -48,6 +56,66 @@ test('a layout saved in one browser shows in another for the same user', { annot
   const viewer = await anon.newPage()
   await openDashboard(viewer)
   await expect(viewer.getByTestId('sign-in')).toBeVisible()
-  expect(await titles(viewer)).toEqual(['Now', 'Activity', 'Radio', 'Modes', 'Networks', 'Services', 'System health'])
+  expect(await titles(viewer)).toEqual(['Activity', 'Now', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
   await anon.close()
+})
+
+test('an optional card the hotspot does not offer keeps its slot, and Add card works from the keyboard', {
+  annotation: issue(296),
+}, async ({ page, request }) => {
+  // The simulator has no GPS, so the hotspot doesn't offer the Satellites card.
+  const order = ['now', 'satellites', 'activity', 'radio', 'modes', 'networks', 'services', 'health']
+  // A page on an older dashboard can't write an order over the cells (#426).
+  const old = await request.put(`${TARGETS.sim}/api/v1/me/layout`, {
+    data: { version: 1, desktop: { order, hidden: [] } },
+    headers: authHeaders(TARGETS.sim),
+  })
+  expect(old.status()).toBe(422)
+  // The same order as cells, laid out as the browser migrates one.
+  const items = migrateV1(order, [], GRID_SPECS, COLUMNS.desktop).items
+  const put = await request.put(`${TARGETS.sim}/api/v1/me/layout`, {
+    data: { version: 2, desktop: { items, hidden: [] } },
+    headers: authHeaders(TARGETS.sim),
+  })
+  expect(put.status()).toBe(204)
+  await openDashboard(page)
+  // Laid out in that order, the cards after the missing one closing up.
+  await expect.poll(() => titles(page)).toEqual(['Now', 'Radio', 'Activity', 'Services', 'Modes', 'Networks', 'System health'])
+  await expect(page.getByRole('region', { name: 'Satellites' })).toHaveCount(0)
+
+  const editButton = page.getByRole('button', { name: 'Edit layout' })
+  await editButton.focus()
+  await page.keyboard.press('Enter')
+  // It keeps its slot, so it is named as off with its mode (#426).
+  await expect(page.getByTestId('cards-mode-off')).toHaveText('Not shown while their mode is off: Satellites')
+  // Hide a card and add it back, from the keyboard; the add is said.
+  await page.getByRole('button', { name: 'Hide Radio' }).focus()
+  await page.keyboard.press('Enter')
+  const add = page.getByRole('group', { name: 'Add card' })
+  // The focus went to the card's new chip (#426): Enter undoes the hide.
+  await expect(add.getByRole('button', { name: 'Show Radio' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText('Radio added to the dashboard')
+  await expect(add).toHaveCount(0)
+
+  // Moving Activity up past the unavailable card's slot leaves it in place.
+  type Cells = { items: { id: string; x: number; y: number; w: number; h: number }[] }
+  const cell = (g: Cells, id: string) => g.items.find((i) => i.id === id)
+  const before = (await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('ferrospot.dashboard.layout.desktop')!),
+  )) as Cells
+  // The save with the move in it (the Radio one may still be on its way).
+  const saved = page.waitForResponse(
+    (r) =>
+      r.url().endsWith('/api/v1/me/layout') &&
+      r.request().method() === 'PUT' &&
+      r.status() === 204 &&
+      cell((r.request().postDataJSON() as { desktop: Cells }).desktop, 'activity')!.y < cell(before, 'activity')!.y,
+  )
+  await page.getByRole('button', { name: 'Move Activity' }).focus()
+  await page.keyboard.press('ArrowUp')
+  const body = (await saved).request().postDataJSON() as { version: number; desktop: Cells }
+  expect(body.version).toBe(2)
+  expect(cell(body.desktop, 'satellites')).toEqual(cell(before, 'satellites'))
+  expect(cell(body.desktop, 'activity')!.y).toBeLessThan(cell(before, 'activity')!.y)
 })
