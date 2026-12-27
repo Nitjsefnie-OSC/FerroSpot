@@ -47,7 +47,7 @@ export interface CardSpec {
   phoneSize: number
   /** The sizes it offers on the pager besides Normal (#811), each drawn by
    * the card (dashboard/live.tsx). A card that offers none has no size
-   * control. #811 part C adds Now, Radio, Networks and Services. */
+   * control. */
   sizes?: readonly Exclude<CardSize, 'normal'>[]
   /** An optional card: shown only while `needs` holds. While it doesn't,
    * the card isn't drawn or offered and keeps its place in the layout, and
@@ -56,7 +56,12 @@ export interface CardSpec {
 }
 
 export const CARDS: Readonly<Record<CardId, CardSpec>> = {
-  now: { title: 'Now', variants: { phone: 'compact', tablet: 'full', desktop: 'full' }, phoneSize: 2 },
+  now: {
+    title: 'Now',
+    variants: { phone: 'compact', tablet: 'full', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact', 'tall'],
+  },
   activity: {
     title: 'Activity',
     variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
@@ -64,10 +69,25 @@ export const CARDS: Readonly<Record<CardId, CardSpec>> = {
     sizes: ['compact', 'tall'],
   },
   // The radio's facts fill a phone page; Modes and Networks share the next.
-  radio: { title: 'Radio', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
+  radio: {
+    title: 'Radio',
+    variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact', 'tall'],
+  },
   modes: { title: 'Modes', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 1 },
-  networks: { title: 'Networks', variants: { phone: 'compact', tablet: 'compact', desktop: 'full' }, phoneSize: 1 },
-  services: { title: 'Services', variants: { phone: null, tablet: 'compact', desktop: 'full' }, phoneSize: 2 },
+  networks: {
+    title: 'Networks',
+    variants: { phone: 'compact', tablet: 'compact', desktop: 'full' },
+    phoneSize: 1,
+    sizes: ['compact'],
+  },
+  services: {
+    title: 'Services',
+    variants: { phone: null, tablet: 'compact', desktop: 'full' },
+    phoneSize: 2,
+    sizes: ['compact'],
+  },
   health: { title: 'System health', variants: { phone: null, tablet: 'full', desktop: 'full' }, phoneSize: 2 },
   // The first optional card (#284).
   satellites: {
@@ -325,6 +345,40 @@ export function packPages<T>(
   }
   if (page.length > 0) pages.push(page)
   return pages
+}
+
+/** The pages the pager shows in view mode (decision 81): `items` packed by
+ * height in the pager's `room` px, and when that takes more than one page,
+ * packed again with the page nav's `nav` px left free. Three px: the page's
+ * 1 px padding, which keeps focus rings inside it, and a pixel so rounding
+ * never wraps a card into a column off the page. */
+export function pagesByHeight<T>(
+  items: readonly T[],
+  height: (item: T) => number,
+  room: number,
+  nav: number,
+  columns: number,
+  gap: number,
+): T[][] {
+  const all = packPages(items, height, room - 3, columns, gap)
+  return all.length === 1 ? all : packPages(items, height, room - nav - 3, columns, gap)
+}
+
+/** `layout` with the cards it shows on `pages` (#842 part A: the edit
+ * preview after a size change). `pages` holds the stored cards in their
+ * order, less the ones the hotspot can't show now; each of those stays after
+ * the card it followed (on the first page if none). No pages: `layout`. */
+export function withPages(layout: PagedLayout, pages: readonly (readonly CardId[])[]): PagedLayout {
+  if (pages.length === 0) return layout
+  const on = new Map<CardId, number>()
+  pages.forEach((page, k) => page.forEach((id) => on.set(id, k)))
+  const out: CardId[][] = pages.map(() => [])
+  let k = 0
+  for (const id of layout.pages.flat()) {
+    k = on.get(id) ?? k
+    out[k]!.push(id)
+  }
+  return { ...layout, pages: out }
 }
 
 /** The desktop grid's cards with their sizes and limits (#426). */

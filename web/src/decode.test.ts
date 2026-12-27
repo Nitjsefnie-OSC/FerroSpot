@@ -358,6 +358,12 @@ describe('REST decoders', () => {
       status: 'ok',
       version: '0.1.0',
     })
+    // A configured default layout that isn't used (#426 part B6b); an
+    // unknown reason, or no object, says nothing.
+    const h = (default_layout: unknown) => decodeHealth({ status: 'ok', version: '0.1.0', default_layout })
+    expect(h({ problem: 'newer', path: '/config/layout.json' }).default_layout).toEqual({ problem: 'newer', path: '/config/layout.json' })
+    expect(h({ problem: 'damaged', path: 7 }).default_layout).toEqual({ problem: 'damaged' })
+    for (const bad of [{ problem: 'gone' }, 'damaged', null]) expect(h(bad).default_layout).toBeUndefined()
     expect(() => decodeHealth('ok')).toThrow(DecodeError)
     expect(
       decodeHeartbeat({ interval_ms: 5000, server_ms: 1797654634623, version: '0.1.0' }),

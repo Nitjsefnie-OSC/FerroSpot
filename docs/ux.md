@@ -116,7 +116,7 @@ Station, Radio, Modes, Network logins, MQTT, Host files and Screen are built (`w
 - **Discard with Undo** (#337). *Discard changes* is one click with no dialog. The bar then reads *3 changes discarded.* with one button, *Undo*, which takes focus and brings the whole draft back (focus returns to *Discard changes*). That bar has no timer: it stays until the next edit or until the operator leaves Settings. The count is the hotspot's once it has checked this draft, and the browser's own while a check runs or when the draft has mistakes. Text that isn't a value yet (*12a* in a number field) is not part of the draft, so *Undo* doesn't bring it back.
 - **Waiting in the bar** (#337). Closing the review sheet (Esc, the backdrop, ×) while it waits for a call to end doesn't stop the wait. The bar's status line carries the waiting line, with *Stop waiting* and *Apply now instead* (neither one primary); focus lands on that line, not on a button. When the wait ends the same line gives the result: applied, the call still going after 10 minutes, or the mistakes the hotspot found. An edit made during the wait is not part of that apply, nor of *Apply now instead*: once the apply has landed the bar shows its result and counts the edit as a new change.
 - **Review sheet.** It shows what changes, grouped by settings page in the Settings list's order: the page name as a heading with an *Edit* link (named *Edit Station*) that closes the sheet and opens that page at its heading, then plain rows (each setting by its page's name, `old → new`, a secret only as *Changed (hidden)*). *What restarts* puts the effect first (#337): *DMR and YSF go off the air for a few seconds while MMDVM-Host, DMRGateway and YSFGateway restart.*, or *The message bus restarts. Nothing goes off the air.* The modes are those that are on in the running config and carried by a program that restarts: MMDVM-Host carries every mode, a gateway its own, the screen and the broker none (`offAir` in `settings/words.ts`). While it waits for a call the sheet adds *You can close this. The wait continues in the bar.* When a call is on air on a mode those restarts would cut off (the preview's `busy`, #179), it warns *A call is on air on DMR. Applying now cuts it off.* and offers *Apply when the call ends* (primary) and *Apply now (interrupts the call)*. The first sends `PUT /api/v1/config?when=idle` and the sheet's status line says *Waiting for the call on DMR to end. Nothing is changed until then.*, with *Apply now instead* and *Stop waiting* (which aborts the request, so nothing is applied). The answer is announced in the same line: *Applied. Restarted DMRGateway.*, a service that didn't restart, the call still going after the server's 10 minutes, or the mistakes the hotspot found (shown at their fields).
-- **Secrets are write-only.** A stored password shows *Saved (hidden)* and *Change*. *Change* opens an empty password field with *Show password* and *Keep the saved one*. Beside the label, a password field says where it stands: *Not set* (nothing stored), *Type the new one* (after *Change*), or *New, saved when you apply*. The same words are in the field's description. The placeholder the API sends (`********`, decision 36) goes back unchanged unless something is typed, so the hotspot keeps the stored value.
+- **Secrets are write-only.** A stored password shows *Saved (hidden)* and *Change*. *Change* opens an empty password field with *Show password* and *Keep the saved one*. Beside the label, a password field says where it stands: *Not set* (nothing stored), *Type the new one* (after *Change*), or *New, saved when you apply*. The same words are in the field's description. The placeholder the API sends (`********`, decision 36) goes back unchanged unless something is typed, so the hotspot keeps the stored value. A secret whose page names a *Remove* action (`secret.remove` in `pages.ts`; no page does yet, the BrandMeister API key of #508 will) also offers it beside *Change*: it leaves the setting out of the draft, which clears it on apply; the label line then says *Removed when you apply* and *Keep the saved one* brings the placeholder back. Focus moves to the button that replaces the one pressed. The review names a removed secret *Removed*, any other change *Changed (hidden)*. A typed secret is set on the box, never as its `value` attribute, so it is never in the page's markup; once applied, every secret in the page's copy of the config becomes the placeholder at once, before the hotspot's own copy is read back.
 - **Comments survive.** Saving keeps the comments and layout of a hand-edited `ferrospot.toml` (#320).
 - **Radio-scoped** (decision 32): the pages ask `configBase(useCurrentRadio())` for the API, so a hub changes that one function.
 - **Extension point.** A section in `pages.ts` can name its own component (`render`), which gets the same props as the generic one: the Radio page's *Frequencies* (#172) and Network logins' *YSF reflector* (#353).
@@ -157,7 +157,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
    apply; nothing is half-applied. A page's *Edit* opens its settings
    page. With mistakes, no *Apply*: a list, each with *Fix on <step>* (or
    *Fix in Settings* for a setting no step shows), also after a refused
-   apply.
+   apply. Once the apply succeeds, the end of setup: the result, then
+   [*Program your radio*](#program-your-radio) (the Radio card's button and
+   sheet, once the hotspot has reported its frequencies; #439) and *Done*,
+   which opens the dashboard.
 
 - **Stepper:** a numbered list of the four steps as buttons, any of them
   reachable at any time; the current one is bold with a filled number and
@@ -192,9 +195,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
   and column. A viewer is never sent, and sees the first-start card's viewer
   text instead. System's *Station setup* card has *Run setup again*.
 - **Not yet** (#127 parts C to E): probing the modem, network checks and help,
-  *Program your radio*, the parrot test and the verdict.
-- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`
-  and `station-setup-mistake-*` (a mistake sent back to Station).
+  the parrot test and the verdict.
+- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`,
+  `station-setup-mistake-*` (a mistake sent back to Station) and
+  `station-setup-applied-*` (the end, after the apply).
 
 ### System sections
 
@@ -834,6 +838,117 @@ or one a later version adds) keep their place in a saved layout; the dashboard
 leaves them out when it draws. Phones and tablets
 get curated pages instead of the grid squeezed into one column (below).
 
+**Export and import** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
+`layoutFile.ts`). In edit mode, *Layout options* sits between *Reset layout*
+and *Done*. On the desktop it opens a popover under the button, which Escape
+or a click outside closes, with focus going back to the button. On phones and
+tablets it opens the bottom sheet. Its **Your layout** group has two plain
+buttons, with no helper text:
+
+- *Export layout* downloads `ferrospot-layout-YYYY-MM-DD.json` (the local
+  date) at once, and the status line says *Layout exported as {file}*. The
+  file is pretty-printed JSON: `{"kind": "ferrospot-layout", "exported",
+  "ferrospot": <version>, "layout": {…}}`, where `layout` is exactly the body
+  `PUT /api/v1/me/layout` takes, with every device class written (`null` for
+  the built-in one). Signed in, it holds the account's layout with any change
+  not yet sent; signed out, this browser's. Nothing personal goes in it: no
+  user, hotspot or callsign.
+- *Import layout…* opens the file picker, and the chosen file applies at
+  once. The file is checked first, and the layout stays as it was if a check
+  fails:
+  - over 64 KiB, not JSON, or neither the wrapper nor a bare layout document:
+    *This file isn't a FerroSpot layout. Choose a file made with Export
+    layout.*;
+  - a newer layout version: *This layout is from a newer FerroSpot. Update
+    this hotspot, then import it again.*;
+  - anything the server's checks refuse, unknown fields included: *This
+    layout file is damaged, so nothing was imported.*
+
+  The error goes in an alert line, and no text from the file is ever shown. A
+  version 1 file is laid out like a stored one. Only the parts the file has
+  are replaced: a missing device class stays, and one that is `null` goes back
+  to built-in.
+- After an import, *Layout imported* shows with **Undo import**, which takes
+  the focus. Undo puts back the whole layout from before (every class and the
+  folds), says *Import undone* and returns focus to *Layout options*. It's
+  offered until the next layout change or *Done*.
+- An import counts as an edit: it syncs to the account like any change, and a
+  browser stops following the station default.
+
+**This hotspot's default** (#426 part B6, `DefaultOptions.tsx`,
+`layoutDefault.ts`) is a second group in the same popover or sheet. It's
+rendered only for a signed-in session with the `admin` role, never shown
+disabled. It reads the default when it opens, so viewers pay nothing. It
+holds:
+
+- a quiet source line, *Current default: Set here* (an admin set it), *From
+  the config file* followed by the path in the code font (#426 part B6b,
+  below), or *Built-in* (neither). When the config names a file that can't
+  be used and nothing is set here, it says *Current default: Built-in. The
+  config file isn't used: see System health.*, where *System health* closes
+  the popover and scrolls to that card;
+- *Export the default*, which downloads the station default as it stands
+  (the built-in one as all `null`) in the export format, named
+  `ferrospot-default-layout-YYYY-MM-DD.json`;
+- *Use as the default…*, which sends this account's whole layout (every
+  device class and the folds) to `PUT /api/v1/layout/default`;
+- *Reset the default…*, shown only while the source is *Set here*, which
+  sends `DELETE /api/v1/layout/default`, so the config file's layout, or
+  else the built-in one, is the default again.
+
+Both changes ask first in an alert dialog, with the focus on *Cancel*:
+*Use this layout as the hotspot's default?* (everyone who hasn't made their
+own layout sees it at their next load, and layouts people have made stay),
+and *Reset the hotspot's default?* (back to the one in the hotspot's config
+file when that file is usable, else to the built-in layout). Cancel, Escape
+and the action all return the focus to *Layout options*. The status line
+then says *This layout is now the hotspot's default.* or *The default is
+back to the config file.* / *…the built-in layout.*, and a refusal goes in
+the alert line: *Only
+an admin can set the default layout.* (403), *Sign in again to change the
+default.* (401), or *The hotspot didn't save the default. Try again.*
+Neither change touches the admin's own layout or leaves edit mode. Browsers
+that follow the default pick it up at their next load, never mid-session.
+
+The kiosk view has none of this.
+
+**The default from the config file** (#426 part B6b, `layout/file.rs`):
+`[dashboard] default_layout = "/config/layout.json"` names a file made with
+*Export layout* or *Export the default* (a bare layout document works too),
+so a clean deployment starts with a chosen layout. The precedence is: a
+default set here, then the file, then the built-in layout. Users' own
+layouts are never changed by it. The file is read at startup and after each
+apply, with the import's checks (64 KiB at most, a layout of a version this
+build reads, the server's shape check). A file that is missing, can't be
+read, isn't a layout, is from a newer FerroSpot or is damaged never stops the
+hotspot: it logs the path and the reason, uses the next source down, and
+System health shows a warning row, *Default layout · Not used*, whose detail
+is *{path}: {reason}.* signed in, or *The configured default layout:
+{reason}.* for a viewer. A usable file, or no key, shows no row.
+
+**Enforced layout** (#426 part B6c, `[dashboard] disable_user_layouts =
+true`, off when not set): everyone, signed in or not, sees the station
+default (the precedence above) on every device class, folds and card sizes
+included, read from `GET /api/v1/layout/policy` at each load. People's own
+layouts aren't deleted, just not used: the server refuses
+`PUT /api/v1/me/layout` with `403 user_layouts_disabled`, and a viewer's
+own layout is kept aside in the browser. Both come back unchanged when the
+key goes off. Anyone but an admin gets no *Edit layout*: in its place a
+quiet line with a lock, *This hotspot's layout is set by its owner.*, and
+*Export* (named *Export layout*), which downloads the station default.
+Folding a card still works, but isn't kept past the load. An admin keeps
+*Edit layout*, and the toolbar says *You're editing the hotspot's layout.
+Everyone sees your changes.* (*…for narrow windows…* on the narrow grid, in
+place of the narrow-window note). Each edit is saved to the default after
+the same ~1 s pause, never to the admin's own layout, and a failed save
+shows the default's failure line. *Reset layout* and the *Your layout*
+group go; the default's group has *Export the default*, *Import into the
+default…* (*Layout imported. Everyone sees it.*, with *Undo import*) and,
+while it's set here, *Reset the default…*, which then shows the default it
+went back to. A page that loaded before the key went on stops saving at the
+first refusal, without a message, and shows the enforced state at its next
+load.
+
 #### The desktop grid
 
 On desktop the dashboard is a **grid of placed cards** (#426, decision 132,
@@ -1276,8 +1391,15 @@ ignore sizes.
 |---|---|---|
 | Activity | the last 3 calls (a live call first), *Show all*; no heartbeat bar, column headings or short key-up note, whatever the *Rows* setting | the heartbeat bar and twice the Normal rows, at most 20, scrolling in the tile past its bound (decision 90) |
 | Satellites | *Fix*, *Satellites* and *Locator*, plus *Clock offset* while it isn't *In step*; no sky plot, DOP, position or list | Normal with the *Satellite list* open (still a disclosure) |
-| Now, Radio, Networks, Services | not yet (#811 part C) | not yet (#811 part C) |
+| Now | the pill, then the callsign one type step smaller with its ID, the mode line (mode, → destination, source) and, idle, the *Last heard* eyebrow; *Was on air* while not live; no name or location, *On air*/RSSI/BER, *Links*, *Before that*, or the phone's health line while it says OK | Normal with *Before that* at 8 calls |
+| Radio | the frequency line (`438.800/433.800 · duplex`), then *Modem* and *TRX*, plus *Mode* while it is at fault; no *Program your radio* or facts grid | Normal plus what the desktop card adds: the RSSI and BER sparklines and the fact details |
+| Networks | each network on one line, its name and state chip, wrapping; D-Star's REF rows fold into the D-Star item; a problem keeps its words and its fix link (*Check the password for BM*); no *Open Networks* | not offered |
+| Services (tablet) | a chip per service by its short name (`host dmrgw ysfgw mqtt`), wrapping; a problem adds its state in words (`host Stopped`); no details or *Open System* | not offered |
 | Modes, System health | not offered | not offered |
+
+Screenshots: `img/screenshots/dashboard-sizes-*.png` (a phone mix in 2
+pages, a tablet mix in 1), `dashboard-size-now-problem-390x844-dark.png`
+and `dashboard-size-networks-auth-390x844-dark.png` (trouble in Compact).
 
 ### First start
 
@@ -1571,7 +1693,8 @@ frequency that doesn't match is the most common reason a radio hears
 nothing, finding 31). It opens from the Radio card's *Program your radio*
 button and from the frequency pill's sheet, which it replaces (two sheets
 never stack); focus returns to the button or pill that opened it. The end of
-first-run setup will link to it too, once #309's new setup screen lands.
+[first-run setup](#first-run-setup) has the same button, by *Done* once the
+apply has succeeded.
 The sheet is its own chunk, loaded when it first opens
 (`web/src/program/`).
 
@@ -2112,7 +2235,12 @@ vertical scroll.
      open height, so folding it leaves every card on its page: the cards
      under it move up, none jumps to another page. A card folded from the
      start (Health's "All OK" line) packs at its folded height. While editing the layout the stored pages are
-     shown, which the edit controls move cards between.
+     shown, which the edit controls move cards between. A size change
+     (#842 part A) packs them by height as *Done* will, at the room view
+     mode last had, so the preview shows the pages *Done* gives, cards
+     pulled back onto earlier pages included; the resized card keeps the
+     focus and the pager shows its page. The move arrows and *Hide* don't
+     repack.
    - Pagination dots below the pages are a tab list (`role="tablist"`/`tab`,
      `aria-selected`, labelled "Page 2 of 3: Activity"), with previous/next
      buttons so it works without swiping, and ArrowLeft/ArrowRight. Only the
