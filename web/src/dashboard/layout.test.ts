@@ -20,6 +20,7 @@ import {
   moveToPage,
   pageKey,
   packPages,
+  pagesByHeight,
   pagerColumns,
   pagerOrder,
   pageLabel,
@@ -36,6 +37,7 @@ import {
   resized,
   isAvailable,
   variantOf,
+  withPages,
   type CardId,
   type PagedLayout,
 } from './layout.ts'
@@ -413,5 +415,38 @@ describe('packPages (decision 81)', () => {
     expect(packPages(items, height, 520, pagerColumns('tablet', true), 8)).toEqual([['a', 'b'], ['c', 'd'], ['e']])
     // A screen shorter than any card (320 x 256): one card to a page, none lost.
     expect(packPages(items, height, 0, pagerColumns('phone', true), 8)).toEqual(items.map((id) => [id]))
+  })
+})
+
+describe('the edit preview after a size change (#842 part A)', () => {
+  // fs-ux's check at 390x844 (pager room 545 px, 52 px nav, 12 px gap):
+  // Activity, Now, Radio and Satellites Compact.
+  const h: Partial<Record<CardId, number>> = { activity: 251, now: 155, radio: 180, networks: 120, modes: 110, satellites: 200 }
+  const height = (id: CardId) => h[id] ?? 0
+  const order: CardId[] = ['activity', 'now', 'radio', 'networks', 'modes', 'satellites']
+
+  it('packs the pages Done gives: by height, with room for the page nav', () => {
+    expect(pagesByHeight(order, height, 545, 52, 1, 12)).toEqual([['activity', 'now'], ['radio', 'networks', 'modes'], ['satellites']])
+    expect(pagesByHeight(order, height, 545, 52, 1, 12)).toEqual(packPages(order, height, 545 - 52 - 3, 1, 12))
+    // Everything on one page: no nav, so its room is not kept free.
+    expect(pagesByHeight(['now', 'radio'], height, 360, 52, 1, 12)).toEqual([['now', 'radio']])
+  })
+
+  it('pulls cards back: the stored pages, one Compact card each, become three', () => {
+    const sizes = { activity: 'compact', now: 'compact', radio: 'compact', satellites: 'compact' } as const
+    const layout: PagedLayout = { pages: order.map((id) => [id]), hidden: [], sizes }
+    // The refit alone only pushes overflow forward: still a page each.
+    expect(sizePaged(layout, 'radio', 'compact', 'phone').pages).toHaveLength(6)
+    const next = withPages(layout, pagesByHeight(layout.pages.flat(), height, 545, 52, 1, 12))
+    expect(next).toEqual({ ...layout, pages: [['activity', 'now'], ['radio', 'networks', 'modes'], ['satellites']] })
+  })
+
+  it('keeps a card the hotspot cannot show now after the card it followed', () => {
+    const layout: PagedLayout = { pages: [['satellites', 'now'], ['radio'], ['modes']], hidden: ['activity'] }
+    expect(withPages(layout, [['now', 'radio'], ['modes']])).toEqual({ ...layout, pages: [['satellites', 'now', 'radio'], ['modes']] })
+    const later: PagedLayout = { pages: [['now'], ['satellites'], ['radio']], hidden: [] }
+    expect(withPages(later, [['now'], ['radio']]).pages).toEqual([['now', 'satellites'], ['radio']])
+    // Nothing to show: the stored pages stay.
+    expect(withPages(layout, [])).toBe(layout)
   })
 })
