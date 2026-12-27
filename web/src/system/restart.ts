@@ -127,23 +127,34 @@ export type RowState =
   | { kind: 'stillBusy'; modes: string[] }
   | { kind: 'cancelled' }
   | { kind: 'failed' }
-  | { kind: 'error'; message: string }
+  /** `modes`: the wait goes on (a *Stop waiting* or *Restart now* that got
+   * no answer), so the row keeps its buttons. */
+  | { kind: 'error'; message: string; modes?: string[] }
 
 /** What this page did or saw on a row since it opened. Nothing: the row
  * shows only a wait, never an old result (it "stays until the user leaves
- * the page"). */
+ * the page").
+ *
+ * `asOf` is a tick of one clock that only goes forward (`performance.now()`)
+ * when this was known: when this page's answer arrived, or when the request
+ * for the report that showed the wait was sent. A report is newer than it
+ * when its request was sent later; an older report may predate this page's
+ * answer, so it can't overrule it. */
 export type Local =
   /** A request of this page is on its way. */
   | { phase: 'sending' }
   /** A wait this page started or saw. `before` is the row's `last_restart`
-   * from then: a different one is the wait's result. `reported`: a report
-   * has listed the wait, so its absence means it ended. */
-  | { phase: 'watching'; modes: string[]; before?: LastRestart; reported: boolean }
-  /** How this page's own request ended. */
-  | { phase: 'ended'; state: RowState }
+   * from then: a different one is the wait's result. `over`: the hotspot
+   * said it has no such wait any more (*Stop waiting* found nothing), so
+   * only a result can follow. `error`: this page's last request about the
+   * wait failed, and it shows until the wait ends. */
+  | { phase: 'watching'; modes: string[]; before?: LastRestart; asOf: number; over?: boolean; error?: string }
+  /** How this page's own request, or the wait it watched, ended. */
+  | { phase: 'ended'; state: RowState; asOf: number }
 
-const IDLE: RowState = { kind: 'idle' }
-
+// `at` is in whole seconds, so two results of the same kind within one
+// second look the same. A wait lasts at least the hang time (5 s), so a
+// row can't get two of its own results that close together.
 const sameLast = (a: LastRestart | undefined, b: LastRestart | undefined) => a?.at === b?.at && a?.result === b?.result
 
 function fromLast(last: LastRestart): RowState {
@@ -159,49 +170,88 @@ function fromLast(last: LastRestart): RowState {
   }
 }
 
-/** The row's state from the hotspot's report and what this page did. */
-export function rowState(service: SystemService, waiting: readonly RestartWait[] | undefined, local?: Local): RowState {
-  if (local?.phase === 'sending') return { kind: 'running' }
-  const wait = restartWait(waiting, service.name)
-  if (wait) return { kind: 'waiting', modes: wait.modes }
-  if (!local) return IDLE
-  if (local.phase === 'ended') return local.state
-  if (!sameLast(service.last_restart, local.before)) return service.last_restart ? fromLast(service.last_restart) : IDLE
-  // No result yet: the report is older than the wait, or the wait ended
-  // without one (the hotspot shut down).
-  return local.reported ? IDLE : { kind: 'waiting', modes: local.modes }
+const sameModes = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((m, i) => m === b[i])
+
+/** `local` after a report whose request was sent at `asOf` (see `Local`):
+ * a wait the report lists is watched from then on (another tab's too), so
+ * its result shows here, and a watched wait the report no longer lists
+ * ends. The same object when nothing changes. */
+export function observe(
+  service: SystemService,
+  waiting: readonly RestartWait[] | undefined,
+  local: Local | undefined,
+  asOf: number,
+): Local | undefined {
+  if (local?.phase === 'sending') return local
+  const newer = local === undefined || asOf > local.asOf
+  // A wait that a report from before *Stop waiting* found nothing still
+  // lists is gone already.
+  const wait = local?.phase === 'watching' && local.over && !newer ? undefined : restartWait(waiting, service.name)
+  const last = service.last_restart
+  if (wait) {
+    if (local?.phase === 'watching' && !local.over) return sameModes(local.modes, wait.modes) ? local : { ...local, modes: wait.modes }
+    // A request that failed while the wait goes on: keep its error, and
+    // the wait's buttons, until the wait ends.
+    if (local?.phase === 'ended' && local.state.kind === 'error') {
+      return { phase: 'watching', modes: wait.modes, before: last, asOf: local.asOf, error: local.state.message }
+    }
+    // This page's answer outranks a report from before it.
+    if (local?.phase === 'ended' && !newer) return local
+    return { phase: 'watching', modes: wait.modes, before: last, asOf }
+  }
+  if (local?.phase !== 'watching') return local
+  if (!sameLast(last, local.before)) return last ? { phase: 'ended', state: fromLast(last), asOf } : undefined
+  // No result: the wait ended without one (the hotspot shut down, or
+  // started again and forgot it), unless the report is older than the wait.
+  return local.over || newer ? undefined : local
 }
 
-/** `local` after a new report: a wait the report lists is watched from then
- * on (another tab's too), so its result shows here. The same object when
- * nothing changes. */
-export function observe(service: SystemService, waiting: readonly RestartWait[] | undefined, local?: Local): Local | undefined {
-  const wait = restartWait(waiting, service.name)
-  if (!wait || local?.phase === 'sending') return local
-  if (local?.phase === 'watching') return local.reported ? local : { ...local, reported: true }
-  return { phase: 'watching', modes: wait.modes, before: service.last_restart, reported: true }
-}
-
-/** `local` after this page's request was answered; `nowSecs` is this
- * device's clock, for *Restarted at*. */
-export function afterRestart(answer: RestartAnswer, before: LastRestart | undefined, nowSecs: number): Local {
-  switch (answer.kind) {
-    case 'restarted':
-      return { phase: 'ended', state: { kind: 'done', at: nowSecs } }
-    case 'waiting':
-      return { phase: 'watching', modes: answer.modes, before, reported: false }
-    case 'failed':
-      return { phase: 'ended', state: { kind: 'failed' } }
-    case 'error':
-      return { phase: 'ended', state: answer }
+/** The row's state from a report (its request sent at `asOf`) and what
+ * this page did. */
+export function rowState(
+  service: SystemService,
+  waiting: readonly RestartWait[] | undefined,
+  local: Local | undefined,
+  asOf: number,
+): RowState {
+  const now = observe(service, waiting, local, asOf)
+  switch (now?.phase) {
+    case undefined:
+      return { kind: 'idle' }
+    case 'sending':
+      return { kind: 'running' }
+    case 'ended':
+      return now.state
+    case 'watching':
+      return now.error === undefined ? { kind: 'waiting', modes: now.modes } : { kind: 'error', message: now.error, modes: now.modes }
   }
 }
 
-/** `local` after *Stop waiting* was answered. Nothing stopped: the wait had
- * ended already, and the next report says how, so `watching` goes on. */
-export function afterStop(answer: StopAnswer, watching: Local): Local {
-  if (answer.kind === 'error') return { phase: 'ended', state: answer }
-  return answer.stopped ? { phase: 'ended', state: { kind: 'cancelled' } } : watching
+/** `local` after this page's request was answered at `asOf`; `nowSecs` is
+ * this device's clock, for *Restarted at*. */
+export function afterRestart(answer: RestartAnswer, before: LastRestart | undefined, nowSecs: number, asOf: number): Local {
+  switch (answer.kind) {
+    case 'restarted':
+      return { phase: 'ended', state: { kind: 'done', at: nowSecs }, asOf }
+    case 'waiting':
+      return { phase: 'watching', modes: answer.modes, before, asOf }
+    case 'failed':
+      return { phase: 'ended', state: { kind: 'failed' }, asOf }
+    case 'error':
+      return { phase: 'ended', state: answer, asOf }
+  }
+}
+
+/** `local` after *Stop waiting* on `watching` was answered at `asOf`. An
+ * error leaves the wait watched, with the error shown. Nothing stopped:
+ * the wait had ended already (restarted, given up, stopped from another
+ * tab, or forgotten by a hotspot that started again), so a result still
+ * shows if a report has one, and otherwise the row goes quiet. */
+export function afterStop(answer: StopAnswer, watching: Local | undefined, asOf: number): Local | undefined {
+  if (answer.kind === 'stopped' && answer.stopped) return { phase: 'ended', state: { kind: 'cancelled' }, asOf }
+  if (watching?.phase !== 'watching') return answer.kind === 'error' ? { phase: 'ended', state: answer, asOf } : watching
+  if (answer.kind === 'error') return { ...watching, error: answer.message }
+  return { phase: 'watching', modes: watching.modes, before: watching.before, asOf, over: true }
 }
 
 /** A row's status line: its words, how it looks and what it offers. */
@@ -211,13 +261,16 @@ export interface StatusLine {
   tone?: 'warn' | 'error'
   /** `role="alert"` instead of `role="status"`. */
   alert?: boolean
-  /** The part of `text` that links to the row's log. */
-  log?: string
+  /** `text` in three parts, the middle one linking to the row's log. */
+  log?: { before: string; link: string; after: string }
   /** The buttons after the text. */
   actions: ('now' | 'stop')[]
   /** No Restart button may be used: one is waiting or running. */
   busy?: boolean
 }
+
+/** Stands in for the log link while `text` is split around it. */
+const LINK = '\u0000'
 
 /** What the row's status line says in `state`; nothing while idle. `name`
  * is the program's name, `clock` formats a time in the user's style. */
@@ -247,10 +300,13 @@ export function statusLine(state: RowState, name: string, clock: (iso: string) =
     case 'cancelled':
       return { text: t('system.restart.cancelled'), actions: [] }
     case 'failed': {
-      const log = t('system.restart.failedLog')
-      return { text: t('system.restart.failed', { name, log }), tone: 'error', alert: true, log, actions: [] }
+      const link = t('system.restart.failedLog')
+      const [before = '', after = ''] = t('system.restart.failed', { name, log: LINK }).split(LINK)
+      return { text: before + link + after, tone: 'error', alert: true, log: { before, link, after }, actions: [] }
     }
     case 'error':
-      return { text: state.message, tone: 'error', alert: true, actions: [] }
+      return state.modes
+        ? { text: state.message, tone: 'error', alert: true, actions: ['now', 'stop'], busy: true }
+        : { text: state.message, tone: 'error', alert: true, actions: [] }
   }
 }
