@@ -3,6 +3,7 @@
 // and Modes follow UI criteria 12 and 13 exactly.
 import { describe, expect, it } from 'vitest'
 import { t } from '../i18n/index.ts'
+import { HOSTFILE_ROWS } from './hostfiles/rows.ts'
 import { PAGES, pageSpec, type FieldSpec, type Key, type PageSpec, type SectionSpec } from './pages.ts'
 
 /** Pages not converted yet: #571 (Network logins, MQTT, Host files)
@@ -143,8 +144,13 @@ describe('Radio (UI criteria 1 to 5, #570)', () => {
     }
   })
 
-  it('keeps the port help', () => {
-    expect(shown('radio', 'modem.port').help).toBe('For example /dev/ttyAMA0 for a hat, or /dev/serial/by-id/… for USB.')
+  it('names the GPIO hat port first and the stable USB name, with the UART note behind (i) (#738)', () => {
+    const port = shown('radio', 'modem.port')
+    expect(port.help).toBe('Usually /dev/ttyAMA0 for a GPIO hat, or /dev/serial/by-id/… for USB.')
+    expect(port.help).not.toMatch(/ttyUSB/)
+    expect(port.tip).toBe(
+      '/dev/serial0 is another name for /dev/ttyAMA0. On a Pi 3, Pi 4 or Zero 2 W, the hat answers only once Bluetooth is moved off that port: see Host preparation.',
+    )
   })
 
   it('has the duplex, region and band-check words of the criteria', () => {
@@ -199,9 +205,8 @@ describe('Host files → Talkgroup names (#615)', () => {
     })
     expect(tg.help!.length).toBeLessThanOrEqual(100)
     expect(tg.tip!.length).toBeLessThanOrEqual(240)
-    // Unchanged: the heading and the URL field (criterion 5).
-    expect(sectionOf('hostfiles', 'settings.hostfiles.talkgroupsTitle')).toBeDefined()
-    expect(t('settings.hostfiles.talkgroupsTitle')).toBe('Talkgroup names')
+    // Unchanged: the heading (the list's row since #740) and the URL field (criterion 5).
+    expect(t(HOSTFILE_ROWS.find((r) => r.id === 'talkgroups')!.name)).toBe('Talkgroup names')
     expect(shown('hostfiles', 'hostfiles.talkgroups.url')).toEqual({
       label: 'Download the talkgroup names from',
       help: null,
@@ -209,5 +214,16 @@ describe('Host files → Talkgroup names (#615)', () => {
     })
     // The DMR ID line is still over 100 characters (criterion 11).
     expect(NOT_CONVERTED).toContain('hostfiles')
+  })
+})
+
+describe('Account → New password (#701, criterion 9)', () => {
+  it('has the rules behind its (i), within 240 characters, and is not on the allow-list', () => {
+    const tip = t('settings.account.newTip')
+    expect(tip).toBe(
+      "At least 12 characters. Up to 256 bytes, which is fewer characters in some scripts. No tabs or line breaks. A password manager's long random password is best.",
+    )
+    expect(tip.length).toBeLessThanOrEqual(240)
+    expect(NOT_CONVERTED).not.toContain('account')
   })
 })

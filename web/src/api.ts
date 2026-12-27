@@ -13,7 +13,13 @@ export interface Health {
   /** Under-voltage on a Raspberry Pi since FerroSpot started (#443); absent
    * where the hotspot can't tell (not a Pi) or doesn't say (no sign-in). */
   under_voltage?: 'ok' | 'seen'
+  /** `[dashboard] default_layout` names a file that isn't used (#426 part
+   * B6b); `path` for a signed-in session only. */
+  default_layout?: { problem: DefaultLayoutProblem; path?: string }
 }
+
+/** Why the configured default layout file isn't used (`layout/file.rs`). */
+export type DefaultLayoutProblem = 'not_found' | 'unreadable' | 'not_layout' | 'newer' | 'damaged'
 
 /** One config mistake: where it is and how to fix it (NFR-11). `path` and
  * `message` are always there; the rest only when known. */
@@ -29,6 +35,27 @@ export interface ConfigDiagnostic {
   excerpt?: string
   /** One sentence on how to fix it. */
   hint?: string
+  /** On `hostfiles.own.<list>` only: the line of the list and the kind. */
+  list_line?: ListLine
+}
+
+/** One mistake in a host-file list of your own (#740), as `LineDetail` in
+ * `own_hosts.rs` serialises it, so the page places and words the error
+ * without reading `message`. */
+export interface ListLine {
+  /** `shape`, `name`, `address`, `port`, `repeat`, `size`, or for the whole
+   * list `too_many` and `more`; a kind this build doesn't know falls back
+   * to `message`. */
+  kind: string
+  /** The line of the list, from 1; none for the whole list. */
+  line?: number
+  /** The name, address or port as typed. */
+  value?: string
+  /** `repeat`: the earlier line with the same name. */
+  other_line?: number
+  /** `too_many`: the most lines the list takes; `more`: how many more
+   * lines have errors. */
+  count?: number
 }
 
 export interface ConfigStatus {

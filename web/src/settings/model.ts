@@ -2,6 +2,7 @@
 // the checks the browser can make before asking the hotspot, and the
 // mapping of the hotspot's diagnostics onto fields.
 import type { ConfigDiagnostic } from '../api.ts'
+import type { DmrFix } from './api.ts'
 import { t } from '../i18n/index.ts'
 import { parsePath, pathText, type Path, type Setting } from './schema.ts'
 import { isTable, type Doc, type Value } from './toml.ts'
@@ -22,6 +23,23 @@ export function dropSecrets(doc: Doc, isSecret: (path: Path) => boolean, at: Pat
       if (v === PLACEHOLDER) out[k] = v
     } else if (isTable(v)) out[k] = dropSecrets(v, isSecret, p)
     else if (Array.isArray(v)) out[k] = v.map((x, i) => (isTable(x) ? dropSecrets(x, isSecret, [...p, i]) : x))
+    else out[k] = v
+  }
+  return out
+}
+
+/** `doc` with each secret `isSecret` names that holds a value as the
+ * placeholder, the way `GET /api/v1/config` shows it: what the page keeps
+ * of a draft once it is applied, so a typed key or password leaves the page
+ * at once. With `sent`, only the values equal to `sent`'s at the same path
+ * (an edit made during the apply stays). A copy: `doc` is left as it is. */
+export function maskSecrets(doc: Doc, isSecret: (path: Path) => boolean, sent?: Doc, at: Path = []): Doc {
+  const out: Doc = {}
+  for (const [k, v] of Object.entries(doc)) {
+    const p = [...at, k]
+    if (isSecret(p)) out[k] = typeof v === 'string' && (!sent || getIn(sent, p) === v) ? PLACEHOLDER : v
+    else if (isTable(v)) out[k] = maskSecrets(v, isSecret, sent, p)
+    else if (Array.isArray(v)) out[k] = v.map((x, i) => (isTable(x) ? maskSecrets(x, isSecret, sent, [...p, i]) : x))
     else out[k] = v
   }
   return out
@@ -165,4 +183,14 @@ export function errorsAt(map: Map<string, ConfigDiagnostic[]>, path: Path): Conf
 export function shownOn(errorPath: string, fields: readonly string[], tables: readonly string[]): boolean {
   const p = pathText(parsePath(errorPath))
   return fields.includes(p) || tables.some((t) => p === t || p.startsWith(`${t}.`) || p.startsWith(`${t}[`))
+}
+
+/** `doc` with the DMR ID fix made, as the hotspot makes it (#490,
+ * `dmr_id::with_fix`): the station ID, and the network's suffix in place of
+ * a login ID that was the old station ID. */
+export function withDmrFix(doc: Doc, fix: DmrFix): Doc {
+  const net = ['dmr', 'networks', fix.network]
+  let out = setIn(doc, ['station', 'dmr_id'], fix.station_id)
+  if (getIn(out, [...net, 'id']) === fix.old) out = setIn(out, [...net, 'id'], undefined)
+  return setIn(out, [...net, 'essid'], fix.essid)
 }
