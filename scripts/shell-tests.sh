@@ -5,7 +5,8 @@
 # scripts/ci-changes.sh, scripts/ci-ok.sh and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
-# this repo's own img/screenshots/captured/ entries).
+# this repo's own img/screenshots/captured/ entries), and runs
+# scripts/decisions.mjs --check on this repo's docs/decisions/ (#814).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
 # /run/ferrospot, /usr/share/ferrospot, /usr/local/lib/ferrospot) point into
@@ -1627,6 +1628,15 @@ expect "no captured/ folder exits 1" status_is 1
 begin "captured: this repo's entries pass --check"
 run sh "$root/scripts/captured.sh" --check
 expect "exits 0" status_is 0
+
+# --- docs/decisions/ (#814) -------------------------------------------------
+# The Lint job runs this file on every pull request, docs-only ones included,
+# so a decision taken twice is caught before it merges. scripts/decisions.mjs
+# has its own unit tests (node --test scripts/).
+begin "decisions: this repo's decision files pass --check"
+run node "$root/scripts/decisions.mjs" --check
+expect "exits 0" status_is 0
+expect "names the next free number" has "$out" "The next decision number is"
 
 echo "shell-tests: $((checks - failures))/$checks checks passed"
 [ "$failures" -eq 0 ]

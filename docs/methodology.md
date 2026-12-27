@@ -31,14 +31,13 @@ All features, bugs and development tasks are tracked as
 - Open design questions are `decision` issues. Once the maintainer agrees, the
   outcome and its reason are recorded as a new file,
   `docs/decisions/NNNN-slug.md`, with the next free number: first line
-  `# NNNN · Topic`, then `**Decision:**` and `**Why:**`. Run
-  `node scripts/decisions.mjs` to regenerate the [index](decisions.md), and
-  commit both; the Lint job's `node scripts/decisions.mjs --check` refuses a
-  stale index, a number taken twice or skipped, and a name that disagrees
-  with its heading, and names the next free number. If another PR takes the
-  number first, renumber the file and its heading and run the script again
-  (#814). Numbers never change, so "decision 81" stays a stable reference.
-  Then the issue closes.
+  `# NNNN · Topic`, then `**Decision:**` and `**Why:**` (steps in
+  [decisions](decisions.md#how-to-add-a-decision)). There's no index to
+  edit, so PRs adding decisions don't conflict; the Lint job's
+  `node scripts/decisions.mjs --check` refuses a number taken twice and a
+  name that disagrees with its heading. If another PR merged the number
+  first, renumber the file and its heading (#814). Numbers never change, so
+  "decision 81" stays a stable reference. Then the issue closes.
 
 ## Multi-contributor and multi-agent coordination
 
