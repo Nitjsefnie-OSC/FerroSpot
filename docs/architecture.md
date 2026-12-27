@@ -1212,7 +1212,9 @@ systemd starts at boot, and `compose.example.yaml`).
   `[Modem] Type=mmdvm`, `Protocol=uart`, the port and speed, and the values
   MMDVM-Host's `[Modem]` gets (`TXInvert=true`, `TXDelay=100`, levels 50,
   `RFLevel=100`); `[Radio]` has the frequencies with the calibration offsets
-  added, and `Duplex` (golden file `tests/golden/m17-gateway-mmdvm.ini`).
+  added, `FrequencyCorr=0` (m17-gateway requires it, and one value can't
+  carry separate RX and TX offsets) and `Duplex` (golden file
+  `tests/golden/m17-gateway-mmdvm.ini`).
   MMDVM-Host and the other gateways idle. The run script checks the serial
   port instead of the SX1255's devices. The feed's radio owner
   (`StationSettings.modem_owner`, in the snapshot's `station`) follows the
