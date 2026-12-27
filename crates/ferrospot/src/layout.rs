@@ -5,10 +5,14 @@
 //!   when it has none yet.
 //! - `PUT /api/v1/me/layout`: replace it (`204`).
 //! - `GET /api/v1/layout/default`: the station default, or `null`. Anyone
-//!   who may see the dashboard may read it, viewers included.
+//!   who may see the dashboard may read it, viewers included. It is the one
+//!   set here, else the config file's (`[dashboard] default_layout`,
+//!   [`file`]), else `null`: the built-in layout.
 //! - `PUT /api/v1/layout/default`: replace it (`204`); an admin's session.
-//! - `DELETE /api/v1/layout/default`: remove it (`204`), so the built-in
-//!   layout is the default again; an admin's session.
+//! - `DELETE /api/v1/layout/default`: remove it (`204`), so the config
+//!   file's or the built-in layout is the default again; an admin's session.
+//! - `GET /api/v1/layout/default/source`: where the default comes from, and
+//!   the config file's path; an admin's session.
 //!
 //! A layout ([`Doc`]) mirrors what the web app keeps in `localStorage`: the
 //! desktop grid's cells and hidden cards, the narrow desktop grid's own
@@ -32,7 +36,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, State as AxState};
@@ -51,6 +55,8 @@ use crate::auth::policy::RouterExt as _;
 pub const ME_PATH: &str = "/api/v1/me/layout";
 /// The station default.
 pub const DEFAULT_PATH: &str = "/api/v1/layout/default";
+/// Where the station default comes from; an admin's session.
+pub const SOURCE_PATH: &str = "/api/v1/layout/default/source";
 
 /// The layout format a `PUT` takes (#426: the desktop grids as cells).
 pub const VERSION: u64 = 2;
@@ -282,15 +288,40 @@ pub fn parse_new(body: Value) -> Result<Doc, String> {
     }
 }
 
-/// The layout files.
+/// The layout files, and the config's default layout file.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    file: Arc<RwLock<FileDefault>>,
 }
 
 impl Store {
-    pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            file: Arc::default(),
+        }
+    }
+
+    /// Read `[dashboard] default_layout` again (at startup and after each
+    /// apply).
+    pub fn set_file(&self, path: Option<&str>) {
+        let next = file::read(path);
+        *self.file.write().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// The config's default layout file, as last read.
+    pub fn file(&self) -> FileDefault {
+        self.file
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The station default: the one set here, else the config file's.
+    async fn station_default(&self) -> (Option<Doc>, FileDefault) {
+        let here = Self::read(&self.default_file()).await;
+        (here, self.file())
     }
 
     /// The station default's file.
@@ -356,6 +387,7 @@ pub fn routes() -> Router<Arc<State>> {
             DEFAULT_PATH,
             get(default_get).put(default_put).delete(default_delete),
         )
+        .api_route(SOURCE_PATH, get(default_source))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
@@ -435,7 +467,25 @@ async fn me_put(
 }
 
 async fn default_get(AxState(state): AxState<Arc<State>>) -> Json<Option<Doc>> {
-    Json(Store::read(&state.layouts.default_file()).await)
+    let (here, file) = state.layouts.station_default().await;
+    Json(here.or_else(|| file.doc().cloned()))
+}
+
+/// Where the station default comes from (B6-28), for the admin's controls:
+/// `here`, `file` or `built_in`; the configured path, and why its file
+/// isn't used, when there is one.
+async fn default_source(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
+    if let Err(res) = admin(&state, &headers) {
+        return res;
+    }
+    let (here, file) = state.layouts.station_default().await;
+    let source = match (&here, file.doc()) {
+        (Some(_), _) => "here",
+        (None, Some(_)) => "file",
+        (None, None) => "built_in",
+    };
+    Json(json!({ "source": source, "path": file.path(), "problem": file.problem() }))
+        .into_response()
 }
 
 /// `Ok` for an admin's session, or the reply that refuses the request.
@@ -471,7 +521,8 @@ async fn default_put(
 }
 
 /// *Reset the default* (#426 part B6): remove the one set here, so the
-/// built-in layout is the default again. No default set is a reset too.
+/// config file's or the built-in layout is the default again. No default
+/// set is a reset too.
 async fn default_delete(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
     if let Err(res) = admin(&state, &headers) {
         return res;
@@ -491,5 +542,10 @@ async fn default_delete(AxState(state): AxState<Arc<State>>, headers: HeaderMap)
     }
 }
 
+pub mod file;
+pub use file::FileDefault;
+
+#[cfg(test)]
+mod file_tests;
 #[cfg(test)]
 mod tests;

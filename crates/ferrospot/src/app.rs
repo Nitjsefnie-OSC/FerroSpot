@@ -165,6 +165,7 @@ impl State {
         feed.set_radio_id(&crate::radio::load(&paths.radio_id));
         let paths_config = paths.config.clone();
         let layouts = crate::layout::Store::new(paths.layouts_dir.clone());
+        layouts.set_file(apply::default_layout_path(&paths).as_deref());
         auth.set_anonymous_view(apply::anonymous_view(&paths));
         crate::metrics::mark_start();
         let metrics = crate::metrics::Settings::default();
@@ -910,6 +911,9 @@ pub(crate) fn config_put_response(
                 .set_anonymous_view(apply::anonymous_view(&state.paths));
             state.metrics.set(&apply::metrics_settings(&state.paths));
             state.proxy.set(&apply::web_settings(&state.paths));
+            state
+                .layouts
+                .set_file(apply::default_layout_path(&state.paths).as_deref());
             state
                 .dmr_ids
                 .send_if_modified(|s| replace_if_changed(s, apply::dmr_id_source(&state.paths)));

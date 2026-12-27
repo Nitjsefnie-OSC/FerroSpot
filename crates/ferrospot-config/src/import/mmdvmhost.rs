@@ -167,6 +167,7 @@ pub fn map(file: &IniFile, report: &mut Report) -> Result<Draft, Refused> {
         gps: Gps::default(),
         metrics: Metrics::default(),
         aprs: Aprs::default(),
+        dashboard: crate::model::Dashboard::default(),
     };
     let dmr = &mut config.dmr;
     dmr.enabled = m.take("DMR", &["Enable"], "dmr.enabled", flag);

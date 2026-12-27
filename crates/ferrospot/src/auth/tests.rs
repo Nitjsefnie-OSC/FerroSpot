@@ -1405,6 +1405,8 @@ fn only_the_station_default_layout_needs_an_admin() {
         [
             ("PUT", "/api/v1/layout/default"),
             ("DELETE", "/api/v1/layout/default"),
+            // Not a change, but it names a path in the config (#426 B6b).
+            ("GET", "/api/v1/layout/default/source"),
         ]
     );
     for method in [axum::http::Method::PUT, axum::http::Method::DELETE] {
