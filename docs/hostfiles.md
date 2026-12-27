@@ -263,6 +263,10 @@ m17 = [
   "M17-SEC 44.6.128.98 17000",
   "M17-ABC m17.example.org 17000",
 ]
+ysf = [
+  "US-MyRoom ysf.example.org 42000",
+  "32453 192.0.2.20 42000",   # a listed reflector, by its ID
+]
 ```
 
 **Yours win.** An entry adds to the downloaded list, or replaces its entry
@@ -288,6 +292,7 @@ name may be listed once.
 | List | File | A line | Rules | How it reaches the gateway |
 |---|---|---|---|---|
 | `m17` | `M17Hosts.txt` | `NAME ADDRESS PORT` | Name: an upper-case letter and then 5 or 6 upper-case letters, digits or `-` (6 or 7 characters, like `M17-ABC` or `URF987`): the names m17-gateway can link to with a module, since it exits at start on any other (`inet.ValidateReflector`). Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Written as `M17Hosts-own.txt` next to `m17-gateway.ini` in the in-memory rendered directory, and named there as `[Reflector] OverrideHostFile`, which m17-gateway looks a name up in before `HostFile`. A hostname is passed on as it is: m17-gateway resolves it each time it links, and logs a name that doesn't resolve as a failed link |
+| `ysf` | `YSFHosts.json` | `NAME ADDRESS PORT` | Name: the one YSFGateway shows, two letters (a country, or `XX`), `-`, then letters, digits, `-` or `_`, 16 characters at most (`US-MyRoom`, `XX-Test`), compared as YSFGateway compares it, case aside; or a listed reflector's 5-digit ID (`32453`), for a name with a space in it. Address: IPv4, IPv6 or a hostname. Port: 1-65535 | **Checked only, not used yet:** YSFGateway reads them from part D1b of #740 on. Then they are merged into `YSFHosts-merged.json` in the in-memory rendered directory, which `YSFGateway.ini` names as `[YSF Network] Hosts` only while you have entries (decision 139). A listed reflector keeps its country, description and user count and takes your addresses and port; a new name gets the first free ID counting down from 99999; an ID that isn't listed is left out. A hostname is looked up when the list is built, and the first IPv4 and IPv6 address are kept; one with no address is left out, and the log says so with its line |
 
 M17 link control (`POST /api/v1/links/m17`) and its reflector names
 (`GET /api/v1/links`) take the same merged list and work with your own
@@ -298,10 +303,12 @@ picker's *Yours* tag. `own` is signed in only: an anonymous viewer gets
 `"own": []` (decision 98). The picker's
 detail list (`GET /api/v1/hostfiles/m17-reflectors`) doesn't carry them yet.
 
-**Not yet (later parts of #740):** `YSFHosts.json`, the D-Star host files
+**Not yet (later parts of #740):** YSFGateway reading your YSF entries
+(part D1b), the YSF box and the *Yours* tag in the YSF picker, the D-Star
+host files
 (until then, your own files in `/config/dstar-hosts/`, see
-[dstar.md](dstar.md)), talkgroup names and DMR IDs; a text box per list in
-Settings → Host files. Until the text boxes exist, the list is edited in
+[dstar.md](dstar.md)), talkgroup names and DMR IDs. Settings → Host files
+has a box for M17 only so far; until a list has its box, it is edited in
 `/config/ferrospot.toml` or sent with `PUT /api/v1/config`.
 
 **Moving a hand-added line over.** Take the line out of
