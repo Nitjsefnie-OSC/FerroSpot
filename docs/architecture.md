@@ -405,10 +405,16 @@ MMDVM-Host's `Modem` report:
   Protocol 1 firmware (both test beds' `MMDVM_HS` hats) sends no bits:
   MMDVM-Host assumes D-Star, DMR, YSF, P25, NXDN and POCSAG, hence
   `assumed`. Until a report lists the modes, every MMDVM mode is `unknown`.
-- **M17.** The pinned MMDVM-Host has no M17 (G4KLX removed it in 2025), so
-  on an MMDVM modem it is `unsupported_by_software` with `needs:
-  "m17_on_mmdvm"`, whatever the firmware. The planned route is m17-gateway
-  with M17 Project firmware (#421). The SX1255 runs M17 only (decision 51).
+- **M17.** On an MMDVM modem M17 runs on its own through m17-gateway
+  (decision 137, #838). Protocol 1 firmware has no mode bits and the pinned
+  MMDVM-Host drops protocol 2's M17 bit, so the firmware's version decides:
+  one that names M17 (`MMDVM_HS_Hat-v1.6.2-m17`, `(M17)`) is `{"status":
+  "supported", "from": "firmware_version"}`, any other `unknown` (turning M17
+  on then needs `unknown_modes=allow`, with a message naming the version).
+  While m17-gateway has the modem its `Modem` report lists only M17, so the
+  other modes follow the protocol (`assumed` for 1, `unknown` for 2). The
+  null modem gets `needs: "m17_radio"`. The SX1255 runs M17 only (decision
+  51).
 - **Gateways.** P25, NXDN and POCSAG need gateways the image doesn't ship
   (`p25_gateway`, `nxdn_gateway`, `dapnet_gateway`, #13).
 - **Null modem.** MMDVM-Host's null controller answers as a protocol 2 modem
@@ -1208,8 +1214,16 @@ systemd starts at boot, and `compose.example.yaml`).
   `RFLevel=100`); `[Radio]` has the frequencies with the calibration offsets
   added, and `Duplex` (golden file `tests/golden/m17-gateway-mmdvm.ini`).
   MMDVM-Host and the other gateways idle. The run script checks the serial
-  port instead of the SX1255's devices. No CW ID is sent while M17 has the
-  modem, and the config warns about it.
+  port instead of the SX1255's devices. The feed's radio owner
+  (`StationSettings.modem_owner`, in the snapshot's `station`) follows the
+  config: `m17-gateway` whenever it runs, `mmdvm-host` otherwise. When an
+  apply moves the modem from one to the other (`apply/impact.rs`
+  `handover`), the program giving it up restarts first, right after the
+  broker, with `s6-svc -wr` (`Services::restart_released`: it returns once
+  the old process has exited, so the port is free; if waiting fails the
+  plain restart is sent and the newcomer retries when s6 starts it again),
+  and the preview lists that order. The CW ID timer is off while M17 has the
+  modem, with a config warning.
 - **SX1255 / IQ via MMDVM-IQ (later, #277)**: MMDVM-IQ runs the MMDVM firmware
   as a host process and talks to MMDVM-Host over UDP; hardware access through
   SoapySDR. It would bring DMR/YSF to the same shield, but its Soapy driver

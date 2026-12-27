@@ -77,7 +77,10 @@ pub fn preview(text: &str, paths: &Paths) -> Result<Preview, PreviewError> {
     Ok(Preview {
         current,
         changes: ferrospot_config::diff(old.as_ref(), &candidate),
-        restarts: impact::restart_order(&impact::changed_files(&planned)),
+        restarts: impact::restart_order(
+            &impact::changed_files(&planned),
+            impact::handover(&planned),
+        ),
     })
 }
 
