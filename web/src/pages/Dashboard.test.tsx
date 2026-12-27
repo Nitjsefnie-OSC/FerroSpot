@@ -6,8 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.tsx'
 import { resetAuth } from '../auth/session.ts'
 import { GRACE_MS } from '../connection.ts'
-import { layoutKey, packHeight, pageKey } from '../dashboard/layout.ts'
-import { resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
+import { CARD_IDS, layoutKey, NARROW_KEY, packHeight, pageKey } from '../dashboard/layout.ts'
+import { layoutRevision, resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
 import { deviceClass } from '../deviceClass.ts'
 import type { Call, Snapshot } from '../feed.ts'
 import { WIRE } from '../gps/fixture.ts'
@@ -44,17 +44,24 @@ class FakeEventSource {
   }
 }
 
-/** Viewport width for `matchMedia` (min-width queries) and reduced motion. */
+/** Viewport width for `matchMedia` (min-width queries), its height for the
+ * short class (#713), and reduced motion. */
 const changeListeners = new Set<() => void>()
 let width = 1280
+let height = 900
 let reduce = false
-function mockViewport(px: number, reducedMotion = false) {
+function mockViewport(px: number, reducedMotion = false, tall = 900) {
   width = px
+  height = tall
   reduce = reducedMotion
   Object.defineProperty(window, 'matchMedia', {
     configurable: true,
     value: (q: string) => ({
-      matches: q.includes('reduce') ? reduce : width >= Number(/(\d+)px/.exec(q)?.[1]),
+      matches: q.includes('reduce')
+        ? reduce
+        : q.includes('max-height')
+          ? width < 1024 && height <= 500
+          : width >= Number(/(\d+)px/.exec(q)?.[1]),
       addEventListener: (_: string, fn: () => void) => changeListeners.add(fn),
       removeEventListener: (_: string, fn: () => void) => changeListeners.delete(fn),
     }),
@@ -148,7 +155,7 @@ describe('cards (desktop)', () => {
     render(<App />)
     feed()
     const titles = [...document.querySelectorAll('.card-slot h2')].map((h) => h.textContent)
-    expect(titles).toEqual(['Now', 'Activity', 'Radio', 'Modes', 'Networks', 'Services', 'System health'])
+    expect(titles).toEqual(['Activity', 'Now', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
   })
 
   it('shows the live caller large in Now, with on-air time, RSSI and BER', () => {
@@ -683,6 +690,11 @@ describe('per-tile error boundaries', () => {
 describe('desktop layout manager', () => {
   const titles = () => [...document.querySelectorAll('.card-slot h2')].map((h) => h.textContent)
   const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+  /** An arrow key on a card's move or resize handle. */
+  const press = (name: string, key: string, shiftKey = false) => fireEvent.keyDown(screen.getByRole('button', { name }), { key, shiftKey })
+  const status = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!).getByRole('status')
+  const stored = (id: string) =>
+    JSON.parse(window.localStorage.getItem(layoutKey('desktop'))!).items.find((i: { id: string }) => i.id === id)
 
   it('has a hidden page title and Edit layout as an icon button (#130)', () => {
     render(<App />)
@@ -692,13 +704,15 @@ describe('desktop layout manager', () => {
     const button = screen.getByRole('button', { name: 'Edit layout' })
     expect(button).toHaveClass('icon-button')
     expect(button).toHaveAttribute('title', 'Edit layout')
-    expect(button).toHaveAttribute('aria-pressed', 'false')
+    // Its name changes while editing, so it has no pressed state (#426).
+    expect(button).not.toHaveAttribute('aria-pressed')
     expect(button).toHaveTextContent('')
     expect(button.querySelector('svg.icon')).not.toBeNull()
     // The same button says Done while editing, so focus stays on it.
     button.focus()
     fireEvent.click(button)
     expect(button).toHaveAccessibleName('Done')
+    expect(button).not.toHaveAttribute('aria-pressed')
     expect(button).not.toHaveAttribute('title')
     expect(button).toHaveFocus()
   })
@@ -706,24 +720,41 @@ describe('desktop layout manager', () => {
   it('moves, hides, restores and resets cards, saving per device', () => {
     render(<App />)
     feed()
-    expect(screen.queryByRole('button', { name: 'Move Now down' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Move Now' })).toBeNull()
     edit()
-    expect(screen.getByRole('button', { name: 'Done' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Move Now up' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Move System health down' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Move Now down' }))
-    expect(titles().slice(0, 2)).toEqual(['Activity', 'Now'])
-    fireEvent.click(screen.getByRole('button', { name: 'Move Now up' }))
-    expect(titles().slice(0, 2)).toEqual(['Now', 'Activity'])
+    // The grid's own controls replace the step up and down.
+    expect(screen.queryByRole('button', { name: 'Move Now down' })).toBeNull()
+    const now = screen.getByRole('button', { name: 'Move Now' })
+    now.focus()
+    press('Move Now', 'ArrowDown')
+    expect(titles().slice(0, 3)).toEqual(['Activity', 'Radio', 'Networks'])
+    expect(status()).toHaveTextContent('Now: column 7, row 19, 6 wide, 13 tall')
+    // The cards are drawn in their new order; the handle keeps the focus.
+    expect(now).toHaveFocus()
+    press('Move Now', 'ArrowUp')
+    expect(titles().slice(0, 3)).toEqual(['Activity', 'Now', 'Radio'])
+    expect(status()).toHaveTextContent('Now: column 7, row 1, 6 wide, 13 tall; 1 card moved down')
+    // Nothing to pass in the top row: said, and said again as a change.
+    press('Move Now', 'ArrowUp')
+    expect(status()).toHaveTextContent('Now is at the edge')
+    const said = status().textContent
+    press('Move Now', 'ArrowUp')
+    expect(status()).toHaveTextContent('Now is at the edge')
+    expect(status().textContent).not.toBe(said)
+    // Any other key is the browser's.
+    expect(press('Move Now', 'Tab')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Hide Radio' }))
     expect(titles()).not.toContain('Radio')
     expect(JSON.parse(window.localStorage.getItem(layoutKey('desktop')) ?? '{}').hidden).toEqual(['radio'])
     fireEvent.click(screen.getByRole('button', { name: 'Show Radio' }))
     expect(titles()).toContain('Radio')
-    fireEvent.click(screen.getByRole('button', { name: 'Move Services up' }))
-    expect(titles()[4]).toBe('Services')
+    // Shown again, it takes the first free spot.
+    const radio = JSON.parse(window.localStorage.getItem(layoutKey('desktop'))!).items.find((i: { id: string }) => i.id === 'radio')
+    expect(radio).toEqual({ id: 'radio', x: 6, y: 22, w: 6, h: 18 })
+    press('Move Services', 'ArrowUp')
+    expect(titles().indexOf('Services')).toBeLessThan(titles().indexOf('Networks'))
     fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
-    expect(titles()).toEqual(['Now', 'Activity', 'Radio', 'Modes', 'Networks', 'Services', 'System health'])
+    expect(titles()).toEqual(['Activity', 'Now', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
     expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByRole('button', { name: 'Reset layout' })).toBeNull()
@@ -756,7 +787,7 @@ describe('desktop layout manager', () => {
     )
   })
 
-  it('hands the focus of Hide on, next card, previous card, then its Show chip, and says where the card went (#480)', () => {
+  it('hands the focus of Hide to the new Show chip, which undoes it, and says where the card went (#426, #480)', () => {
     render(<App />)
     feed()
     edit()
@@ -765,24 +796,17 @@ describe('desktop layout manager', () => {
       button.focus()
       fireEvent.click(button)
     }
-    const status = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!).getByRole('status')
     expect(status()).toHaveTextContent(/^$/)
-    // The next card's Hide button.
     hide('Radio')
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide Modes' }))
+    const chip = screen.getByRole('button', { name: 'Show Radio' })
+    expect(chip).toHaveFocus()
     expect(status()).toHaveTextContent('Radio hidden. Show it again from Add card')
-    // The last card: the one before it.
-    hide('System health')
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide Services' }))
-    expect(status()).toHaveTextContent('System health hidden. Show it again from Add card')
-    // The last card left: its new Show chip.
-    for (const name of ['Now', 'Activity', 'Modes', 'Networks']) hide(name)
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide Services' }))
-    hide('Services')
-    expect(document.activeElement).toBe(
-      within(screen.getByRole('group', { name: 'Add card' })).getByRole('button', { name: 'Show Services' }),
-    )
-    expect(status()).toHaveTextContent('Services hidden. Show it again from Add card')
+    // Enter on the chip puts the card back; its Hide button takes the focus.
+    fireEvent.click(chip)
+    expect(screen.getByRole('button', { name: 'Hide Radio' })).toHaveFocus()
+    hide('Modes')
+    expect(screen.getByRole('button', { name: 'Show Modes' })).toHaveFocus()
+    expect(status()).toHaveTextContent('Modes hidden. Show it again from Add card')
     // Done empties the status line, and the next edit session starts silent.
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(status()).toHaveTextContent(/^$/)
@@ -807,31 +831,361 @@ describe('desktop layout manager', () => {
     expect(titles()).toEqual(['System health', 'Now', 'Activity', 'Radio', 'Modes', 'Networks'])
   })
 
-  it('drags a card by its handle with pointer events', () => {
+  it('places every card by its cell, in reading order, and stores the cells with the order beside them (#426)', () => {
+    render(<App />)
+    feed()
+    const grid = document.querySelector<HTMLElement>('.grid')!
+    expect(grid).toHaveAttribute('data-breakpoint', 'desktop')
+    expect(grid.style.getPropertyValue('--grid-columns')).toBe('12')
+    const cell = (id: string) => {
+      const slot = document.querySelector<HTMLElement>(`[data-card="${id}"]`)!
+      return [slot.style.gridColumn, slot.style.gridRow]
+    }
+    expect(cell('activity')).toEqual(['1 / span 6', '1 / span 17'])
+    expect(cell('radio')).toEqual(['7 / span 6', '14 / span 18'])
+    expect(cell('modes')).toEqual(['4 / span 3', '18 / span 8'])
+    edit()
+    press('Move Radio', 'ArrowUp')
+    expect(cell('radio')).toEqual(['7 / span 6', '1 / span 18'])
+    expect(cell('now')).toEqual(['7 / span 6', '19 / span 13'])
+    const saved = JSON.parse(window.localStorage.getItem(layoutKey('desktop'))!)
+    expect(saved.version).toBe(2)
+    expect(saved.items[1]).toEqual({ id: 'radio', x: 6, y: 0, w: 6, h: 18 })
+    expect(saved.items[0].id).toBe('activity')
+  })
+
+  it('gives each card its edit bar and handles, and resizes from the keyboard within its limits (#426)', () => {
     render(<App />)
     feed()
     edit()
-    const handle = screen.getByRole('button', { name: 'Drag Services' })
-    const target = document.querySelector('[data-card="activity"]') as HTMLElement
-    const at = vi.fn((): Element | null => target)
-    document.elementFromPoint = at
-    // Moving without a drag in progress does nothing.
-    fireEvent.pointerMove(handle, { clientX: 5, clientY: 5 })
-    expect(titles()[5]).toBe('Services')
-    fireEvent.pointerDown(handle, { pointerId: 1 })
-    expect(handle.closest('[data-card]')).toHaveAttribute('data-dragging', 'true')
-    fireEvent.pointerMove(handle, { clientX: 10, clientY: 10 })
-    expect(titles().slice(0, 3)).toEqual(['Now', 'Services', 'Activity'])
-    // Over itself or outside any card: no change.
-    at.mockReturnValue(handle)
-    fireEvent.pointerMove(handle, { clientX: 11, clientY: 11 })
-    at.mockReturnValue(null)
-    fireEvent.pointerMove(handle, { clientX: 12, clientY: 12 })
-    expect(titles().slice(0, 3)).toEqual(['Now', 'Services', 'Activity'])
-    fireEvent.pointerUp(handle)
-    expect(handle.closest('[data-card]')).not.toHaveAttribute('data-dragging')
-    expect(JSON.parse(window.localStorage.getItem(layoutKey('desktop')) ?? '{}').order[1]).toBe('services')
+    const names = [...document.querySelectorAll('[data-card="networks"] button')].map((b) => b.getAttribute('aria-label'))
+    expect(names.slice(0, 4)).toEqual(['Move Networks', 'Fit Networks to content', 'Position and size: Networks', 'Hide Networks'])
+    expect(names.at(-1)).toBe('Resize Networks')
+    for (const name of ['Move Networks', 'Resize Networks']) {
+      expect(screen.getByRole('button', { name })).toHaveAccessibleDescription('Arrow keys move one cell. Shift and arrow keys change the size.')
+    }
+    // Shift and an arrow on the move handle, an arrow alone on the resize handle.
+    press('Move Networks', 'ArrowDown', true)
+    expect(stored('networks')).toEqual({ id: 'networks', x: 0, y: 17, w: 3, h: 9 })
+    expect(status()).toHaveTextContent('Networks: column 1, row 18, 3 wide, 9 tall; 1 card moved down')
+    press('Resize Networks', 'ArrowUp')
+    expect(stored('networks').h).toBe(8)
+    press('Resize Networks', 'ArrowLeft')
+    expect(status()).toHaveTextContent('Networks is at its smallest size')
+    press('Resize Now', 'ArrowRight')
+    expect(status()).toHaveTextContent('Now is at the edge')
+    press('Move Networks', 'ArrowRight')
+    expect(stored('networks')).toMatchObject({ x: 1, y: 17 })
+    // Modes was in its way: drawn under it.
+    expect(document.querySelector<HTMLElement>('[data-card="modes"]')!.style.gridRow).toBe('26 / span 8')
+    // A folded card (System health, while healthy) shows no content to fit to.
+    const fit = screen.getByRole('button', { name: 'Fit System health to content' })
+    expect(fit).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(fit)
+    expect(stored('health').h).toBe(9)
   })
+
+  it('moves and resizes a card by clicks alone in Position and size (WCAG 2.5.7)', () => {
+    render(<App />)
+    feed()
+    edit()
+    const open = screen.getByRole('button', { name: 'Position and size: Activity' })
+    expect(open).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(open)
+    const box = screen.getByRole('dialog', { name: 'Position and size: Activity' })
+    const button = (name: string) => within(box).getByRole('button', { name })
+    const values = () => [...box.querySelectorAll('.grid-place-value')].map((v) => v.textContent)
+    expect(values()).toEqual(['1', '1', '6', '17'])
+    // In the first column and row: marked disabled, still focusable, and it says why.
+    expect(button('Column, smaller')).toHaveFocus()
+    expect(button('Column, smaller')).toHaveAttribute('aria-disabled', 'true')
+    expect(button('Row, smaller')).toHaveAttribute('aria-disabled', 'true')
+    expect(button('Width, larger')).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(button('Column, smaller'))
+    expect(status()).toHaveTextContent('Activity is at the edge')
+    fireEvent.click(button('Width, smaller'))
+    fireEvent.click(button('Column, larger'))
+    fireEvent.click(button('Height, larger'))
+    expect(values()).toEqual(['2', '1', '5', '18'])
+    expect(stored('activity')).toEqual({ id: 'activity', x: 1, y: 0, w: 5, h: 18 })
+    expect(status()).toHaveTextContent('Activity: column 2, row 1, 5 wide, 18 tall; 3 cards moved down')
+    fireEvent.click(button('Row, larger'))
+    expect(stored('activity').y).toBeGreaterThan(0)
+    // One box at a time; Escape and Done close it, the focus back on its button.
+    fireEvent.click(screen.getByRole('button', { name: 'Position and size: Now' }))
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    const now = screen.getByRole('dialog', { name: 'Position and size: Now' })
+    fireEvent.keyDown(now, { key: 'ArrowDown' })
+    expect(now).toBeInTheDocument()
+    fireEvent.keyDown(now, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Position and size: Now' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Position and size: Now' }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Hiding the card, or ending the edit, closes it too.
+    fireEvent.click(screen.getByRole('button', { name: 'Position and size: Now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show Now' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Position and size: Now' }))
+    fireEvent.click(screen.getByTestId('edit-layout'))
+    edit()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('fits a card to its content once, in whole rows (#426)', () => {
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) =>
+      el.classList.contains('grid') ? ({ gridAutoRows: '24px', rowGap: '16px' } as CSSStyleDeclaration) : real(el, pseudo),
+    )
+    render(<App />)
+    feed()
+    edit()
+    const fit = screen.getByRole('button', { name: 'Fit Activity to content' })
+    // Nothing measured (no layout here): nothing changes.
+    fireEvent.click(fit)
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    // A 400 px card whose 300 px body holds 260 px: 360 px, ten rows.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 0, bottom: this.classList.contains('tile-body-inner') ? 300 : 260 } as DOMRect
+    })
+    fit.focus()
+    fireEvent.click(fit)
+    expect(stored('activity')).toEqual({ id: 'activity', x: 0, y: 0, w: 6, h: 10 })
+    expect(status()).toHaveTextContent('Activity: 10 tall, fits its content')
+    expect(fit).toHaveFocus()
+    // Already fitting: still enabled, and it says so again.
+    const said = status().textContent
+    fireEvent.click(fit)
+    expect(status()).toHaveTextContent('Activity: 10 tall, fits its content')
+    expect(status().textContent).not.toBe(said)
+  })
+
+  it('drags a card by its handles: cells, placeholder, push-down, Escape and the drop (#426)', () => {
+    // A 1200 px grid of 24 px rows and 16 px gaps: a column every 101⅓ px, a row every 40.
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el, pseudo) =>
+      el.classList.contains('grid') ? ({ gridAutoRows: '24px', rowGap: '16px', direction: 'ltr' } as CSSStyleDeclaration) : real(el, pseudo),
+    )
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200)
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ width: 288, height: 304 } as DOMRect)
+    const col = (1200 - 11 * 16) / 12 + 16
+    mockViewport(1440)
+    render(<App />)
+    feed()
+    edit()
+    const handle = (name: string) => screen.getByRole('button', { name })
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!.style.gridRow
+    const placeholder = () => document.querySelector<HTMLElement>('.grid-placeholder')
+    const grab = (name: string, x: number, y: number) => {
+      fireEvent.pointerDown(handle(name), { pointerId: 1, isPrimary: true, button: 0, clientX: 500, clientY: 100 })
+      fireEvent.pointerMove(handle(name), { pointerId: 1, clientX: 500 + x, clientY: 100 + y })
+    }
+    expect(handle('Move Now')).toHaveAttribute('title', 'Drag to move')
+    expect(handle('Resize Now')).toHaveAttribute('title', 'Drag to resize')
+    expect(document.querySelector('.grid')).toHaveAttribute('data-guides')
+    // Only the main button starts a drag.
+    fireEvent.pointerDown(handle('Move Now'), { pointerId: 1, isPrimary: true, button: 2 })
+    expect(placeholder()).toBeNull()
+    // Now, to the first column: Activity is pushed down while the pointer moves.
+    grab('Move Now', -6 * col, 0)
+    expect(document.querySelector('.grid')).toHaveAttribute('data-dragging', 'move')
+    expect(placeholder()!.style.gridColumn).toBe('1 / span 6')
+    expect(row('activity')).toBe('14 / span 17')
+    const now = document.querySelector<HTMLElement>('[data-card="now"]')!
+    expect(now).toHaveAttribute('data-held')
+    expect(now.style.transform).toBe(`translate(${-6 * col}px)`)
+    expect(now.style.gridColumn).toBe('7 / span 6')
+    // Another pointer is not this drag; nothing is stored until the drop.
+    fireEvent.pointerMove(handle('Move Now'), { pointerId: 2, clientX: 0, clientY: 900 })
+    expect(placeholder()!.style.gridColumn).toBe('1 / span 6')
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(placeholder()).toBeNull()
+    expect(row('activity')).toBe('1 / span 17')
+    expect(status()).toHaveTextContent('Now: move cancelled, back at column 7, row 1')
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    // A drop where it began changes nothing; one a cell away is stored and said.
+    grab('Move Now', 10, 10)
+    fireEvent.pointerUp(handle('Move Now'), { pointerId: 1 })
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    grab('Move Now', -6 * col + 30, 15)
+    fireEvent.pointerUp(handle('Move Now'), { pointerId: 1 })
+    expect(stored('now')).toEqual({ id: 'now', x: 0, y: 0, w: 6, h: 13 })
+    expect(status()).toHaveTextContent(/^Now: column 1, row 1, 6 wide, 13 tall; \d cards? moved down/)
+    // The resize handle: the card follows within its limits, and lands on whole cells.
+    grab('Resize Networks', 70, 52)
+    const networks = document.querySelector<HTMLElement>('[data-card="networks"]')!
+    expect(networks.style.width).toBe('358px')
+    expect(networks.style.height).toBe('356px')
+    fireEvent.pointerUp(handle('Resize Networks'), { pointerId: 1 })
+    expect(stored('networks')).toMatchObject({ w: 4, h: 9 })
+    // A lost pointer puts it back, as Escape does.
+    grab('Resize Networks', 3 * col, 0)
+    fireEvent.pointerCancel(handle('Resize Networks'), { pointerId: 1 })
+    expect(placeholder()).toBeNull()
+    expect(stored('networks')).toMatchObject({ w: 4, h: 9 })
+    expect(status()).toHaveTextContent(/^Networks: move cancelled, back at column 1, row \d+/)
+    // So does a window crossing into the narrow grid; editing goes on.
+    grab('Move Now', 3 * col, 0)
+    mockViewport(1100)
+    act(() => changeListeners.forEach((fn) => fn()))
+    expect(placeholder()).toBeNull()
+    expect(status()).toHaveTextContent('Now: move cancelled, back at column 1, row 1')
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+  })
+
+  it('edits the narrow grid\'s own layout, kept apart from the wide one, with its note (#426)', () => {
+    const note = "You're editing the layout for narrow windows. Wider windows keep their own."
+    const narrowItem = (id: string) =>
+      JSON.parse(window.localStorage.getItem(NARROW_KEY)!).items.find((i: { id: string }) => i.id === id)
+    mockViewport(1100)
+    render(<App />)
+    feed()
+    expect(screen.queryByText(note)).toBeNull()
+    edit()
+    expect(screen.getByText(note)).toBeInTheDocument()
+    // The same edit bar and handles as the wide grid, on its 8 columns.
+    press('Move Networks', 'ArrowRight', true)
+    expect(status()).toHaveTextContent(/^Networks: column 1, row \d+, 3 wide, 9 tall/)
+    expect(narrowItem('networks')).toMatchObject({ x: 0, w: 3 })
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Radio' }))
+    expect(screen.getByRole('button', { name: 'Show Radio' })).toHaveFocus()
+    // A wide window: its own layout, untouched, and no note.
+    mockViewport(1400)
+    act(() => changeListeners.forEach((fn) => fn()))
+    expect(screen.queryByText(note)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Hide Radio' })).toBeInTheDocument()
+    press('Move Now', 'ArrowLeft')
+    expect(stored('now')).toMatchObject({ x: 5 })
+    // Back to narrow: the wide edit didn't reach it. Reset there resets only it.
+    mockViewport(1100)
+    act(() => changeListeners.forEach((fn) => fn()))
+    expect(narrowItem('networks')).toMatchObject({ w: 3 })
+    expect(screen.getByRole('button', { name: 'Show Radio' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
+    expect(window.localStorage.getItem(NARROW_KEY)).toBeNull()
+    expect(stored('now')).toMatchObject({ x: 5 })
+    expect(document.querySelector<HTMLElement>('[data-card="networks"]')!.style.gridColumn).toBe('1 / span 2')
+  })
+
+  it('draws the narrow grid below 1200 px: 8 columns, the wide layout scaled', () => {
+    mockViewport(1100)
+    render(<App />)
+    feed()
+    const grid = document.querySelector<HTMLElement>('.grid')!
+    expect(grid).toHaveAttribute('data-breakpoint', 'desktopNarrow')
+    expect(grid.style.getPropertyValue('--grid-columns')).toBe('8')
+    const slot = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!
+    expect(slot('activity').style.gridColumn).toBe('1 / span 4')
+    expect(slot('modes').style.gridColumn).toBe('3 / span 2')
+  })
+
+  it('draws a folded card at its header, and moves up only the cards under it (decision 48)', async () => {
+    render(<App />)
+    feed()
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"]`)!.style.gridRow
+    // System health is folded while healthy.
+    expect(row('health')).toBe('32 / span 2')
+    expect(row('networks')).toBe('18 / span 8')
+    // The grid reads the fold from what is drawn (a MutationObserver).
+    const fold = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Activity details' }))
+      await act(async () => {})
+    }
+    await fold()
+    expect(row('activity')).toBe('1 / span 2')
+    expect(row('networks')).toBe('3 / span 8')
+    expect(row('radio')).toBe('14 / span 18')
+    await fold()
+    expect(row('activity')).toBe('1 / span 17')
+    expect(row('networks')).toBe('18 / span 8')
+  })
+
+  it('gives a folded card the rows its header takes, and follows the header when it wraps', () => {
+    const observers: { cb: () => void; seen: Element[] }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        seen: Element[] = []
+        constructor(cb: () => void) {
+          observers.push({ cb, seen: this.seen })
+        }
+        observe(el: Element) {
+          this.seen.push(el)
+        }
+        disconnect() {}
+      },
+    )
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((el: Element, pseudo?: string | null) =>
+      el.classList.contains('grid') ? ({ gridAutoRows: '24px', rowGap: '16px' } as CSSStyleDeclaration) : real(el, pseudo),
+    )
+    let header = 100
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('tile-header') ? header : 0
+    })
+    render(<App />)
+    feed()
+    const health = document.querySelector<HTMLElement>('[data-card="health"]')!
+    // Two rows until the header's first size report, which comes before the paint.
+    expect(health.style.gridRow).toBe('32 / span 2')
+    const sizes = observers.find((o) => o.seen.includes(health.querySelector('.tile-header')!))!
+    // Three lines of pills: 100 px and the gap take three 24 px rows.
+    act(() => sizes.cb())
+    expect(health.style.gridRow).toBe('32 / span 3')
+    header = 22
+    act(() => sizes.cb())
+    expect(health.style.gridRow).toBe('32 / span 2')
+  })
+
+  it('marks a card taller than its cell as a scroll region, and keeps the fade in step', () => {
+    const observers: { cb: () => void; seen: Element[] }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        seen: Element[] = []
+        constructor(cb: () => void) {
+          observers.push({ cb, seen: this.seen })
+        }
+        observe(el: Element) {
+          this.seen.push(el)
+        }
+        disconnect() {}
+      },
+    )
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200)
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.closest('[data-card="radio"]') ? 500 : 200
+    })
+    const { unmount } = render(<App />)
+    feed()
+    const body = (id: string) => document.querySelector<HTMLElement>(`[data-card="${id}"] .tile-body-inner`)!
+    const sizes = observers.find((o) => o.seen.includes(body('radio')))!
+    expect(sizes).toBeDefined()
+    act(() => sizes.cb())
+    expect(body('radio')).toHaveAttribute('role', 'region')
+    expect(body('radio')).toHaveAttribute('aria-label', 'Radio, more to scroll')
+    expect(body('radio')).toHaveAttribute('tabindex', '0')
+    expect(body('radio')).toHaveAttribute('data-more')
+    expect(body('radio').style.getPropertyValue('--tile-room')).toBe('200px')
+    expect(body('modes')).not.toHaveAttribute('role')
+    // Without the grid's row height (no CSS here) a folded header isn't measured.
+    const health = document.querySelector<HTMLElement>('[data-card="health"]')!
+    act(() => observers.find((o) => o.seen.includes(health.querySelector('.tile-header')!))!.cb())
+    expect(health.style.gridRow).toBe('32 / span 2')
+    // Scrolled to its end: no fade.
+    body('radio').scrollTop = 300
+    fireEvent.scroll(body('radio'))
+    expect(body('radio')).not.toHaveAttribute('data-more')
+    unmount()
+  })
+
 })
 
 describe('optional cards and Add card (#296 part B)', () => {
@@ -844,28 +1198,30 @@ describe('optional cards and Add card (#296 part B)', () => {
     render(<App />)
     feed()
     // Not offered: not drawn, and its chunk is not loaded.
-    expect(titles()).toEqual(['now', 'activity', 'radio', 'modes', 'networks', 'services', 'health'])
+    expect(titles()).toEqual(['now', 'radio', 'activity', 'services', 'modes', 'networks', 'health'])
     expect(screen.queryByRole('region', { name: 'Satellites' })).toBeNull()
+    // It keeps its slot, so edit mode says it is off with its mode (#426);
+    // the unavailable line is for the hidden ones.
+    expect(screen.queryByTestId('cards-mode-off')).toBeNull()
     edit()
-    expect(screen.getByTestId('cards-unavailable')).toHaveTextContent(
-      'Unavailable on this hotspot: Satellites: turn on the Satellites card in Settings → GPS',
-    )
+    expect(screen.getByTestId('cards-mode-off')).toHaveTextContent('Not shown while their mode is off: Satellites')
+    expect(screen.queryByTestId('cards-unavailable')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Show Satellites' })).toBeNull()
     // Moving past its slot keeps it in place.
-    fireEvent.click(screen.getByRole('button', { name: 'Move Activity up' }))
-    expect(JSON.parse(window.localStorage.getItem(layoutKey('desktop'))!).order.slice(0, 3)).toEqual([
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Move Activity' }), { key: 'ArrowUp' })
+    expect(JSON.parse(window.localStorage.getItem(layoutKey('desktop'))!).items.map((i: { id: string }) => i.id).slice(0, 3)).toEqual([
       'activity',
-      'now',
       'satellites',
+      'now',
     ])
     // Offered again: back where it was, with its own move and hide buttons.
     offer(true)
-    expect(titles().slice(0, 3)).toEqual(['activity', 'now', 'satellites'])
+    expect(titles().slice(0, 3)).toEqual(['activity', 'satellites', 'now'])
     expect(await screen.findByRole('region', { name: 'Satellites' })).toBeInTheDocument()
-    expect(screen.queryByTestId('cards-unavailable')).toBeNull()
+    expect(screen.queryByTestId('cards-mode-off')).toBeNull()
     expect(screen.getByRole('button', { name: 'Hide Satellites' })).toBeInTheDocument()
     offer(false)
-    expect(titles().slice(0, 2)).toEqual(['activity', 'now'])
+    expect(titles().slice(0, 2)).toEqual(['activity', 'radio'])
   })
 
   it('draws the offered card waiting for gpsd, keeping its height, before any fix or connection', async () => {
@@ -924,6 +1280,42 @@ describe('optional cards and Add card (#296 part B)', () => {
     // Said in edit mode only.
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(said()).toHaveTextContent('')
+  })
+
+  it('says so when every card is hidden, and shows one again in the first free spot (#426)', () => {
+    const empty = 'All cards are hidden. Choose Edit layout to show them again.'
+    window.localStorage.setItem(
+      layoutKey('desktop'),
+      JSON.stringify({ version: 2, items: [], hidden: ['now', 'activity', 'radio', 'modes', 'networks', 'services', 'health', 'satellites'] }),
+    )
+    render(<App />)
+    feed()
+    expect(titles()).toEqual([])
+    expect(screen.getByText(empty)).toBeInTheDocument()
+    edit()
+    expect(screen.queryByText(empty)).toBeNull()
+    expect(document.querySelector('.grid')).toHaveAttribute('data-guides')
+    fireEvent.click(screen.getByRole('button', { name: 'Show Radio' }))
+    expect(document.querySelector<HTMLElement>('[data-card="radio"]')!.style.gridColumn).toBe('1 / span 6')
+    expect(document.querySelector<HTMLElement>('[data-card="radio"]')!.style.gridRow).toBe('1 / span 18')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByText(empty)).toBeNull()
+  })
+
+  it('does not say every card is hidden while a card keeps its slot with its mode off (#426)', () => {
+    offer(false)
+    window.localStorage.setItem(
+      layoutKey('desktop'),
+      JSON.stringify({
+        version: 2,
+        items: [{ id: 'satellites', x: 0, y: 0, w: 6, h: 18 }],
+        hidden: ['now', 'activity', 'radio', 'modes', 'networks', 'services', 'health'],
+      }),
+    )
+    render(<App />)
+    feed()
+    expect(titles()).toEqual([])
+    expect(screen.queryByText('All cards are hidden. Choose Edit layout to show them again.')).toBeNull()
   })
 
   it('turns the old Satellites display setting into the layout before it is read', () => {
@@ -987,11 +1379,12 @@ describe('phone dashboard: curated pages', () => {
     expect(screen.queryByRole('region', { name: 'Services' })).toBeNull()
     expect(screen.queryByTestId('system')).toBeNull()
     expect(screen.getByRole('tablist', { name: 'Dashboard pages' })).toBeInTheDocument()
+    // In the desktop grid's reading order, with no order of its own (#426).
     expect(tabs().map((t) => t.getAttribute('aria-label'))).toEqual([
-      'Page 1 of 4: Now',
-      'Page 2 of 4: Activity',
+      'Page 1 of 4: Activity',
+      'Page 2 of 4: Now',
       'Page 3 of 4: Radio',
-      'Page 4 of 4: Modes & Networks',
+      'Page 4 of 4: Networks & Modes',
     ])
     expect(tabs()[0]).toHaveAttribute('aria-selected', 'true')
     // The Now page carries the combined health line; compact cards drop extras.
@@ -1047,6 +1440,24 @@ describe('phone dashboard: curated pages', () => {
     expect(tabs()[3]).toHaveAttribute('aria-selected', 'true')
     fireEvent.click(prev.isConnected ? prev : screen.getByRole('button', { name: 'Previous page' }))
     expect(tabs()[2]).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('keeps the shown page’s dot in view when the dots scroll at large text (#787)', () => {
+    mockViewport(390)
+    HTMLElement.prototype.scrollTo = vi.fn()
+    render(<App />)
+    feed()
+    const row = screen.getByRole('tablist', { name: 'Dashboard pages' })
+    // A 60 px row of 24 px dots: the third one sits at 48–72 px, past the
+    // right edge, until the row scrolls it to its middle.
+    Object.defineProperty(row, 'clientWidth', { configurable: true, value: 60 })
+    Object.defineProperty(row, 'scrollWidth', { configurable: true, value: 96 })
+    row.getBoundingClientRect = () => ({ left: 0, width: 60 }) as DOMRect
+    tabs().forEach((t, i) => (t!.getBoundingClientRect = () => ({ left: i * 24 - row.scrollLeft, width: 24 }) as DOMRect))
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    expect(tabs()[2]).toHaveAttribute('aria-selected', 'true')
+    expect(row.scrollLeft).toBe(30)
   })
 
   it('snaps instantly when the user asks for reduced motion', () => {
@@ -1116,12 +1527,12 @@ describe('phone dashboard: curated pages', () => {
     feed()
     fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
     expect(screen.queryByRole('button', { name: /^Drag/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Move Now to the previous page' })).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Move Networks up' }))
-    expect(JSON.parse(window.localStorage.getItem(layoutKey('phone')) ?? '{}').pages[3]).toEqual(['networks', 'modes'])
-    fireEvent.click(screen.getByRole('button', { name: 'Move Networks down' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Move Now to the next page' }))
-    expect(tabs().map((t) => t.getAttribute('aria-label'))[1]).toBe('Page 2 of 4: Now')
+    expect(screen.getByRole('button', { name: 'Move Activity to the previous page' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Move Modes up' }))
+    expect(JSON.parse(window.localStorage.getItem(layoutKey('phone')) ?? '{}').pages[3]).toEqual(['modes', 'networks'])
+    fireEvent.click(screen.getByRole('button', { name: 'Move Modes down' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Move Activity to the next page' }))
+    expect(tabs().map((t) => t.getAttribute('aria-label'))[1]).toBe('Page 2 of 4: Activity')
     fireEvent.click(screen.getByRole('button', { name: 'Move Radio to the previous page' }))
     expect(tabs()).toHaveLength(4)
     fireEvent.click(screen.getByRole('button', { name: 'Hide Activity' }))
@@ -1183,15 +1594,99 @@ describe('phone dashboard: focus after Hide (#480)', () => {
   })
 })
 
+describe('phone dashboard: card sizes (#811)', () => {
+  const status = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!).getByRole('status')
+  const sizes = () => JSON.parse(window.localStorage.getItem(layoutKey('phone')) ?? '{}').sizes
+  /** Size segment `name` of `card`. */
+  const seg = (name: string, card = 'Activity') =>
+    within(screen.getByRole('group', { name: `Size of ${card}` })).getByRole('radio', { name })
+  const edit = (layout?: object) => {
+    if (layout) window.localStorage.setItem(layoutKey('phone'), JSON.stringify(layout))
+    mockViewport(390)
+    render(<App />)
+    feed({ ...SNAP, last_heard: Array.from({ length: 12 }, (_, i) => ({ ...CALLS[1], from: `K${i}DEMO`, started: started(30 + i) })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+  }
+
+  it('offers Compact · Normal · Tall in edit mode only, on the cards that have them', () => {
+    edit()
+    const group = screen.getByRole('group', { name: 'Size of Activity' })
+    const radios = within(group).getAllByRole('radio')
+    expect(radios.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal', 'Tall'])
+    expect(within(group).getByRole('radio', { name: 'Normal' })).toBeChecked()
+    // Its check icon marks the chosen one, not colour alone.
+    expect(radios[1]!.closest('label')!.querySelector('svg')).not.toBeNull()
+    expect(radios[0]!.closest('label')!.querySelector('svg')).toBeNull()
+    // After the move buttons and Hide, in that order.
+    const bar = group.closest('.edit-bar')!
+    expect(bar.lastElementChild).toBe(group)
+    // Not on the cards with Normal alone; nothing in view mode.
+    expect(screen.queryByRole('group', { name: 'Size of Modes' })).toBeNull()
+    // Now and Radio offer all three; Networks two (#811 line 8).
+    for (const card of ['Now', 'Radio']) {
+      const segs = within(screen.getByRole('group', { name: `Size of ${card}` })).getAllByRole('radio')
+      expect(segs.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal', 'Tall'])
+    }
+    const networks = within(screen.getByRole('group', { name: 'Size of Networks' })).getAllByRole('radio')
+    expect(networks.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal'])
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(document.querySelector('[data-card="activity"]')!.textContent).not.toMatch(/Compact|Normal|Tall/)
+  })
+
+  it('draws Activity Compact and Tall at once, keeping the focus on the chosen segment', () => {
+    edit()
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(6)
+    const compact = seg('Compact')
+    compact.focus()
+    fireEvent.click(compact)
+    expect(sizes()).toEqual({ activity: 'compact' })
+    // The last 3 calls: no heartbeat bar, no column headings.
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(3)
+    expect(within(activity()).queryByTestId('heartbeat')).toBeNull()
+    expect(activity().querySelector('.calls-head')).toBeNull()
+    expect(within(activity()).getByText('Show all')).toBeInTheDocument()
+    expect(document.activeElement).toBe(seg('Compact'))
+    // Tall: the heartbeat bar and twice the rows (12 calls in the feed).
+    fireEvent.click(seg('Tall'))
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(12)
+    expect(within(activity()).getByTestId('heartbeat')).toBeInTheDocument()
+    expect(document.activeElement).toBe(seg('Tall'))
+    // Normal is stored as nothing again.
+    fireEvent.click(seg('Normal'))
+    expect(window.localStorage.getItem(layoutKey('phone'))).toBeNull()
+  })
+
+  it('follows a card that a new size moves to the next page, and says the new page count once on Done', () => {
+    edit({ pages: [['modes', 'activity'], ['now'], ['radio'], ['networks']], hidden: [], sizes: { activity: 'compact' } })
+    expect(screen.getAllByRole('tab')).toHaveLength(4)
+    fireEvent.click(seg('Tall'))
+    // Tall takes a page of its own: the next one, shown, with the focus.
+    const page = document.querySelector('[data-card="activity"]')!.closest('.pager-page')!
+    expect(page).not.toHaveAttribute('inert')
+    expect(screen.getAllByRole('tab')).toHaveLength(5)
+    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+    expect(document.activeElement).toBe(seg('Tall'))
+    expect(status()).toHaveTextContent('')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(status()).toHaveTextContent('Dashboard: 5 pages')
+    // Editing again starts silent, and a Done that changes nothing says nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(status()).toHaveTextContent('')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(status()).toHaveTextContent('')
+  })
+})
+
 describe('tablet dashboard', () => {
   it('pages two cards side by side and keeps Services and System health', () => {
     mockViewport(800)
     render(<App />)
     feed()
     expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual([
-      'Page 1 of 4: Now & Activity',
-      'Page 2 of 4: Radio & Modes',
-      'Page 3 of 4: Networks & Services',
+      'Page 1 of 4: Activity & Now',
+      'Page 2 of 4: Radio & Networks',
+      'Page 3 of 4: Modes & Services',
       'Page 4 of 4: System health',
     ])
     expect(screen.getByRole('region', { name: 'Services' })).toBeInTheDocument()
@@ -1242,15 +1737,26 @@ describe('layouts on the hotspot (#296)', () => {
 
   it('sends a moved card to the account, keeping the cards it doesn’t know', async () => {
     vi.useFakeTimers()
-    const fetchMock = hotspot({ version: 1, desktop: { order: ['activity', 'aprs', 'now'], hidden: [] } })
+    // A card a later version adds, in a cell of its own (#426).
+    const aprs = { id: 'aprs', x: 0, y: 40, w: 6, h: 8 }
+    const wide = { items: [{ id: 'activity', x: 0, y: 0, w: 6, h: 17 }, aprs], hidden: [] }
+    const narrow = { items: [{ id: 'now', x: 0, y: 0, w: 8, h: 13 }], hidden: [] }
+    const fetchMock = hotspot({ version: 2, desktop: wide, desktop_narrow: narrow })
     signedIn()
     render(<App />)
     await act(async () => {})
     fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Move Radio up' }))
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Move Radio' }), { key: 'ArrowUp' })
     await act(() => vi.advanceTimersByTimeAsync(SAVE_DELAY_MS))
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
-    expect(JSON.parse(put![1]!.body as string).desktop.order.slice(0, 4)).toEqual(['activity', 'aprs', 'radio', 'now'])
+    const body = JSON.parse(put![1]!.body as string)
+    expect(body.version).toBe(2)
+    // The cells this page laid out, with the unknown card where it was, and
+    // the narrow grid's own layout as the hotspot had it.
+    expect(body.desktop.items[0]).toEqual(wide.items[0])
+    expect(body.desktop.items).toContainEqual(aprs)
+    expect(body.desktop.items.map((i: { id: string }) => i.id)).toContain('radio')
+    expect(body.desktop_narrow).toEqual(narrow)
     vi.useRealTimers()
   })
 
@@ -1285,6 +1791,14 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
   }
   const labels = () => screen.queryAllByRole('tab').map((t) => t.getAttribute('aria-label'))
 
+  // These pack by height: the pages are saved in the registry's order, so
+  // the order the desktop grid gives a pager without one (#426) is tested
+  // on its own (phone dashboard: curated pages).
+  beforeEach(() => {
+    for (const device of ['phone', 'tablet'] as const) {
+      window.localStorage.setItem(layoutKey(device), JSON.stringify({ pages: [[...CARD_IDS]], hidden: [] }))
+    }
+  })
   afterEach(() => act(() => gpsStore.set(undefined)))
 
   it('packs a phone page with as many cards as fit, in order', () => {
@@ -1446,6 +1960,76 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
       expect(labels()).not.toEqual(grown)
     })
 
+    it('packs afresh once on Done, also on a pager touched before (#811)', () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      const { resize } = bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      fireEvent.pointerDown(screen.getByTestId('pager'))
+      heights.activity = 400
+      resize()
+      expect(labels()).toEqual(before)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(labels()).toEqual(['Page 1 of 3: Now', 'Page 2 of 3: Activity', 'Page 3 of 3: Radio & Modes & Networks'])
+    })
+
+    it('draws each card with its size, and packs a resized folded card at its new height (#811)', async () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      expect(slotOf('activity')).not.toHaveAttribute('data-size')
+      // Folded after it was seen open: it keeps its open room (decision 81).
+      heights.activity = 40
+      fireEvent.click(slotOf('activity').querySelector<HTMLElement>('.tile-toggle')!)
+      await waitFor(() => expect(slotOf('activity').querySelector('.tile[data-collapsed]')).not.toBeNull())
+      expect(labels()).toEqual(before)
+      // A layout from the hotspot makes Activity Compact: its open room is
+      // forgotten, so it packs folded, on Now's page.
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { activity: 'compact' } }),
+      )
+      act(() => layoutRevision.set(layoutRevision.get() + 1))
+      expect(slotOf('activity')).toHaveAttribute('data-size', 'compact')
+      await waitFor(() => expect(labels()).toEqual(['Page 1 of 2: Now & Activity', 'Page 2 of 2: Radio & Modes & Networks']))
+    })
+
+    it('says the page count Done packs, measured with the new sizes (#811)', () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      bounded(heights)
+      render(<App />)
+      feed()
+      expect(labels()).toHaveLength(3)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+      fireEvent.click(within(screen.getByRole('group', { name: 'Size of Activity' })).getByRole('radio', { name: 'Compact' }))
+      heights.activity = 100
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(labels()).toEqual(['Page 1 of 2: Now & Activity', 'Page 2 of 2: Radio & Modes & Networks'])
+      const toolbar = within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+      expect(toolbar.getByRole('status')).toHaveTextContent('Dashboard: 2 pages')
+    })
+
+    it('drops the Compact Now card’s health line while it says OK, never a problem (#811 line 2)', () => {
+      mockViewport(390)
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { now: 'compact' } }),
+      )
+      render(<App />)
+      feed()
+      expect(screen.getByRole('region', { name: 'Now' })).toBeInTheDocument()
+      expect(screen.queryByTestId('health-line')).toBeNull()
+      act(() => feed({ ...SNAP, modem_open: false }))
+      expect(screen.getByTestId('health-line')).toHaveTextContent('Modem · Closed')
+    })
+
     it('measures again when a card is opened from its fold', async () => {
       mockViewport(390)
       const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
@@ -1458,6 +2042,73 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
       heights.modes = 30
       fireEvent.click(toggle)
       await waitFor(() => expect(slotOf('modes').style.maxHeight).toBe('30px'))
+    })
+  })
+
+  describe('the short class (#713)', () => {
+    /** A short viewport `view` px tall around a 600 px pager; the
+     * ResizeObserver callbacks kept to call by hand. */
+    function short(heights: Record<string, number>, view = 390) {
+      const calls: (() => void)[] = []
+      mockLayout(600, heights)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+        if (this === document.documentElement) return view
+        return this.classList.contains('pager') ? 600 : 0
+      })
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(cb: () => void) {
+            calls.push(cb)
+          }
+          observe() {}
+          disconnect() {}
+        },
+      )
+      return () => act(() => calls.forEach((cb) => cb()))
+    }
+    const HEIGHTS = { now: 500, activity: 250, radio: 250, modes: 100, networks: 100, services: 100, health: 48 }
+    const slotOf = (card: string) => document.querySelector<HTMLElement>(`.pager-page > [data-card="${card}"]`)!
+
+    it('packs one column in card order by the screen, at natural height, unbounded', () => {
+      mockViewport(844, false, 390)
+      short(HEIGHTS)
+      render(<App />)
+      feed()
+      expect(document.querySelector('.dashboard')).toHaveAttribute('data-short')
+      // 390 px less the page nav (52) and 3: Now, taller, gets a page of its own.
+      expect(labels()).toEqual([
+        'Page 1 of 5: Now',
+        'Page 2 of 5: Activity',
+        'Page 3 of 5: Radio',
+        'Page 4 of 5: Modes & Networks & Services',
+        'Page 5 of 5: System health',
+      ])
+      expect(slotOf('now').style.maxHeight).toBe('')
+      expect(slotOf('now').querySelector('.tile-body-inner')).not.toHaveAttribute('role')
+    })
+
+    it('is not short above 500 px tall, nor from 1024 px wide', () => {
+      mockViewport(844, false, 501)
+      short(HEIGHTS)
+      const { unmount } = render(<App />)
+      expect(document.querySelector('.dashboard')).not.toHaveAttribute('data-short')
+      unmount()
+      mockViewport(1024, false, 400)
+      render(<App />)
+      expect(document.querySelector('.dashboard')).not.toHaveAttribute('data-short')
+      expect(document.querySelector('.dashboard')).toHaveAttribute('data-device', 'desktop')
+    })
+
+    it('starts a page turned to while scrolled down at its top, under the bar', () => {
+      mockViewport(844, false, 390)
+      short(HEIGHTS)
+      render(<App />)
+      feed()
+      vi.spyOn(screen.getByTestId('pager').parentElement!, 'getBoundingClientRect').mockReturnValue({ top: -200 } as DOMRect)
+      vi.spyOn(document.querySelector('.status-bar')!, 'getBoundingClientRect').mockReturnValue({ bottom: 48 } as DOMRect)
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+      expect(window.scrollTo).toHaveBeenCalledWith({ top: -248, behavior: 'smooth' })
     })
   })
 
