@@ -119,6 +119,24 @@
       },
       "type": "object"
     },
+    "Dashboard": {
+      "additionalProperties": false,
+      "description": "The web dashboard's settings (`[dashboard]`, #426 part B6).",
+      "properties": {
+        "default_layout": {
+          "description": "The station's default layout: an absolute path to a file made with\n*Export layout* (or a bare layout document), read at startup and\nafter each apply. A default an admin sets in the web app comes first;\na file that can't be used never stops the hotspot: the built-in\nlayout is used instead. Not set: the built-in layout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disable_user_layouts": {
+          "description": "Enforce the station default (#426 part B6c): everyone sees it, and\nonly an admin may change the layout, which changes the default.\nUsers' own layouts are kept, unused, and come back when this goes\noff. Off when not set: everyone may make their own.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "Display": {
       "description": "A status display (decision 28): MMDVM-Display shows the idle screen and\nevery call, reading MMDVM-Host's events from MQTT.\n\n`none` (the default) leaves the `mmdvm-display` service idle. `oled` drives\na 128x64 I2C OLED on `/dev/i2c-1` in the container, at address 0x3C. The\ncontainer needs that device and the host's `i2c` group (see\ndocs/host-prep.md).",
       "oneOf": [
@@ -1508,6 +1526,10 @@
         "anonymous_view": true
       },
       "description": "Sign-in and who may look without it (`[auth]`)."
+    },
+    "dashboard": {
+      "$ref": "#/$defs/Dashboard",
+      "description": "The web dashboard (`[dashboard]`, #426)."
     },
     "display": {
       "$ref": "#/$defs/Display",

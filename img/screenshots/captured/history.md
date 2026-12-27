@@ -1,5 +1,146 @@
 Captured 2026-12-19T12:58Z from image `localhost/ferrospot:login` at commit `1826697`.
 
+Taken for #426 part B4 (the remaining grid states) on 2026-12-26 from
+`vite build --mode demo` of the branch, the same way as part B3's below
+(Playwright 1.66, Chromium, the pinned image, reduced motion, signed in, UTC,
+clock 2026-12-19 12:00:20Z with a call on air, demo notice dismissed).
+New: `dashboard-narrow-edit-desktop` (1024×768, 2×, light: the narrow grid in
+edit mode with its note, *You're editing the layout for narrow windows.
+Wider windows keep their own.*), `dashboard-modeoff-edit-desktop` (1440×900,
+2×, dark: the demo's Satellites card offer turned off in the tab, edit mode
+with *Not shown while their mode is off: Satellites*),
+`dashboard-empty-desktop` (1440×900, 2×, dark: every card hidden) and
+`dashboard-empty-edit-desktop` (the same, light, in edit mode: the column
+guides on the empty grid and every *Show* chip). Refreshed, page 1 now in the
+desktop grid's reading order (Activity first): `dashboard-mobile` and
+`dashboard-mobile-dark` (390×844, 3×, light and dark) and
+`dashboard-pager-tablet-{dark,light}` (768×1024, 2×; without the demo notice
+now, like the other images). `dashboard-edit-unavailable-desktop-{dark,light}`
+were taken again with Satellites hidden as well as off, which is when the
+*Unavailable on this hotspot* line shows now; they came out the same. axe
+(WCAG 2.x A/AA plus `target-size`) found nothing in any of them. Not retaken:
+`dashboard-mobile-page2` to `-page5`, `dashboard-tablet-page2`,
+`forced-colors-dashboard-mobile` and `viewer-dashboard-mobile`, whose pages
+now come in that order too.
+
+Taken for #426 part B3 (dragging on the desktop grid) on 2026-12-26 from
+`vite build --mode demo` of the branch, the same way as part B2's below.
+Refreshed, each as its own entry describes, now with the faint column guides
+in the empty cells and gutters: `dashboard-edit-desktop`,
+`dashboard-edit-place-desktop`, `dashboard-edit-add-card-desktop-{dark,light}`
+and `dashboard-edit-unavailable-desktop-{dark,light}`. New:
+`dashboard-edit-drag-desktop` (1440×900, dark: Now's move handle held with the
+mouse over the first column; the dashed placeholder shows where it lands and
+Activity is pushed down under it). axe (WCAG 2.x A/AA plus `target-size`)
+found nothing in any of them, mid-drag included.
+
+Taken for #426 part B2 (editing the desktop grid without dragging) on
+2026-12-26 from `vite build --mode demo` of the branch, the same way as part
+B1's below (Playwright 1.66, Chromium, the pinned image, reduced motion, signed
+in, UTC, demo notice dismissed, 2× pixels). Refreshed, each as its own entry
+describes: `dashboard-edit-desktop` (1280×800, dark: each card's edit bar with
+the move handle, *Fit to content*, *Position and size* and Hide, and the resize
+handle in its end corner) and `dashboard-edit-add-card-desktop-{dark,light}`
+and `dashboard-edit-unavailable-desktop-{dark,light}` (the same bars). New:
+`dashboard-edit-place-desktop` (1440×900, light: *Position and size* open on
+Activity, which is in the first column and row, so *Column, smaller* and *Row,
+smaller* are disabled). axe (WCAG 2.x A/AA plus `target-size`) found nothing in
+any of them. The cell guides and the drag placeholder come with the next part.
+
+Taken for #426 part B1 (the desktop dashboard as a grid of placed cards,
+viewing; decision 132) on 2026-12-25 from `vite build --mode demo` of the
+branch on #768's head `172ebf9e`, Playwright 1.66 (Chromium, the pinned image,
+`--disable-dev-shm-usage`), reduced motion, signed in, UTC, clock 2026-12-23
+12:00:24Z (a DMR call on air), demo notice dismissed, 2× pixels, dark unless
+named light. Refreshed at 1280×800: `dashboard-desktop` and
+`dashboard-desktop-dark` (the default layout: Activity and Now on top, each
+half one width), `dashboard-edit-desktop` (the edit bars with Move up/down and
+Hide; the grid's own handles come with the next parts) and
+`dashboard-collapsed-desktop{,-light}` (Activity folded: only Networks, Modes
+and Services under it moved up). New: `dashboard-desktop-1440-{dark,light}` and
+`dashboard-desktop-1830-{dark,light}` (the whole page, the window grown to it:
+the same arrangement at both widths, the width rule visible),
+`dashboard-narrow-desktop` (1024×768 grown to the page: 8 columns, the wide
+layout scaled) and `dashboard-scroll-desktop` (1440×900, motion allowed: Radio
+set to 8 rows, scrolling inside under its header, with the fade). axe found
+nothing in any of them.
+
+Shot again for #426 part B1's review round 1 on 2026-12-25, from builds of the
+branch (`vite build --mode demo`, and `vite build` for the mocked scenes),
+same Playwright image, reduced motion, UTC, demo notice dismissed. The default
+layout changed in that round (Networks and Modes 8 rows, Services 13, taller
+cells on the 8-column grid; a card under 20rem wide puts each status under
+its label, and the Networks pill wraps instead of cutting the reflector's
+name), so the eleven images above were taken again the same way
+(`dashboard-desktop` and `dashboard-desktop-dark` came out byte for byte the
+same: the top 800 px didn't change), and with them **every other desktop
+dashboard scene**, each the way its own entry below describes, now on the
+grid (axe, WCAG 2.x A/AA plus `target-size`, found nothing in any):
+- 1280×800 at 2×, dark and light, the demo's loop at the second named:
+  `dashboard-card-radio-program-desktop-*` (20; scrolled to Radio),
+  `dashboard-networks-auth-failed-desktop-*` (20; BM's snapshot rewritten in
+  the tab to `failed` / `auth`, later `link` events dropped; scrolled to
+  Networks, which holds more than its default cell with the help text and
+  scrolls inside for *Open Networks*), `dashboard-edit-add-card-desktop-*`
+  (20; *Hide Satellites* pressed), `dashboard-edit-unavailable-desktop-*`
+  (20; the demo's `sky_card` rewritten to off in the tab),
+  `dashboard-status-normal-desktop-*` (34), `dashboard-activity-labels-desktop-*`
+  and `dashboard-heartbeat-desktop-*` (115), `dashboard-heartbeat-partial-desktop-*`
+  (20; the snapshot rewritten in the tab to the hotspot's list at its cap of
+  50 calls reaching 15 minutes back, with no per-minute counters),
+  `dashboard-first-start-desktop-*` (`?demo-fresh`, the tab marked as already
+  sent to setup once, #127), `dashboard-first-start-viewer-desktop-*`
+  (`?demo-fresh&demo-viewer`), `dashboard-m17-desktop-*` and
+  `dashboard-m17-networks-desktop-*` (`?demo-m17`, 34; the second scrolled to
+  Networks, Modes and Services).
+- 1280×800 at 2×: `dashboard-satellites-desktop` (dark) and `-light`
+  (scrolled to the card), `dashboard-health-gps-desktop` (dark, System health
+  opened, scrolled to it). At 1×, dark: `viewer-dashboard-desktop`
+  (`?demo-viewer`) and `forced-colors-dashboard-desktop` (`forced-colors:
+  active`, clock 12:00:00Z).
+- **One card alone** (1280×1100 window at 2×; the card is as wide as its
+  cell now, 506 px for a half and 245 px for a quarter, where it was 332 px):
+  `dashboard-card-now-network-desktop-light` (20),
+  `dashboard-radio-sparklines-desktop-{dark,light}` (115), and, with the state
+  put into the demo's snapshot in the tab as in the #634 entry (clock
+  2026-12-24 19:31:00Z, the last attempt at 19:29:00Z),
+  `dashboard-card-networks-dstar-{linked-desktop-light,refused-desktop-dark,no-ref-hosts-desktop-light}`
+  and `dashboard-health-config-dplus-desktop-light`. With D-Star beside DMR
+  and YSF the Networks card holds more rows than its default cell, and System
+  health with that Config text more than its own, so these four were shot in
+  a taller cell (a stored layout: Networks 17 rows, System health 12); in the
+  default cell they scroll inside.
+- **From `vite build` with every `/api` answer mocked** and one stream
+  snapshot: `dashboard-problems-desktop` (the #108 scene; the tab marked as
+  already sent to setup; scrolled to System health, which opens in its cell
+  at the foot of the right half and no longer goes first),
+  `dashboard-card-now-dstar-wrong-rpt1-desktop-light` and
+  `-not-repeater-desktop-dark` (the #633 fixture; Now in a 22-row cell, since
+  the notice is taller than the default one) and
+  `dashboard-card-now-links-mixed-desktop-light` (1×: W0RLM on air on TS2 by
+  RF, TS1 not reported, TGIF's login failed beside BM logged in, YSF linking
+  to FCS00290).
+
+New for #713 part A1 (the short class: one column at natural height, the
+document scrolls; fs-ux's UI criteria lines 1 to 10, 13, 28, 29 and 39) on
+2026-12-24, from `vite build --mode demo` of the branch merged with `main` @
+`3930997f` (#659 merged; #130's tab bar marker in), Playwright 1.66 (Chromium,
+the pinned image, `--disable-dev-shm-usage`), reduced motion, signed in, UTC,
+clock 2026-12-23 12:00:24Z (a DMR call on air), demo notice dismissed, 1×,
+viewport only: `dashboard-short-844x390-dark` (touch) and
+`dashboard-short-800x480-dark` (mouse): the Now card whole in one column, the
+page scrolling on below; `dashboard-short-320x256-light` (touch, a desktop at
+400 %): Now's top under the bar and the tab bar, nothing sideways. The bar is
+still 48 px and the pencil and dots rows stay (parts A2 and B). No other image
+changes: no existing scene is at most 500 px tall below 1024 px wide. All
+three were shot again on that merge: only `dashboard-short-320x256-light`
+changed (the marker over *Dashboard*); the other two came out byte for byte
+the same. Checked again on 2026-12-25 on the branch merged with `main` @
+`68305ba8` (the takeover of #719): the three scenes look the same, apart
+from the on-air timer, which follows the moment of capture, so the images
+are kept. Measured in that build: the Now card whole in one column (468, 462
+and 522 px tall), the bar 48 px, nothing sideways.
+
 Taken for #490 part C (the DMR ID fix's confirm block) on 2026-12-25 from
 `vite build --mode demo` of the branch on `main` @ `7579b4e7`, Playwright 1.66
 (Chromium, the pinned image), reduced motion, 2× pixels, demo clock as it ran.

@@ -1,7 +1,7 @@
 // DMR network login state (#193): what the Networks card and the status bar say.
 import { describe, expect, it } from 'vitest'
 import type { Feed, NetworkLink, Snapshot } from './feed.ts'
-import { dmrNetworkStatus, networkState, powerRows } from './status.ts'
+import { defaultLayoutRows, dmrNetworkStatus, networkState, powerRows } from './status.ts'
 
 const SNAP: Snapshot = { connected: true, services: {}, last_heard: [] }
 const feed = (over: Partial<Snapshot>): Feed => ({ stream: 'open', snapshot: { ...SNAP, ...over } })
@@ -66,5 +66,23 @@ describe('powerRows (#443)', () => {
     const rows = powerRows(health('seen'))
     expect(rows).toEqual([['Power', { tone: 'warn', text: 'Under-voltage seen', detail: expect.any(String) }, 'power']])
     expect(rows[0]?.[1].detail).toContain('power the modem hat from the Pi')
+  })
+})
+
+describe('defaultLayoutRows (#426 part B6b)', () => {
+  const health = (default_layout?: object) => ({ state: 'ok', data: { status: 'ok', version: '0.1.0', default_layout } }) as never
+  const row = (detail: string) => [['Default layout', { tone: 'warn', text: 'Not used', detail }, 'default-layout']]
+  it('is a warning row only while the configured file isn’t used, with the path for the signed in', () => {
+    expect(defaultLayoutRows({ state: 'loading' })).toEqual([])
+    expect(defaultLayoutRows(health())).toEqual([])
+    expect(defaultLayoutRows(health({ problem: 'newer', path: '/config/layout.json' }))).toEqual(
+      row('/config/layout.json: from a newer FerroSpot.'),
+    )
+    const reasons = { not_found: 'file not found', unreadable: "can't be read", not_layout: 'not a FerroSpot layout', damaged: 'damaged' }
+    for (const [problem, reason] of Object.entries(reasons)) {
+      expect(defaultLayoutRows(health({ problem }))).toEqual(row(`The configured default layout: ${reason}.`))
+    }
+    // A reason this build doesn't know says nothing.
+    expect(defaultLayoutRows(health({ problem: 'toString' }))).toEqual([])
   })
 })

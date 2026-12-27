@@ -846,6 +846,16 @@ pub fn web_settings(paths: &Paths) -> ferrospot_config::model::Web {
         .map_or_else(Default::default, |c| c.web)
 }
 
+/// `[dashboard]` of the config on disk (#426 parts B6b, B6c): the defaults
+/// (no layout file, users' own layouts allowed) without a file or with one
+/// that doesn't load.
+pub fn dashboard_settings(paths: &Paths) -> ferrospot_config::model::Dashboard {
+    std::fs::read_to_string(&paths.config)
+        .ok()
+        .and_then(|text| ferrospot_config::load_toml(&text).ok())
+        .map_or_else(Default::default, |c| c.dashboard)
+}
+
 /// Where the DMR ID database comes from, per the config on disk; `None`
 /// without a valid config.
 pub fn dmr_id_source(paths: &Paths) -> Option<crate::dmrid::Source> {
