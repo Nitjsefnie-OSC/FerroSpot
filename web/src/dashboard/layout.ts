@@ -347,6 +347,40 @@ export function packPages<T>(
   return pages
 }
 
+/** The pages the pager shows in view mode (decision 81): `items` packed by
+ * height in the pager's `room` px, and when that takes more than one page,
+ * packed again with the page nav's `nav` px left free. Three px: the page's
+ * 1 px padding, which keeps focus rings inside it, and a pixel so rounding
+ * never wraps a card into a column off the page. */
+export function pagesByHeight<T>(
+  items: readonly T[],
+  height: (item: T) => number,
+  room: number,
+  nav: number,
+  columns: number,
+  gap: number,
+): T[][] {
+  const all = packPages(items, height, room - 3, columns, gap)
+  return all.length === 1 ? all : packPages(items, height, room - nav - 3, columns, gap)
+}
+
+/** `layout` with the cards it shows on `pages` (#842 part A: the edit
+ * preview after a size change). `pages` holds the stored cards in their
+ * order, less the ones the hotspot can't show now; each of those stays after
+ * the card it followed (on the first page if none). No pages: `layout`. */
+export function withPages(layout: PagedLayout, pages: readonly (readonly CardId[])[]): PagedLayout {
+  if (pages.length === 0) return layout
+  const on = new Map<CardId, number>()
+  pages.forEach((page, k) => page.forEach((id) => on.set(id, k)))
+  const out: CardId[][] = pages.map(() => [])
+  let k = 0
+  for (const id of layout.pages.flat()) {
+    k = on.get(id) ?? k
+    out[k]!.push(id)
+  }
+  return { ...layout, pages: out }
+}
+
 /** The desktop grid's cards with their sizes and limits (#426). */
 export const DESKTOP_SPECS: Specs = Object.fromEntries(cardsFor('desktop').map((id) => [id, GRID_SPECS[id]!]))
 

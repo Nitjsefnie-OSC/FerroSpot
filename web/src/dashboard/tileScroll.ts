@@ -231,3 +231,12 @@ export function onTileScroll(e: Event): void {
   const el = e.target
   if (el instanceof HTMLElement && el.hasAttribute('data-overflow')) updateMore(el)
 }
+
+/** Scroll the pager's track to `left` at once, past its smooth scrolling
+ * (#842 part A): a smooth scroll back passes the page being left, which the
+ * pager would show on the way, turning the page turned to inert and
+ * dropping the focus in it. */
+export function scrollAtOnce(track: HTMLElement, left: number): void {
+  if (typeof track.scrollTo === 'function') track.scrollTo({ left, behavior: 'instant' })
+  else track.scrollLeft = left
+}
