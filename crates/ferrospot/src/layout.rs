@@ -3,19 +3,29 @@
 //!
 //! - `GET /api/v1/me/layout`: the signed-in account's layout, or `null`
 //!   when it has none yet.
-//! - `PUT /api/v1/me/layout`: replace it (`204`).
+//! - `PUT /api/v1/me/layout`: replace it (`204`); `403` with the code
+//!   `user_layouts_disabled` while `[dashboard] disable_user_layouts` is on
+//!   (#426 part B6c), when everyone sees the station default.
+//! - `GET /api/v1/layout/policy`: `{"user_layouts_disabled": bool}`, read by
+//!   anyone who may see the dashboard.
 //! - `GET /api/v1/layout/default`: the station default, or `null`. Anyone
-//!   who may see the dashboard may read it, viewers included.
+//!   who may see the dashboard may read it, viewers included. It is the one
+//!   set here, else the config file's (`[dashboard] default_layout`,
+//!   [`file`]), else `null`: the built-in layout.
 //! - `PUT /api/v1/layout/default`: replace it (`204`); an admin's session.
+//! - `DELETE /api/v1/layout/default`: remove it (`204`), so the config
+//!   file's or the built-in layout is the default again; an admin's session.
+//! - `GET /api/v1/layout/default/source`: where the default comes from, and
+//!   the config file's path; an admin's session.
 //!
 //! A layout ([`Doc`]) mirrors what the web app keeps in `localStorage`: the
 //! desktop grid's cells and hidden cards, the narrow desktop grid's own
-//! (#426), the phone's and the tablet's pages and hidden cards, and which
-//! cards are folded (and which open on a problem). A device class or the
-//! fold state that is `null` (or left out) is the built-in default. Card ids
-//! and cells are checked for their shape only: an id this build doesn't
-//! know is kept, so a card that only some stations have, or that a later
-//! version adds, keeps its place.
+//! (#426), the phone's and the tablet's pages, hidden cards and card heights
+//! (#811), and which cards are folded (and which open on a problem). A
+//! device class or the fold state that is `null` (or left out) is the
+//! built-in default. Card ids and cells are checked for their shape only: an
+//! id this build doesn't know is kept, so a card that only some stations
+//! have, or that a later version adds, keeps its place.
 //!
 //! Version 2 (#426) stores the desktop grids as cells; version 1 kept the
 //! desktop grid's order only. A version 1 file is still read (the web app
@@ -28,8 +38,10 @@
 //! `default.json`, mode 0600, written atomically. They hold no secrets. They
 //! are read on each request and never cached (NFR-1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, State as AxState};
@@ -48,6 +60,12 @@ use crate::auth::policy::RouterExt as _;
 pub const ME_PATH: &str = "/api/v1/me/layout";
 /// The station default.
 pub const DEFAULT_PATH: &str = "/api/v1/layout/default";
+/// Where the station default comes from; an admin's session.
+pub const SOURCE_PATH: &str = "/api/v1/layout/default/source";
+/// Whether users may keep their own layouts (#426 part B6c).
+pub const POLICY_PATH: &str = "/api/v1/layout/policy";
+/// The refusal's `code` while `[dashboard] disable_user_layouts` is on.
+pub const DISABLED_CODE: &str = "user_layouts_disabled";
 
 /// The layout format a `PUT` takes (#426: the desktop grids as cells).
 pub const VERSION: u64 = 2;
@@ -115,7 +133,15 @@ pub struct Cell {
 pub struct Paged {
     pub pages: Vec<Vec<String>>,
     pub hidden: Vec<String>,
+    /// Card heights on the pager (#811): card id to `compact` or `tall`.
+    /// A card left out is Normal, and so is every card when this is left
+    /// out (a layout from before #811).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sizes: Option<BTreeMap<String, Value>>,
 }
+
+/// The card heights a layout may store; Normal is stored as nothing.
+pub const SIZES: [&str; 2] = ["compact", "tall"];
 
 /// Folded cards (#260), on every device class. A list left out is the
 /// default.
@@ -171,7 +197,23 @@ fn check_paged(device: &str, p: &Paged) -> Result<(), String> {
     for page in &p.pages {
         check_ids(&format!("{device}.pages"), page, &mut seen)?;
     }
-    check_list(&format!("{device}.hidden"), &p.hidden)
+    check_list(&format!("{device}.hidden"), &p.hidden)?;
+    let sizes = p.sizes.as_ref();
+    // A map's keys are unique, so only their shape and count are checked.
+    let ids: Vec<String> = sizes
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .cloned()
+        .collect();
+    check_list(&format!("{device}.sizes"), &ids)?;
+    for (id, size) in sizes.into_iter().flatten() {
+        if !size.as_str().is_some_and(|s| SIZES.contains(&s)) {
+            return Err(format!(
+                "{device}.sizes.{id}: {size} is not a card size (\"compact\" or \"tall\")."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A desktop grid of a layout of `version`: cells in version 2, an order in
@@ -255,15 +297,54 @@ pub fn parse_new(body: Value) -> Result<Doc, String> {
     }
 }
 
-/// The layout files.
+/// The layout files, and the config's default layout file.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    file: Arc<RwLock<FileDefault>>,
+    disabled: Arc<AtomicBool>,
 }
 
 impl Store {
-    pub const fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            file: Arc::default(),
+            disabled: Arc::default(),
+        }
+    }
+
+    /// Take `[dashboard]` from the config (at startup and after each apply):
+    /// read `default_layout` again, and whether users may keep their own.
+    pub fn configure(&self, dashboard: &ferrospot_config::model::Dashboard) {
+        self.set_file(dashboard.default_layout.as_deref());
+        self.disabled
+            .store(dashboard.disable_user_layouts, Ordering::Relaxed);
+    }
+
+    /// Read `[dashboard] default_layout` again.
+    pub fn set_file(&self, path: Option<&str>) {
+        let next = file::read(path);
+        *self.file.write().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// `[dashboard] disable_user_layouts`: everyone sees the station default.
+    pub fn user_layouts_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Relaxed)
+    }
+
+    /// The config's default layout file, as last read.
+    pub fn file(&self) -> FileDefault {
+        self.file
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The station default: the one set here, else the config file's.
+    async fn station_default(&self) -> (Option<Doc>, FileDefault) {
+        let here = Self::read(&self.default_file()).await;
+        (here, self.file())
     }
 
     /// The station default's file.
@@ -325,7 +406,12 @@ impl Store {
 pub fn routes() -> Router<Arc<State>> {
     Router::new()
         .api_route(ME_PATH, get(me_get).put(me_put))
-        .api_route(DEFAULT_PATH, get(default_get).put(default_put))
+        .api_route(
+            DEFAULT_PATH,
+            get(default_get).put(default_put).delete(default_delete),
+        )
+        .api_route(SOURCE_PATH, get(default_source))
+        .api_route(POLICY_PATH, get(policy_get))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
@@ -398,6 +484,13 @@ async fn me_put(
         Ok(f) => f,
         Err(res) => return res,
     };
+    // The station default is enforced (B6-34): nobody saves their own, an
+    // admin included (an admin's edits go to the default). The file stays.
+    if state.layouts.user_layouts_disabled() {
+        let message = "This hotspot's layout is set by its owner.";
+        let body = json!({ "error": message, "code": DISABLED_CODE });
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+    }
     match body_doc(body) {
         Ok(doc) => save(file, &doc, &name).await,
         Err(res) => res,
@@ -405,7 +498,49 @@ async fn me_put(
 }
 
 async fn default_get(AxState(state): AxState<Arc<State>>) -> Json<Option<Doc>> {
-    Json(Store::read(&state.layouts.default_file()).await)
+    let (here, file) = state.layouts.station_default().await;
+    Json(here.or_else(|| file.doc().cloned()))
+}
+
+/// Whether everyone sees the station default (B6-31): anyone who may see
+/// the dashboard reads it, before choosing which layout to draw.
+async fn policy_get(AxState(state): AxState<Arc<State>>) -> Json<Value> {
+    Json(json!({ DISABLED_CODE: state.layouts.user_layouts_disabled() }))
+}
+
+/// Where the station default comes from (B6-28), for the admin's controls:
+/// `here`, `file` or `built_in`; the configured path, and why its file
+/// isn't used, when there is one.
+async fn default_source(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
+    if let Err(res) = admin(&state, &headers) {
+        return res;
+    }
+    let (here, file) = state.layouts.station_default().await;
+    let source = match (&here, file.doc()) {
+        (Some(_), _) => "here",
+        (None, Some(_)) => "file",
+        (None, None) => "built_in",
+    };
+    Json(json!({ "source": source, "path": file.path(), "problem": file.problem() }))
+        .into_response()
+}
+
+/// `Ok` for an admin's session, or the reply that refuses the request.
+fn admin(state: &State, headers: &HeaderMap) -> Result<(), Response> {
+    let Some(session) = crate::auth::http::current_session(&state.auth, headers) else {
+        return Err(signed_out());
+    };
+    // Every account is an admin today (decision 37); roles with less come
+    // with API keys (#183), and they may not change everyone's default.
+    if !matches!(session.identity.role, Role::Admin) {
+        // coverage: ignore-start every account is an admin until #183
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Only an admin can set the default layout.",
+        ));
+        // coverage: ignore-end
+    }
+    Ok(())
 }
 
 async fn default_put(
@@ -413,18 +548,8 @@ async fn default_put(
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    let Some(session) = crate::auth::http::current_session(&state.auth, &headers) else {
-        return signed_out();
-    };
-    // Every account is an admin today (decision 37); roles with less come
-    // with API keys (#183), and they may not set everyone's default.
-    if !matches!(session.identity.role, Role::Admin) {
-        // coverage: ignore-start every account is an admin until #183
-        return error(
-            StatusCode::FORBIDDEN,
-            "Only an admin can set the default layout.",
-        );
-        // coverage: ignore-end
+    if let Err(res) = admin(&state, &headers) {
+        return res;
     }
     match body_doc(body) {
         Ok(doc) => save(state.layouts.default_file(), &doc, "default").await,
@@ -432,5 +557,34 @@ async fn default_put(
     }
 }
 
+/// *Reset the default* (#426 part B6): remove the one set here, so the
+/// config file's or the built-in layout is the default again. No default
+/// set is a reset too.
+async fn default_delete(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
+    if let Err(res) = admin(&state, &headers) {
+        return res;
+    }
+    match tokio::fs::remove_file(state.layouts.default_file()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot reset the default dashboard layout");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not reset the default layout. Open System → Logs to see why, then try again.",
+            )
+        }
+    }
+}
+
+pub mod file;
+pub use file::FileDefault;
+
+#[cfg(test)]
+mod file_tests;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

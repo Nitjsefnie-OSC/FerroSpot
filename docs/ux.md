@@ -157,7 +157,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
    apply; nothing is half-applied. A page's *Edit* opens its settings
    page. With mistakes, no *Apply*: a list, each with *Fix on <step>* (or
    *Fix in Settings* for a setting no step shows), also after a refused
-   apply.
+   apply. Once the apply succeeds, the end of setup: the result, then
+   [*Program your radio*](#program-your-radio) (the Radio card's button and
+   sheet, once the hotspot has reported its frequencies; #439) and *Done*,
+   which opens the dashboard.
 
 - **Stepper:** a numbered list of the four steps as buttons, any of them
   reachable at any time; the current one is bold with a filled number and
@@ -192,9 +195,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
   and column. A viewer is never sent, and sees the first-start card's viewer
   text instead. System's *Station setup* card has *Run setup again*.
 - **Not yet** (#127 parts C to E): probing the modem, network checks and help,
-  *Program your radio*, the parrot test and the verdict.
-- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`
-  and `station-setup-mistake-*` (a mistake sent back to Station).
+  the parrot test and the verdict.
+- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`,
+  `station-setup-mistake-*` (a mistake sent back to Station) and
+  `station-setup-applied-*` (the end, after the apply).
 
 ### System sections
 
@@ -834,6 +838,117 @@ or one a later version adds) keep their place in a saved layout; the dashboard
 leaves them out when it draws. Phones and tablets
 get curated pages instead of the grid squeezed into one column (below).
 
+**Export and import** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
+`layoutFile.ts`). In edit mode, *Layout options* sits between *Reset layout*
+and *Done*. On the desktop it opens a popover under the button, which Escape
+or a click outside closes, with focus going back to the button. On phones and
+tablets it opens the bottom sheet. Its **Your layout** group has two plain
+buttons, with no helper text:
+
+- *Export layout* downloads `ferrospot-layout-YYYY-MM-DD.json` (the local
+  date) at once, and the status line says *Layout exported as {file}*. The
+  file is pretty-printed JSON: `{"kind": "ferrospot-layout", "exported",
+  "ferrospot": <version>, "layout": {…}}`, where `layout` is exactly the body
+  `PUT /api/v1/me/layout` takes, with every device class written (`null` for
+  the built-in one). Signed in, it holds the account's layout with any change
+  not yet sent; signed out, this browser's. Nothing personal goes in it: no
+  user, hotspot or callsign.
+- *Import layout…* opens the file picker, and the chosen file applies at
+  once. The file is checked first, and the layout stays as it was if a check
+  fails:
+  - over 64 KiB, not JSON, or neither the wrapper nor a bare layout document:
+    *This file isn't a FerroSpot layout. Choose a file made with Export
+    layout.*;
+  - a newer layout version: *This layout is from a newer FerroSpot. Update
+    this hotspot, then import it again.*;
+  - anything the server's checks refuse, unknown fields included: *This
+    layout file is damaged, so nothing was imported.*
+
+  The error goes in an alert line, and no text from the file is ever shown. A
+  version 1 file is laid out like a stored one. Only the parts the file has
+  are replaced: a missing device class stays, and one that is `null` goes back
+  to built-in.
+- After an import, *Layout imported* shows with **Undo import**, which takes
+  the focus. Undo puts back the whole layout from before (every class and the
+  folds), says *Import undone* and returns focus to *Layout options*. It's
+  offered until the next layout change or *Done*.
+- An import counts as an edit: it syncs to the account like any change, and a
+  browser stops following the station default.
+
+**This hotspot's default** (#426 part B6, `DefaultOptions.tsx`,
+`layoutDefault.ts`) is a second group in the same popover or sheet. It's
+rendered only for a signed-in session with the `admin` role, never shown
+disabled. It reads the default when it opens, so viewers pay nothing. It
+holds:
+
+- a quiet source line, *Current default: Set here* (an admin set it), *From
+  the config file* followed by the path in the code font (#426 part B6b,
+  below), or *Built-in* (neither). When the config names a file that can't
+  be used and nothing is set here, it says *Current default: Built-in. The
+  config file isn't used: see System health.*, where *System health* closes
+  the popover and scrolls to that card;
+- *Export the default*, which downloads the station default as it stands
+  (the built-in one as all `null`) in the export format, named
+  `ferrospot-default-layout-YYYY-MM-DD.json`;
+- *Use as the default…*, which sends this account's whole layout (every
+  device class and the folds) to `PUT /api/v1/layout/default`;
+- *Reset the default…*, shown only while the source is *Set here*, which
+  sends `DELETE /api/v1/layout/default`, so the config file's layout, or
+  else the built-in one, is the default again.
+
+Both changes ask first in an alert dialog, with the focus on *Cancel*:
+*Use this layout as the hotspot's default?* (everyone who hasn't made their
+own layout sees it at their next load, and layouts people have made stay),
+and *Reset the hotspot's default?* (back to the one in the hotspot's config
+file when that file is usable, else to the built-in layout). Cancel, Escape
+and the action all return the focus to *Layout options*. The status line
+then says *This layout is now the hotspot's default.* or *The default is
+back to the config file.* / *…the built-in layout.*, and a refusal goes in
+the alert line: *Only
+an admin can set the default layout.* (403), *Sign in again to change the
+default.* (401), or *The hotspot didn't save the default. Try again.*
+Neither change touches the admin's own layout or leaves edit mode. Browsers
+that follow the default pick it up at their next load, never mid-session.
+
+The kiosk view has none of this.
+
+**The default from the config file** (#426 part B6b, `layout/file.rs`):
+`[dashboard] default_layout = "/config/layout.json"` names a file made with
+*Export layout* or *Export the default* (a bare layout document works too),
+so a clean deployment starts with a chosen layout. The precedence is: a
+default set here, then the file, then the built-in layout. Users' own
+layouts are never changed by it. The file is read at startup and after each
+apply, with the import's checks (64 KiB at most, a layout of a version this
+build reads, the server's shape check). A file that is missing, can't be
+read, isn't a layout, is from a newer FerroSpot or is damaged never stops the
+hotspot: it logs the path and the reason, uses the next source down, and
+System health shows a warning row, *Default layout · Not used*, whose detail
+is *{path}: {reason}.* signed in, or *The configured default layout:
+{reason}.* for a viewer. A usable file, or no key, shows no row.
+
+**Enforced layout** (#426 part B6c, `[dashboard] disable_user_layouts =
+true`, off when not set): everyone, signed in or not, sees the station
+default (the precedence above) on every device class, folds and card sizes
+included, read from `GET /api/v1/layout/policy` at each load. People's own
+layouts aren't deleted, just not used: the server refuses
+`PUT /api/v1/me/layout` with `403 user_layouts_disabled`, and a viewer's
+own layout is kept aside in the browser. Both come back unchanged when the
+key goes off. Anyone but an admin gets no *Edit layout*: in its place a
+quiet line with a lock, *This hotspot's layout is set by its owner.*, and
+*Export* (named *Export layout*), which downloads the station default.
+Folding a card still works, but isn't kept past the load. An admin keeps
+*Edit layout*, and the toolbar says *You're editing the hotspot's layout.
+Everyone sees your changes.* (*…for narrow windows…* on the narrow grid, in
+place of the narrow-window note). Each edit is saved to the default after
+the same ~1 s pause, never to the admin's own layout, and a failed save
+shows the default's failure line. *Reset layout* and the *Your layout*
+group go; the default's group has *Export the default*, *Import into the
+default…* (*Layout imported. Everyone sees it.*, with *Undo import*) and,
+while it's set here, *Reset the default…*, which then shows the default it
+went back to. A page that loaded before the key went on stops saving at the
+first refusal, without a message, and shows the enforced state at its next
+load.
+
 #### The desktop grid
 
 On desktop the dashboard is a **grid of placed cards** (#426, decision 132,
@@ -1260,6 +1375,32 @@ reachable from their section page; nothing is lost on desktop.
 | Services | left out (System) | compact | full |
 | System health | left out (the status bar's health pill) | full | full |
 
+**Sizes on the pager (#811, decision 136).** On the phone and tablet pages
+each card can also be **Compact**, **Normal** or **Tall**, chosen in edit
+mode (see [Small screens](#small-screens-curate-then-page)). A size is not a
+variant: the variant follows the device class, the size is the user's choice
+per card. Normal is the card as above. The registry (`sizes` in `CARDS`,
+`dashboard/layout.ts`) lists what each card offers; a card that offers only
+Normal has no size control. Compact never hides trouble: a warning or error
+the Normal card shows stays, in the same words. The empty and waiting texts
+and the *Not live* chip are the same at every size, and nothing in view mode
+says which size a card is. The desktop grid, `/simple` and the kiosk routes
+ignore sizes.
+
+| Card | Compact | Tall |
+|---|---|---|
+| Activity | the last 3 calls (a live call first), *Show all*; no heartbeat bar, column headings or short key-up note, whatever the *Rows* setting | the heartbeat bar and twice the Normal rows, at most 20, scrolling in the tile past its bound (decision 90) |
+| Satellites | *Fix*, *Satellites* and *Locator*, plus *Clock offset* while it isn't *In step*; no sky plot, DOP, position or list | Normal with the *Satellite list* open (still a disclosure) |
+| Now | the pill, then the callsign one type step smaller with its ID, the mode line (mode, → destination, source) and, idle, the *Last heard* eyebrow; *Was on air* while not live; no name or location, *On air*/RSSI/BER, *Links*, *Before that*, or the phone's health line while it says OK | Normal with *Before that* at 8 calls |
+| Radio | the frequency line (`438.800/433.800 · duplex`), then *Modem* and *TRX*, plus *Mode* while it is at fault; no *Program your radio* or facts grid | Normal plus what the desktop card adds: the RSSI and BER sparklines and the fact details |
+| Networks | each network on one line, its name and state chip, wrapping; D-Star's REF rows fold into the D-Star item; a problem keeps its words and its fix link (*Check the password for BM*); no *Open Networks* | not offered |
+| Services (tablet) | a chip per service by its short name (`host dmrgw ysfgw mqtt`), wrapping; a problem adds its state in words (`host Stopped`); no details or *Open System* | not offered |
+| Modes, System health | not offered | not offered |
+
+Screenshots: `img/screenshots/dashboard-sizes-*.png` (a phone mix in 2
+pages, a tablet mix in 1), `dashboard-size-now-problem-390x844-dark.png`
+and `dashboard-size-networks-auth-390x844-dark.png` (trouble in Compact).
+
 ### First start
 
 #109. While the hotspot has no config file, a **Station setup** card sits
@@ -1552,7 +1693,8 @@ frequency that doesn't match is the most common reason a radio hears
 nothing, finding 31). It opens from the Radio card's *Program your radio*
 button and from the frequency pill's sheet, which it replaces (two sheets
 never stack); focus returns to the button or pill that opened it. The end of
-first-run setup will link to it too, once #309's new setup screen lands.
+[first-run setup](#first-run-setup) has the same button, by *Done* once the
+apply has succeeded.
 The sheet is its own chunk, loaded when it first opens
 (`web/src/program/`).
 
@@ -2118,6 +2260,32 @@ vertical scroll.
    grid are saved separately. "Edit layout" on a phone or tablet moves cards
    between pages and reorders them within a page; a page that overflows
    pushes its last cards on to the next page.
+   - **Card sizes (#811, decision 136).** A card that offers more than
+     Normal ([the sizes table](#dashboard)) gets a second row on its edit
+     bar, under the move buttons and *Hide*: a segmented control, always
+     *Compact · Normal · Tall*, with no visible label or helper text. It is
+     a `fieldset` with a visually hidden legend (*Size of Activity*) and one
+     native radio per segment, so Tab reaches the checked one and the arrow
+     keys choose; each segment is at least 44 × 44 px. The chosen one is
+     bold with a 2 px inset accent border and a check (a Highlight border in
+     forced colours), never colour alone. A tap applies the size at once,
+     with no transition, and the focus stays on the segment; a card that
+     no longer fits its page (Tall after another card) moves on to the next
+     one, which is shown, with the focus. Too narrow for one row (200 %
+     text, a longer language) the segments wrap into full-width rows. The
+     stored pages count a phone card as Compact one share, Normal its usual
+     share and Tall a page of its own; on *Done* the pages are packed once
+     afresh at the new heights, also on a pager touched before (decision 90
+     amended), and when that changes how many pages there are the toolbar's
+     status line says *Dashboard: 2 pages* once. The sizes are saved with
+     the device class's pages (`sizes`, Normal left out) and follow the
+     account; *Reset layout* sets every card back to Normal. Screenshots:
+     `img/screenshots/dashboard-size-edit-*.png`,
+     `dashboard-activity-tall-390x844-dark.png`,
+     `dashboard-satellites-tall-390x844-dark.png`,
+     `dashboard-short-844x390-compact-dark.png`.
+
+     ![Edit mode on a phone: Activity's edit bar with Compact chosen](../img/screenshots/dashboard-size-edit-activity-390x844-dark.png)
 5. **Long lists are paginated** (pages of about 20 with page controls), end
    in a bounded "Show more", or are a windowed list with a fixed bound. No
    endless infinite scroll: prototype lists are paginated, and the Activity

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import { useAvailableCards } from '../dashboard/availability.ts'
 import { cardPref } from '../dashboard/collapse.ts'
 import FirstStart from '../dashboard/FirstStart.tsx'
@@ -42,18 +42,29 @@ import {
   pagerOrder,
   readLayout,
   readNarrow,
+  resized,
   savePage,
   savePaged,
   showPaged,
+  sizeIn,
+  sizePaged,
+  sizesOf,
   variantOf,
   writeLayout,
   writeNarrow,
   type CardId,
+  type CardSize,
+  type CardSizes,
   type PagedDevice,
   type PagedLayout,
   type Variant,
 } from '../dashboard/layout.ts'
-import { layoutChanged, useLayoutSync } from '../dashboard/layoutSync.ts'
+import { layoutChanged, layoutEnforced, useLayoutSync } from '../dashboard/layoutSync.ts'
+import { EnforcedNote } from '../dashboard/Enforced.tsx'
+import { useAuth } from '../auth/session.ts'
+import { useStore } from '../store.ts'
+import { ImportResult, LayoutOptions } from '../dashboard/LayoutOptions.tsx'
+import { useLayoutShare } from '../dashboard/layoutShare.ts'
 import { reducedMotion, useDeviceClass, useShort, useTallWide, type DeviceClass } from '../deviceClass.ts'
 import { list } from '../format.ts'
 import Icon, { type IconName } from '../icons.tsx'
@@ -62,7 +73,7 @@ import SetupEntry from '../setup/entry.tsx'
 /** Draws one card, each inside its own error boundary (TileBoundary): a fault
  * in one card leaves the others up; the page's ErrorBoundary (App.tsx) is the
  * fallback above them. */
-type RenderCard = (id: CardId, variant: Variant) => React.ReactNode
+type RenderCard = (id: CardId, variant: Variant, size?: CardSize) => React.ReactNode
 
 function IconButton({
   icon,
@@ -82,6 +93,28 @@ function IconButton({
     <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick} disabled={disabled} data-hide={hides}>
       <Icon name={icon} />
     </button>
+  )
+}
+
+/** A card's size on the pager (#811), the second row of its edit bar: a
+ * native radio per size it offers, Compact · Normal · Tall, so Tab reaches
+ * the checked one and the arrow keys choose. Only on cards that offer more
+ * than Normal; nothing in view mode says which size a card is. */
+function SizeControl({ id, size, onSize }: { id: CardId; size: CardSize; onSize: (size: CardSize) => void }) {
+  const name = useId()
+  const sizes = sizesOf(id)
+  if (sizes.length < 2) return null
+  return (
+    <fieldset className="size-control" data-testid={`size-${id}`}>
+      <legend className="visually-hidden">{t('dashboard.size.legend', { card: CARDS[id].title })}</legend>
+      {sizes.map((s) => (
+        <label key={s} className="size-segment">
+          <input type="radio" className="visually-hidden" name={name} value={s} checked={s === size} onChange={() => onSize(s)} />
+          {s === size && <Icon name="check" />}
+          {t(`dashboard.size.${s}`)}
+        </label>
+      ))}
+    </fieldset>
   )
 }
 
@@ -144,6 +177,8 @@ function Toolbar({
   hidden,
   unavailable,
   said,
+  tell,
+  after = '',
   onShow,
   onReset,
   grid,
@@ -151,17 +186,30 @@ function Toolbar({
   root: RefObject<HTMLDivElement | null>
   editing: boolean
   setEditing: (on: boolean) => void
+  /** Says `text` in the status line (*Layout options*, #426 part B6). */
+  tell: (text: string) => void
   /** Hidden cards that can be shown now. */
   hidden: CardId[]
   /** Optional cards this device class shows, but the hotspot can't now. */
   unavailable: CardId[]
   said: Said
+  /** Said once editing is done (the pager's new page count, #811). */
+  after?: string
   onShow: (id: CardId) => void
   onReset: () => void
   /** The desktop grid's state (#426): the narrow grid is being edited,
    * the cards that keep a slot while their mode is off, no card is drawn. */
   grid?: { narrow: boolean; modeOff: CardId[]; empty: boolean }
 }) {
+  const share = useLayoutShare(editing, tell)
+  // The hotspot enforces its default (#426 part B6c): only an admin edits,
+  // and an admin's edits are the default.
+  const enforced = useStore(layoutEnforced, (v) => v)
+  const auth = useAuth()
+  const locked = enforced && !(auth.status === 'signed-in' && auth.user.role === 'admin')
+  const editNote = enforced
+    ? t(grid?.narrow ? 'dashboard.enforced.adminNoteNarrow' : 'dashboard.enforced.adminNote')
+    : grid?.narrow && t('dashboard.grid.narrowNote')
   return (
     <div className="dash-toolbar" ref={root}>
       {/* The sidebar says where you are; the heading stays for screen readers (#130, decision 54). */}
@@ -169,7 +217,7 @@ function Toolbar({
         {t('dashboard.title')}
       </h1>
       {!editing && grid?.empty && <p className="dash-empty">{t('dashboard.grid.empty')}</p>}
-      {editing && grid?.narrow && <p className="dash-note dash-narrow">{t('dashboard.grid.narrowNote')}</p>}
+      {editing && editNote && <p className="dash-note dash-narrow">{editNote}</p>}
       {editing && grid && grid.modeOff.length > 0 && (
         <p className="dash-note" data-testid="cards-mode-off">
           {t('dashboard.grid.modeOff', { cards: list(grid.modeOff.map((id) => CARDS[id].title)) })}
@@ -201,18 +249,29 @@ function Toolbar({
           Every other message ends in a no-break space, so the same words are
           a change and are said again. */}
       <p className="visually-hidden" role="status">
-        {editing ? said.text + (said.n % 2 === 0 && said.text !== '' ? '\u00a0' : '') : ''}
+        {editing ? said.text + (said.n % 2 === 0 && said.text !== '' ? '\u00a0' : '') : after}
       </p>
+      {editing && <ImportResult share={share} />}
       <div className="dash-actions">
         {editing && (
-          <button type="button" className="button ghost" onClick={onReset}>
-            <Icon name="reset" />
-            {t('dashboard.resetLayout')}
-          </button>
+          <>
+            {/* Enforced, Reset the default… does this (B6-36). */}
+            {!enforced && (
+              <button type="button" className="button ghost" onClick={onReset}>
+                <Icon name="reset" />
+                {t('dashboard.resetLayout')}
+              </button>
+            )}
+            <LayoutOptions share={share} sheet={!grid} tell={tell} />
+          </>
         )}
         {/* One button, so focus stays on it: an icon while browsing, Done
             while editing. Its name changes, so it carries no pressed state
-            (a toggle keeps one name; #426). */}
+            (a toggle keeps one name; #426). Enforced, a note in its place for
+            anyone but an admin (B6-32). */}
+        {locked && !editing ? (
+          <EnforcedNote />
+        ) : (
         <button
           type="button"
           className={editing ? 'button' : 'icon-button'}
@@ -224,6 +283,7 @@ function Toolbar({
         >
           {editing ? t('dashboard.editDone') : <Icon name="edit" />}
         </button>
+        )}
       </div>
     </div>
   )
@@ -452,6 +512,7 @@ function DesktopGrid({ render, revision }: { render: RenderCard; revision: numbe
         hidden={showable}
         unavailable={unavailableOn('desktop', available).filter((id) => !off.includes(id))}
         said={said}
+        tell={tell}
         onShow={(id) => {
           setLayout(showCard(layout, id, DESKTOP_SPECS, cols))
           shown(id, showable)
@@ -574,17 +635,35 @@ function usePackedPages(
   columns: number,
   enabled: boolean,
   short: boolean,
+  cardSizes: CardSizes | undefined,
 ): CardId[][] | null {
   const [packed, setPacked] = useState<CardId[][] | null>(null)
+  // Back from editing, the pages packed before it are stale until measured
+  // again: none until then, so the pager can tell when Done's are in.
+  const [wasEnabled, setWasEnabled] = useState(enabled)
+  if (wasEnabled !== enabled) {
+    setWasEnabled(enabled)
+    if (enabled) setPacked(null)
+  }
   const nav = useRef(52)
   const open = useRef(new Map<string, number>())
   // Once the user touches the pager, growth no longer repacks the pages
   // (decision 90): the heights they were packed by stay until the pager's
   // size changes, and a card that grows scrolls within its bounds.
   const frozen = useRef<Packing | null>(null)
+  const packedSizes = useRef(cardSizes)
   const key = items.join(' ')
+  const sizesKey = JSON.stringify(cardSizes ?? {})
   useLayoutEffect(() => {
     const el = pager.current
+    // A card whose size changed packs at its new height, also when folded
+    // (#811 criteria line 14): the open height it had is forgotten.
+    resized(packedSizes.current, cardSizes).forEach((id) => open.current.delete(id))
+    packedSizes.current = cardSizes
+    // Done packs the pages once afresh, with the sizes chosen while editing,
+    // even on a pager touched before (#811 line 13); decision 90 holds again
+    // from the next touch.
+    if (!enabled) frozen.current = null
     if (!enabled || !el || typeof ResizeObserver !== 'function') return
     const slots = () => el.querySelectorAll<HTMLElement>('.pager-page > [data-card]')
     const measure = () => {
@@ -665,9 +744,10 @@ function usePackedPages(
       el.removeEventListener('keydown', freeze, true)
       el.removeEventListener('scroll', onTileScroll, true)
     }
-    // `key` stands for `items`; `packed` changes re-run it to watch new pages.
+    // `key` stands for `items` and `sizesKey` for `cardSizes`; `packed`
+    // changes re-run it to watch new pages.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pager, key, columns, enabled, short, packed])
+  }, [pager, key, columns, enabled, short, packed, sizesKey])
   // Editing shows the stored pages, unbounded.
   useLayoutEffect(() => {
     const el = pager.current
@@ -686,6 +766,7 @@ function Pager({
   render,
   edit,
   hid,
+  onPages,
 }: {
   device: PagedDevice
   /** The short class (#713): one column, natural heights, the document scrolls. */
@@ -697,11 +778,13 @@ function Pager({
   render: RenderCard
   edit: (next: PagedLayout) => void
   hid: (card: CardId, order: readonly CardId[]) => void
+  /** Done changed how many pages there are: `count` now. */
+  onPages: (count: number) => void
 }) {
   const stored = layout.pages.map((page) => page.filter((id) => available.includes(id))).filter((page) => page.length > 0)
   const pagerEl = useRef<HTMLDivElement>(null)
   // While editing, the stored pages, which the edit controls move cards between.
-  const packed = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short)
+  const packed = usePackedPages(pagerEl, stored.flat(), pagerColumns(device, short), !editing, short, layout.sizes)
   const pages = packed ?? stored
   const track = useRef<HTMLDivElement>(null)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
@@ -770,6 +853,42 @@ function Pager({
       go(cur + (e.key === 'ArrowRight' ? 1 : -1), true)
     }
   }
+  // A new size redraws the card's page, which takes the focus with it: it
+  // goes back to the chosen segment (#811 criteria line 19). A card that
+  // now overflows its page (Tall after another card) moves on to the next,
+  // so that page is shown first, at once, and the focus follows it there.
+  // One page turn per size change: if the turn doesn't land, the focus
+  // still goes back now, so no later render can take it.
+  const refocus = useRef<{ id: CardId; size: CardSize; turned?: boolean } | null>(null)
+  useLayoutEffect(() => {
+    const want = refocus.current
+    if (!want) return
+    const p = pages.findIndex((page) => page.includes(want.id))
+    if (p >= 0 && p !== cur && !want.turned) {
+      want.turned = true
+      show(p)
+      return
+    }
+    refocus.current = null
+    const el = track.current
+    if (el && el.clientWidth > 0) el.scrollLeft = cur * el.clientWidth
+    pagerEl.current?.querySelector<HTMLInputElement>(`[data-card="${want.id}"] input[value="${want.size}"]`)?.focus()
+  })
+  // Done packs the pages afresh (#811 line 13): when that changes how many
+  // there are, the toolbar's status line says so, once.
+  const viewed = useRef(pages.length)
+  const before = useRef<number | null>(null)
+  const settled = packed !== null || typeof ResizeObserver !== 'function'
+  useEffect(() => {
+    if (editing) {
+      before.current ??= viewed.current
+      return
+    }
+    if (!settled) return
+    viewed.current = pages.length
+    if (before.current !== null && before.current !== pages.length) onPages(pages.length)
+    before.current = null
+  }, [editing, settled, pages.length, onPages])
 
   return (
     <div className="pager" data-device={device} data-packed={packed ? '' : undefined} ref={pagerEl}>
@@ -792,7 +911,7 @@ function Pager({
             inert={p !== cur}
           >
             {page.map((id, i) => (
-                <div key={id} className={`card-slot slot-${id}`} data-card={id}>
+                <div key={id} className={`card-slot slot-${id}`} data-card={id} data-size={layout.sizes?.[id]}>
                   {editing && (
                     <div className="edit-bar">
                       <span className="edit-title">{CARDS[id].title}</span>
@@ -809,9 +928,17 @@ function Pager({
                           hid(id, layout.pages.flat())
                         }}
                       />
+                      <SizeControl
+                        id={id}
+                        size={sizeIn(layout, id)}
+                        onSize={(size) => {
+                          refocus.current = { id, size }
+                          edit(sizePaged(layout, id, size, device))
+                        }}
+                      />
                     </div>
                   )}
-                  {render(id, variantOf(id, device) ?? 'compact')}
+                  {render(id, variantOf(id, device) ?? 'compact', sizeIn(layout, id))}
                 </div>
             ))}
           </div>
@@ -863,9 +990,16 @@ function PagedDashboard({
     setSeen(revision)
     setLayoutState(loadPaged(window.localStorage, device))
   }
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditingState] = useState(false)
+  // What the status line says once editing is done: the new page count.
+  const [after, setAfter] = useState('')
+  const setEditing = (on: boolean) => {
+    setEditingState(on)
+    setAfter('')
+  }
+  const onPages = useCallback((count: number) => setAfter(t('dashboard.size.pages', { count })), [])
   const toolbar = useRef<HTMLDivElement>(null)
-  const { said, hid, shown } = useEditFocus(toolbar, editing)
+  const { said, hid, shown, tell } = useEditFocus(toolbar, editing)
   const available = useAvailableCards()
   const edit = (next: PagedLayout) => {
     savePaged(window.localStorage, device, next)
@@ -882,6 +1016,8 @@ function PagedDashboard({
         hidden={showable}
         unavailable={unavailableOn(device, available)}
         said={said}
+        tell={tell}
+        after={after}
         onShow={(id) => {
           edit(showPaged(layout, id, device))
           shown(id, showable)
@@ -889,7 +1025,7 @@ function PagedDashboard({
         onReset={() => edit(defaultPaged(device, pagerOrder(window.localStorage)))}
       />
       <FirstStart />
-      <Pager device={device} short={short} layout={layout} available={available} editing={editing} render={render} edit={edit} hid={hid} />
+      <Pager device={device} short={short} layout={layout} available={available} editing={editing} render={render} edit={edit} hid={hid} onPages={onPages} />
     </>
   )
 }
@@ -899,7 +1035,7 @@ const unavailableOn = (device: DeviceClass, available: readonly CardId[]): CardI
   CARD_IDS.filter((id) => CARDS[id].optional !== undefined && variantOf(id, device) !== null && !available.includes(id))
 
 /** Draws a card with its data (dashboard/live.tsx). */
-const render: RenderCard = (id, variant) => <LiveCard id={id} variant={variant} />
+const render: RenderCard = (id, variant, size) => <LiveCard id={id} variant={variant} size={size} />
 
 /** The `/` page: curated per device class (docs/ux.md). It reads no live
  * data itself: each card subscribes to its own slice (#35), so a feed frame

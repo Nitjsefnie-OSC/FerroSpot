@@ -29,6 +29,12 @@
 //   change. The upgrade: when this browser's own grid reads in that order
 //   with the same cards hidden, its cells and narrow layout (set here
 //   before the hotspot kept cells) stay, and go up as version 2 at once.
+// - Enforced (`[dashboard] disable_user_layouts`, #426 part B6c, read from
+//   `GET /api/v1/layout/policy` at each start): everyone follows the station
+//   default and nothing goes to `/me/layout`. An admin's edits go to the
+//   default instead (`PUT /api/v1/layout/default`, debounced the same way).
+//   This browser's own layout is kept aside (`STASH_KEY`) and put back once
+//   the default isn't enforced any more.
 import { useEffect } from 'react'
 import { getJson } from '../api.ts'
 import { withBase } from '../base.ts'
@@ -38,9 +44,14 @@ import { CARDS_KEY, cardPref } from './collapse.ts'
 import { COLUMNS } from './grid/breakpoints.ts'
 import { migrateV1 } from './grid/store.ts'
 import { CARD_IDS, DESKTOP_SPECS, layoutKey, NARROW_KEY } from './layout.ts'
+import type { DefaultOutcome } from './layoutDefault.ts'
 
 export const ME_LAYOUT_URL = '/api/v1/me/layout'
 export const DEFAULT_LAYOUT_URL = '/api/v1/layout/default'
+export const POLICY_URL = '/api/v1/layout/policy'
+/** This browser's own layout while the default is enforced: `{doc, owner,
+ * unsent}`, put back when it isn't (B6-31). */
+export const STASH_KEY = 'ferrospot.dashboard.layout.own'
 /** Whose layout this browser holds: an account's user name, or
  * `DEFAULT_OWNER` while it is the station default, seeded and not edited
  * since (it then follows the default). None: this browser's own. */
@@ -72,6 +83,8 @@ export interface GridDoc {
 export interface PagedDoc {
   pages: string[][]
   hidden: string[]
+  /** Card heights (#811): `compact` or `tall`; Normal is left out. */
+  sizes?: Record<string, string>
 }
 export interface FoldedDoc {
   collapsed?: string[]
@@ -152,12 +165,24 @@ function grid(v: unknown, legacy = false): GridDoc | null {
   return { items: cells(g.items)!, hidden: g.hidden }
 }
 
+/** Card sizes that look like ones (an id, `compact` or `tall`), at most
+ * `MAX_IDS`, by id in order, so that two layouts compare by content.
+ * Unknown ids are kept. `undefined` for none. */
+function sizes(v: unknown): Record<string, string> | undefined {
+  const entries = Object.entries(record(v) ?? {})
+    .filter(([id, size]) => ID.test(id) && (size === 'compact' || size === 'tall'))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .slice(0, MAX_IDS)
+  return entries.length > 0 ? (Object.fromEntries(entries) as Record<string, string>) : undefined
+}
+
 function paged(v: unknown): PagedDoc | null {
   const o = record(v)
   const hidden = ids(o?.hidden)
   if (!Array.isArray(o?.pages) || !hidden) return null
   const seen = new Set<string>()
-  return { pages: o.pages.slice(0, MAX_PAGES).map((p) => ids(p, seen) ?? []), hidden }
+  const s = sizes(o.sizes)
+  return { pages: o.pages.slice(0, MAX_PAGES).map((p) => ids(p, seen) ?? []), hidden, ...(s && { sizes: s }) }
 }
 
 function folded(collapsed: unknown, openOnProblems: unknown): FoldedDoc | null {
@@ -305,8 +330,24 @@ export function keepUnknownPages(prev: readonly string[][] | undefined, next: re
   return out
 }
 
-const keepPaged = (prev: PagedDoc | null, next: PagedDoc | null): PagedDoc | null =>
-  next && { pages: keepUnknownPages(prev?.pages, next.pages), hidden: keepUnknown(prev?.hidden, next.hidden) }
+/** `next`'s sizes with those `prev` has for cards this build doesn't know. */
+export function keepUnknownSizes(
+  prev: Readonly<Record<string, string>> | undefined,
+  next: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+  const unknown = Object.entries(prev ?? {}).filter(([id]) => !known(id))
+  return sizes({ ...Object.fromEntries(unknown), ...next })
+}
+
+function keepPaged(prev: PagedDoc | null, next: PagedDoc | null): PagedDoc | null {
+  if (!next) return null
+  const s = keepUnknownSizes(prev?.sizes, next.sizes)
+  return {
+    pages: keepUnknownPages(prev?.pages, next.pages),
+    hidden: keepUnknown(prev?.hidden, next.hidden),
+    ...(s && { sizes: s }),
+  }
+}
 
 /** A grid with the unknown cards of `prev` kept in their cells (the build
  * that knows them settles any overlap when it draws). */
@@ -354,6 +395,10 @@ interface SyncState {
   dirty: boolean
   /** Writing the hotspot's layout into storage: not a change to send. */
   applying: boolean
+  /** The default is enforced (B6-31): nothing goes to `/me/layout`. */
+  enforced: boolean
+  /** Enforced, and an admin: changes go to the default (B6-36). */
+  toDefault: boolean
   timer: ReturnType<typeof setTimeout> | undefined
   stop: () => void
 }
@@ -364,9 +409,19 @@ const fresh = (): SyncState => ({
   last: EMPTY,
   dirty: false,
   applying: false,
+  enforced: false,
+  toDefault: false,
   timer: undefined,
   stop: () => {},
 })
+
+/** `[dashboard] disable_user_layouts` as the hotspot last said (#426 part
+ * B6c): everyone sees the station default; only an admin edits it. */
+export const layoutEnforced = createStore(false)
+
+/** Why an enforced admin's last edit didn't reach the default (B6-36);
+ * `n` counts them, so the same words again are said again. */
+export const defaultFault = createStore<{ outcome: Exclude<DefaultOutcome, 'done'>; n: number } | null>(null)
 
 let sync = fresh()
 
@@ -382,20 +437,40 @@ function apply(storage: Storage_, doc: LayoutDoc) {
   layoutRevision.set(layoutRevision.get() + 1)
 }
 
+/** `PUT` `doc` to `url`; `undefined` offline. */
+async function put(url: string, doc: LayoutDoc, keepalive: boolean): Promise<Response | undefined> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const csrf = csrfToken()
+  if (csrf) headers[CSRF_HEADER] = csrf
+  try {
+    return await fetch(withBase(url), { method: 'PUT', headers, body: JSON.stringify(doc), keepalive })
+  } catch {
+    return undefined
+  }
+}
+
+/** The `403` that says the default became enforced (B6-34). */
+async function disabled(res: Response): Promise<boolean> {
+  try {
+    return res.status === 403 && ((await res.json()) as { code?: unknown }).code === 'user_layouts_disabled'
+  } catch {
+    return false
+  }
+}
+
 /** Send this browser's layout (with the hotspot's unknown ids) to the
  * account. Resolves to whether the hotspot has it now. */
 async function send(storage: Storage_, user: string, keepalive = false): Promise<boolean> {
   const next = withUnknown(sync.last, localDoc(storage))
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  const csrf = csrfToken()
-  if (csrf) headers[CSRF_HEADER] = csrf
-  let res: Response
-  try {
-    res = await fetch(withBase(ME_LAYOUT_URL), { method: 'PUT', headers, body: JSON.stringify(next), keepalive })
-  } catch {
+  const res = await put(ME_LAYOUT_URL, next, keepalive)
+  if (!res) return false
+  if (res.status === 401) sessionEnded()
+  // Enforced since this page loaded: stop sending, say nothing; the next
+  // load shows the default (B6-34). The change stays marked unsent.
+  if (await disabled(res)) {
+    if (sync.user === user) sync.user = null
     return false
   }
-  if (res.status === 401) sessionEnded()
   if (!res.ok || sync.user !== user) return false
   sync.last = next
   write(storage, UNSENT_KEY, null)
@@ -403,19 +478,48 @@ async function send(storage: Storage_, user: string, keepalive = false): Promise
   return true
 }
 
+/** An enforced admin's edit: the station default (B6-36). */
+async function sendDefault(next: LayoutDoc, keepalive: boolean): Promise<void> {
+  const res = await put(DEFAULT_LAYOUT_URL, next, keepalive)
+  if (res?.ok) {
+    sync.last = next
+    defaultFault.set(null)
+    return
+  }
+  if (res?.status === 401) sessionEnded()
+  const outcome = res?.status === 401 ? 'signIn' : res?.status === 403 ? 'forbidden' : 'failed'
+  defaultFault.set({ outcome, n: (defaultFault.get()?.n ?? 0) + 1 })
+}
+
 /** Send now what is waiting. */
 export async function flushLayout(storage = pageStorage(), keepalive = false): Promise<void> {
   clearTimeout(sync.timer)
   sync.timer = undefined
   const user = sync.user
-  if (user !== null && !same(withUnknown(sync.last, localDoc(storage)), sync.last)) {
-    await send(storage, user, keepalive)
-  }
+  const next = withUnknown(sync.last, localDoc(storage))
+  if (same(next, sync.last)) return
+  if (sync.toDefault) await sendDefault(next, keepalive)
+  else if (user !== null) await send(storage, user, keepalive)
 }
+
+/** Counts the edits made on this page (`layoutChanged`): an *Undo import*
+ * is offered until the next one (#426 part B6). */
+export const layoutEdits = createStore(0)
 
 /** The dashboard's layout or folds changed on this page. */
 export function layoutChanged(storage = pageStorage()): void {
   if (sync.applying) return
+  layoutEdits.set(layoutEdits.get() + 1)
+  if (sync.enforced) {
+    // Not saved (B6-33): the next load is the default's again. An admin's
+    // edit is the default's (B6-36), so the layout still follows it.
+    if (!sync.toDefault) return
+    sync.dirty = true
+    write(storage, OWNER_KEY, DEFAULT_OWNER)
+    clearTimeout(sync.timer)
+    sync.timer = setTimeout(() => void flushLayout(storage), SAVE_DELAY_MS)
+    return
+  }
   sync.dirty = true
   // An edit of its own: the layout stops following the station default. A
   // viewer's is this browser's; an account's goes to the hotspot.
@@ -424,6 +528,29 @@ export function layoutChanged(storage = pageStorage()): void {
   write(storage, UNSENT_KEY, '1')
   clearTimeout(sync.timer)
   sync.timer = setTimeout(() => void flushLayout(storage), SAVE_DELAY_MS)
+}
+
+/** The layout this page shows, as the account would get it (an unsent
+ * change included, and the hotspot's unknown cards): what *Export layout*
+ * writes (#426 part B6). */
+export function currentLayout(storage = pageStorage()): LayoutDoc {
+  return sync.user === null && !sync.toDefault ? localDoc(storage) : withUnknown(sync.last, localDoc(storage))
+}
+
+/** Put `doc` in place of this browser's layout as an edit of its own: the
+ * dashboard draws it, it stops following the station default, and an
+ * account sends it to the hotspot (an import, or its undo). */
+export function replaceLayout(doc: LayoutDoc, storage = pageStorage()): void {
+  apply(storage, doc)
+  layoutChanged(storage)
+}
+
+/** Replace only the parts an import has; returns the whole layout from
+ * before, for *Undo import*. */
+export function importLayout(part: Partial<LayoutDoc>, storage = pageStorage()): LayoutDoc {
+  const before = localDoc(storage)
+  replaceLayout({ ...before, ...part, version: 2 }, storage)
+  return before
 }
 
 /** Show the station default (the built-in layout while none is set),
@@ -496,17 +623,78 @@ async function loadForUser(storage: Storage_, user: string, started: string): Pr
   await followDefault(storage, started)
 }
 
+/** Whether the default is enforced; not, when the hotspot can't say. */
+async function readPolicy(): Promise<boolean> {
+  try {
+    return await getJson(POLICY_URL, (v) => (v as { user_layouts_disabled?: unknown } | null)?.user_layouts_disabled === true)
+  } catch {
+    return false
+  }
+}
+
+/** Keep this browser's own layout aside while the default is enforced; a
+ * layout that only follows the default needs no keeping. */
+function stash(storage: Storage_): void {
+  const owner = read(storage, OWNER_KEY)
+  const doc = localDoc(storage)
+  if (read(storage, STASH_KEY) !== null || owner === DEFAULT_OWNER || isEmpty(doc)) return
+  write(storage, STASH_KEY, JSON.stringify({ doc, owner, unsent: read(storage, UNSENT_KEY) !== null }))
+}
+
+/** Put the kept layout back, as it was (B6-31): then the usual load runs. */
+function unstash(storage: Storage_): void {
+  const kept = record(readJson(storage, STASH_KEY))
+  if (!kept) return
+  write(storage, STASH_KEY, null)
+  const doc = decodeDoc(kept.doc)
+  if (!doc) return
+  apply(storage, doc)
+  write(storage, OWNER_KEY, typeof kept.owner === 'string' ? kept.owner : null)
+  write(storage, UNSENT_KEY, kept.unsent === true ? '1' : null)
+}
+
+/** After *Reset the default* while it is enforced: show the default now,
+ * so the next edit doesn't send the old one back (B6-36). */
+export async function reloadDefault(storage = pageStorage()): Promise<void> {
+  if (!sync.enforced) return
+  clearTimeout(sync.timer)
+  sync.timer = undefined
+  sync.dirty = false
+  await followDefault(storage, sync.started)
+}
+
 /** Start keeping the layout in step for `who` (`user:<name>` or `viewer`);
- * once per page load for each. */
-export async function startLayoutSync(who: string, storage = pageStorage()): Promise<void> {
+ * once per page load for each. `admin`: an admin's session, which edits the
+ * default while it is enforced. */
+export async function startLayoutSync(who: string, storage = pageStorage(), admin = false): Promise<void> {
   if (sync.started === who) return
   sync.stop()
   clearTimeout(sync.timer)
   sync = { ...fresh(), started: who, last: localDoc(storage) }
   // Folding a card is a change too.
   const unsubscribe = cardPref.subscribe(() => layoutChanged(storage))
+  // Leaving the page: send what waits, without holding the page up.
+  const onHide = () => {
+    if (sync.timer !== undefined) void flushLayout(storage, true)
+  }
+  window.addEventListener('pagehide', onHide)
+  sync.stop = () => {
+    unsubscribe()
+    window.removeEventListener('pagehide', onHide)
+  }
+  const enforced = await readPolicy()
+  if (sync.started !== who) return
+  layoutEnforced.set(enforced)
+  if (enforced) {
+    sync.enforced = true
+    sync.toDefault = admin && who !== 'viewer'
+    stash(storage)
+    await followDefault(storage, who)
+    return
+  }
+  unstash(storage)
+  sync.last = localDoc(storage)
   if (who === 'viewer') {
-    sync.stop = unsubscribe
     // A viewer's own layout stays (no owner). None, the default's, or an
     // account's left behind by a sign-out follows the default, so a shared
     // browser doesn't keep showing the last account's layout. One with a
@@ -518,15 +706,6 @@ export async function startLayoutSync(who: string, storage = pageStorage()): Pro
   }
   const user = who.slice('user:'.length)
   sync.user = user
-  // Leaving the page: send what waits, without holding the page up.
-  const onHide = () => {
-    if (sync.timer !== undefined) void flushLayout(storage, true)
-  }
-  window.addEventListener('pagehide', onHide)
-  sync.stop = () => {
-    unsubscribe()
-    window.removeEventListener('pagehide', onHide)
-  }
   await loadForUser(storage, user, who)
 }
 
@@ -535,9 +714,10 @@ export async function startLayoutSync(who: string, storage = pageStorage()): Pro
 export function useLayoutSync(): number {
   const auth = useAuth()
   const who = auth.status === 'signed-in' ? `user:${auth.user.username}` : auth.status === 'viewer' ? 'viewer' : ''
+  const admin = auth.status === 'signed-in' && auth.user.role === 'admin'
   useEffect(() => {
-    if (who) void startLayoutSync(who)
-  }, [who])
+    if (who) void startLayoutSync(who, undefined, admin)
+  }, [who, admin])
   return useStore(layoutRevision, (n) => n)
 }
 
@@ -547,4 +727,7 @@ export function resetLayoutSync(): void {
   clearTimeout(sync.timer)
   sync = fresh()
   layoutRevision.set(0)
+  layoutEdits.set(0)
+  layoutEnforced.set(false)
+  defaultFault.set(null)
 }

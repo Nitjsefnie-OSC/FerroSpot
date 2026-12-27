@@ -144,6 +144,14 @@ export function cardRows(rows: RowsPref, variant: 'full' | 'compact'): number {
   return rows === 'auto' ? auto : rows
 }
 
+/** The calls the Activity card lists at its pager `size` (#811), from the
+ * `rows` it lists at Normal: Compact the last 3, whatever the *Rows*
+ * setting; Tall twice as many, at most 20. */
+export function sizedRows(rows: number, size: 'compact' | 'normal' | 'tall'): number {
+  if (size === 'compact') return 3
+  return size === 'tall' ? Math.min(2 * rows, 20) : rows
+}
+
 /** "1.5 s" for a threshold, as the filters word it. */
 export const thresholdText = (s: number) => `${s} s`
 

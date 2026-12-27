@@ -11,16 +11,26 @@ import {
   EMPTY,
   ME_LAYOUT_URL,
   OWNER_KEY,
+  POLICY_URL,
   SAVE_DELAY_MS,
+  STASH_KEY,
   UNSENT_KEY,
+  defaultFault,
+  layoutEnforced,
+  reloadDefault,
   decodeDoc,
+  currentLayout,
   flushLayout,
+  importLayout,
   isEmpty,
   keepUnknown,
   keepUnknownPages,
+  keepUnknownSizes,
   layoutChanged,
+  layoutEdits,
   layoutRevision,
   localDoc,
+  replaceLayout,
   resetLayoutSync,
   startLayoutSync,
   withUnknown,
@@ -61,7 +71,19 @@ interface Call {
 
 let calls: Call[] = []
 /** The fake hotspot: its stored layouts and how it answers. */
-let server: { me: unknown; def: unknown; down: boolean; putStatus: number; meStatus: number }
+let server: {
+  me: unknown
+  def: unknown
+  down: boolean
+  putStatus: number
+  meStatus: number
+  /** `[dashboard] disable_user_layouts` (#426 part B6c); its reads aren't
+   * counted in `calls`. */
+  enforced: boolean
+  /** How `PUT /me/layout` refuses while enforced. */
+  meRefusal?: unknown
+  defStatus: number
+}
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -70,11 +92,12 @@ function json(body: unknown, status = 200) {
 beforeEach(() => {
   window.localStorage.clear()
   calls = []
-  server = { me: null, def: null, down: false, putStatus: 204, meStatus: 200 }
+  server = { me: null, def: null, down: false, putStatus: 204, meStatus: 200, enforced: false, defStatus: 204 }
   vi.stubGlobal(
     'fetch',
     vi.fn((url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
+      if (url === POLICY_URL) return Promise.resolve(json({ user_layouts_disabled: server.enforced }))
       calls.push({
         method,
         url,
@@ -84,8 +107,13 @@ beforeEach(() => {
       })
       if (server.down) return Promise.reject(new TypeError('Failed to fetch'))
       if (url === ME_LAYOUT_URL && method === 'PUT') {
+        if (server.enforced) return Promise.resolve(json(server.meRefusal ?? { error: 'set by its owner', code: 'user_layouts_disabled' }, 403))
         if (server.putStatus === 204) server.me = JSON.parse(init!.body as string)
         return Promise.resolve(new Response(null, { status: server.putStatus }))
+      }
+      if (url === DEFAULT_LAYOUT_URL && method === 'PUT') {
+        if (server.defStatus === 204) server.def = JSON.parse(init!.body as string)
+        return Promise.resolve(new Response(null, { status: server.defStatus }))
       }
       if (url === ME_LAYOUT_URL) return Promise.resolve(json(server.me, server.meStatus))
       if (url === DEFAULT_LAYOUT_URL) return Promise.resolve(json(server.def))
@@ -285,6 +313,40 @@ describe('the layout document', () => {
     expect(withUnknown(SERVER, { ...local, folded: { collapsed: [] } }).folded).toEqual({ collapsed: ['aprs'] })
     // Reset to the default: no unknown ids to keep.
     expect(withUnknown(SERVER, EMPTY)).toEqual(EMPTY)
+  })
+
+  it('decodes card sizes (#811) like the server, and keeps those of unknown cards', () => {
+    const phone = (sizes: unknown) => decodeDoc({ version: 1, phone: { pages: [], hidden: [], sizes } })?.phone
+    // Sorted by id, so layouts compare by content; bad ids and values go.
+    expect(phone({ radio: 'tall', aprs: 'compact', Now: 'tall', modes: 'normal', now: 3 })).toEqual({
+      pages: [],
+      hidden: [],
+      sizes: { aprs: 'compact', radio: 'tall' },
+    })
+    // None, or none left: no `sizes` at all.
+    expect(phone({})).toEqual({ pages: [], hidden: [] })
+    expect(phone(['now'])).toEqual({ pages: [], hidden: [] })
+    const many = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`c${i}`, 'tall']))
+    expect(Object.keys(phone(many)?.sizes ?? {})).toHaveLength(64)
+
+    expect(keepUnknownSizes(undefined, undefined)).toBeUndefined()
+    expect(keepUnknownSizes({ aprs: 'tall', now: 'compact' }, { radio: 'compact' })).toEqual({
+      aprs: 'tall',
+      radio: 'compact',
+    })
+    // The dashboard's own choice wins.
+    expect(keepUnknownSizes({ aprs: 'tall' }, { aprs: 'compact' })).toEqual({ aprs: 'compact' })
+    const sized: LayoutDoc = { ...SERVER, phone: { ...SERVER.phone!, sizes: { aprs: 'tall', now: 'compact' } } }
+    expect(withUnknown(sized, { ...EMPTY, phone: { pages: [['now']], hidden: [] } }).phone).toEqual({
+      pages: [['now', 'aprs']],
+      hidden: [],
+      sizes: { aprs: 'tall' },
+    })
+    // Reset: every card Normal again, unknown ones too.
+    expect(withUnknown(sized, EMPTY).phone).toBeNull()
+    // A stored layout round-trips through the dashboard's keys.
+    writeLocal(store, sized)
+    expect(localDoc(store)).toEqual(sized)
   })
 })
 
@@ -714,5 +776,213 @@ describe('viewers', () => {
     resetLayoutSync()
     await startLayoutSync('viewer')
     expect(localDoc(store)).toEqual(EMPTY)
+  })
+})
+
+describe('export and import (#426 part B6)', () => {
+  it('exports what this page shows, an unsent change and the hotspot’s unknown cards included', async () => {
+    server.me = SERVER
+    await startLayoutSync('user:admin')
+    store.setItem(PHONE, JSON.stringify({ pages: [['now']], hidden: [] }))
+    layoutChanged()
+    const doc = currentLayout()
+    expect(doc.phone?.pages).toEqual([['now', 'aprs']])
+    expect(idsOf(doc.desktop)).toContain('aprs')
+    // A viewer's is this browser's.
+    resetLayoutSync()
+    resetAuth({ status: 'viewer' })
+    await startLayoutSync('viewer')
+    expect(currentLayout()).toEqual(localDoc(store))
+  })
+
+  it('imports only the parts a file has, as an edit that goes to the account, and undoes it', async () => {
+    vi.useFakeTimers()
+    server.def = SERVER
+    resetAuth({ status: 'viewer' })
+    await startLayoutSync('viewer')
+    expect(store.getItem(OWNER_KEY)).toBe(DEFAULT_OWNER)
+    const edits = layoutEdits.get()
+    const tablet = { pages: [['radio']], hidden: [] }
+    const before = importLayout({ phone: null, tablet })
+    expect(before).toEqual(SERVER)
+    expect(localDoc(store)).toEqual({ ...SERVER, phone: null, tablet })
+    // Seeded no more; the dashboard draws it, and it counts as an edit.
+    expect(store.getItem(OWNER_KEY)).toBeNull()
+    expect(layoutRevision.get()).toBe(2)
+    expect(layoutEdits.get()).toBe(edits + 1)
+    replaceLayout(before)
+    expect(localDoc(store)).toEqual(SERVER)
+    // Signed in, an import reaches the hotspot like any edit.
+    resetLayoutSync()
+    resetAuth({ status: 'signed-in', user: { username: 'admin', role: 'admin' }, csrf: 'tok' })
+    server.me = SERVER
+    await startLayoutSync('user:admin')
+    importLayout({ folded: null })
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts().at(-1)?.body).toEqual({ ...SERVER, folded: null })
+  })
+})
+
+describe('an enforced default (#426 part B6c)', () => {
+  const MINE: LayoutDoc = { ...EMPTY, desktop: grid(['health', 'now']) }
+  const DEF: LayoutDoc = { ...EMPTY, desktop: grid(['radio', 'activity']), folded: { collapsed: ['radio'] } }
+
+  it('shows everyone the default, writes nothing of theirs, and puts their own layout back when it ends', async () => {
+    vi.useFakeTimers()
+    server.def = DEF
+    server.me = MINE
+    writeLocal(store, MINE)
+    store.setItem(OWNER_KEY, 'admin')
+    server.enforced = true
+    // A signed-in user who isn't an admin.
+    await startLayoutSync('user:admin')
+    expect(layoutEnforced.get()).toBe(true)
+    expect(calls.map((c) => c.url)).toEqual([DEFAULT_LAYOUT_URL])
+    expect(localDoc(store)).toEqual(DEF)
+    expect(store.getItem(OWNER_KEY)).toBe(DEFAULT_OWNER)
+    // A fold works, but isn't saved (B6-33).
+    cardPref.set({ ...cardPref.get(), collapsed: [] })
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    await flushLayout()
+    expect(puts()).toHaveLength(0)
+    // The next load is the default's again.
+    resetLayoutSync()
+    await startLayoutSync('user:admin')
+    expect(localDoc(store)).toEqual(DEF)
+    // The key goes off: this browser's own layout is back, then the account's.
+    server.enforced = false
+    resetLayoutSync()
+    await startLayoutSync('user:admin')
+    expect(layoutEnforced.get()).toBe(false)
+    expect(store.getItem(STASH_KEY)).toBeNull()
+    expect(localDoc(store)).toEqual(MINE)
+    expect(store.getItem(OWNER_KEY)).toBe('admin')
+    expect(puts()).toHaveLength(0)
+  })
+
+  it('keeps a viewer’s own layout, and its unsent mark, for when it ends', async () => {
+    server.def = DEF
+    writeLocal(store, MINE)
+    store.setItem(UNSENT_KEY, '1')
+    server.enforced = true
+    await startLayoutSync('viewer')
+    expect(localDoc(store)).toEqual(DEF)
+    // Seeded from the default: nothing more to keep at the next load.
+    const kept = store.getItem(STASH_KEY)
+    resetLayoutSync()
+    await startLayoutSync('viewer')
+    expect(store.getItem(STASH_KEY)).toBe(kept)
+    server.enforced = false
+    resetLayoutSync()
+    await startLayoutSync('viewer')
+    expect(localDoc(store)).toEqual(MINE)
+    expect(store.getItem(UNSENT_KEY)).toBe('1')
+    expect(store.getItem(OWNER_KEY)).toBeNull()
+    // A kept layout that can't be read is dropped.
+    store.setItem(STASH_KEY, JSON.stringify({ doc: 'no' }))
+    resetLayoutSync()
+    await startLayoutSync('viewer')
+    expect(store.getItem(STASH_KEY)).toBeNull()
+    expect(localDoc(store)).toEqual(MINE)
+  })
+
+  it('sends an admin’s edits to the default, debounced, and says when one fails', async () => {
+    vi.useFakeTimers()
+    server.def = DEF
+    server.enforced = true
+    await startLayoutSync('user:admin', store, true)
+    expect(localDoc(store)).toEqual(DEF)
+    store.setItem(DESKTOP, stored(['activity', 'radio']))
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts().map((c) => c.url)).toEqual([DEFAULT_LAYOUT_URL])
+    expect(idsOf((server.def as LayoutDoc).desktop)).toEqual(['activity', 'radio'])
+    // Still following the default, so it isn't migrated when the key ends.
+    expect(store.getItem(OWNER_KEY)).toBe(DEFAULT_OWNER)
+    expect(currentLayout()).toEqual(server.def)
+    // Nothing new: nothing sent.
+    await flushLayout()
+    expect(puts()).toHaveLength(1)
+    for (const [status, outcome, card] of [
+      [500, 'failed', 'now'],
+      [403, 'forbidden', 'modes'],
+      [401, 'signIn', 'health'],
+    ] as const) {
+      server.defStatus = status
+      store.setItem(DESKTOP, stored(['radio', card]))
+      layoutChanged()
+      await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+      expect(defaultFault.get()?.outcome).toBe(outcome)
+    }
+    expect(authState().status).toBe('signed-out')
+    const n = defaultFault.get()!.n
+    server.down = true
+    layoutChanged()
+    await flushLayout()
+    expect(defaultFault.get()).toEqual({ outcome: 'failed', n: n + 1 })
+    // Saved again: the line goes.
+    server.down = false
+    server.defStatus = 204
+    await flushLayout()
+    expect(defaultFault.get()).toBeNull()
+  })
+
+  it('shows the default again after it was reset, dropping a waiting edit', async () => {
+    vi.useFakeTimers()
+    server.def = DEF
+    server.enforced = true
+    await startLayoutSync('user:admin', store, true)
+    store.setItem(DESKTOP, stored(['now']))
+    layoutChanged()
+    server.def = null
+    await reloadDefault()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts()).toHaveLength(0)
+    expect(localDoc(store)).toEqual(EMPTY)
+    // Not enforced: nothing to reload.
+    server.enforced = false
+    resetLayoutSync()
+    await startLayoutSync('viewer')
+    writeLocal(store, MINE)
+    await reloadDefault()
+    expect(localDoc(store)).toEqual(MINE)
+  })
+
+  it('stops sending, quietly, when the key turns on mid-session', async () => {
+    vi.useFakeTimers()
+    server.me = MINE
+    await startLayoutSync('user:admin')
+    server.enforced = true
+    store.setItem(DESKTOP, stored(['radio']))
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts()).toHaveLength(1)
+    // The change stays unsent, and no more go out.
+    expect(store.getItem(UNSENT_KEY)).toBe('1')
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(puts()).toHaveLength(1)
+    // Another 403 is a plain failure: the sync goes on.
+    server.enforced = false
+    resetLayoutSync()
+    await startLayoutSync('user:admin')
+    server.putStatus = 403
+    store.setItem(DESKTOP, stored(['now']))
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    server.putStatus = 204
+    layoutChanged()
+    await vi.advanceTimersByTimeAsync(SAVE_DELAY_MS)
+    expect(idsOf((server.me as LayoutDoc).desktop)).toEqual(['now'])
+  })
+
+  it('counts a hotspot that can’t say as not enforced', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response('not found', { status: 404 }))),
+    )
+    await startLayoutSync('viewer')
+    expect(layoutEnforced.get()).toBe(false)
   })
 })

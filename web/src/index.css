@@ -175,8 +175,15 @@
 
 .dash-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
   margin-left: auto;
+}
+
+/* A narrow phone wraps whole buttons, never the words inside one (#426). */
+.dash-actions .button {
+  white-space: nowrap;
 }
 
 .dash-toolbar .chips {
@@ -202,6 +209,23 @@
 
 .dash-toolbar .dash-narrow {
   order: 2;
+}
+
+/* The default is enforced (#426 part B6c): a quiet line with a lock where
+ * Edit layout was, in the same row; it wraps rather than clips. */
+.dash-enforced {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-enforced svg {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
 }
 
 /* Add card: optional cards this hotspot can't show yet (#296). */
@@ -319,6 +343,92 @@
   visibility: hidden;
 }
 
+/* --- A card's size on the pager (#811) ---------------------------------------
+ * A second row on the edit bar: one segment per size, 44 px each way. Too
+ * narrow for one row (large text, a long language), the segments wrap into
+ * full-width rows rather than cut their words. Selected: bold, a 2 px inset
+ * accent border and a check, not colour alone. No transition: a size
+ * applies at once. */
+.pager .edit-bar {
+  flex-wrap: wrap;
+}
+
+.size-control {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  border: 0;
+}
+
+.size-segment {
+  position: relative;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--target-touch);
+  min-height: var(--target-touch);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.size-segment + .size-segment {
+  margin-inline-start: -1px;
+}
+
+.size-segment:has(:checked) {
+  z-index: var(--z-raised);
+  font-weight: var(--weight-strong);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.size-segment:has(:focus-visible) {
+  z-index: var(--z-raised);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Compact cards (#811 part C): the Networks and Services items wrap in a
+ * row; the Now callsign is one type step smaller; Radio leads with its
+ * frequency line. */
+.size-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.size-chips li {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.now-body[data-size='compact'] .now-call {
+  font-size: var(--text-xl);
+}
+
+.dashboard[data-device='phone'] .now .now-body[data-size='compact'] .now-call {
+  margin-top: 0;
+  font-size: var(--text-2xl);
+}
+
+.radio-line {
+  margin: 0 0 var(--space-2);
+}
+
 /* --- Editing the grid without dragging (#426) -------------------------------
  * The handles are the only parts that keep a touch from scrolling the page. */
 .grid-handle {
@@ -373,6 +483,111 @@
   background: var(--surface);
   box-shadow: var(--shadow);
   font-size: var(--text-sm);
+}
+
+/* Layout options (#426 part B6): a popover under its button on the
+ * desktop, built like Position and size; the sheet on phones and tablets. */
+.dash-options-wrap {
+  position: relative;
+}
+
+.dash-options,
+.dash-options-sheet {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.dash-options {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  z-index: var(--z-popover);
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, 90vw);
+  margin-block-start: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dash-options-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+/* The admin group's heading starts a group of its own (#426 part B6). */
+.dash-options-heading ~ .dash-options-heading {
+  margin-block-start: var(--space-2);
+}
+
+.dash-options-source {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-options-source code {
+  overflow-wrap: anywhere;
+}
+
+/* *System health* in the source line: a link in the sentence, a full-size
+   target. */
+.dash-options-link {
+  min-height: var(--target-min);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Confirming a change of the hotspot's default: the Leave dialog's shape. */
+.overlay.dash-confirm-overlay {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.dash-confirm {
+  width: min(100%, 26rem);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-5);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-raised);
+  animation: fade-in var(--motion) var(--ease);
+}
+
+.dash-confirm h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.dash-confirm p {
+  margin: 0 0 var(--space-4);
+}
+
+.dash-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dash-confirm-actions .button {
+  white-space: normal;
+}
+
+.dash-toolbar .dash-alert {
+  color: var(--fg);
 }
 
 .grid-place-row {

@@ -50,6 +50,36 @@ pub struct Config {
     /// FerroSpot's own APRS-IS client (`[aprs]`, #236), off by default.
     #[serde(default)]
     pub aprs: Aprs,
+    /// The web dashboard (`[dashboard]`, #426).
+    #[serde(default, skip_serializing_if = "Dashboard::is_unset")]
+    pub dashboard: Dashboard,
+}
+
+impl Dashboard {
+    /// Nothing set: the section is left out when written.
+    #[must_use]
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The web dashboard's settings (`[dashboard]`, #426 part B6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboard {
+    /// The station's default layout: an absolute path to a file made with
+    /// *Export layout* (or a bare layout document), read at startup and
+    /// after each apply. A default an admin sets in the web app comes first;
+    /// a file that can't be used never stops the hotspot: the built-in
+    /// layout is used instead. Not set: the built-in layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_layout: Option<String>,
+    /// Enforce the station default (#426 part B6c): everyone sees it, and
+    /// only an admin may change the layout, which changes the default.
+    /// Users' own layouts are kept, unused, and come back when this goes
+    /// off. Off when not set: everyone may make their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_user_layouts: bool,
 }
 
 pub use crate::aprs::Aprs;
@@ -280,7 +310,8 @@ pub struct Reflectors {
     /// NAT's `100.64`-`127.x`). Either way, this machine itself, link-local
     /// and cloud metadata addresses are refused. It applies to a `url`
     /// other than the default (`docs/hostfiles.md`, "A source of your
-    /// own").
+    /// own"). It also decides whether a reflector in the lists may have an
+    /// address on your own network: only with `true`.
     #[serde(default)]
     pub allow_local: bool,
 }
