@@ -1,6 +1,8 @@
-//! The M17 link test's probe against fake reflectors on loopback.
+//! The M17 link test's probe against fake reflectors on loopback, with a
+//! fake resolver: no test here does real DNS.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
@@ -24,12 +26,20 @@ enum Reply {
 /// A fake reflector at `at`: its port, and the datagrams it got within a
 /// second (after any answer but a `NACK`, up to the `DISC`).
 async fn reflector_on(at: SocketAddr, reply: Reply) -> (u16, JoinHandle<Vec<Vec<u8>>>) {
+    listening(at, reply, Duration::from_secs(1)).await
+}
+
+/// [`reflector_on`], waiting up to `wait` for each datagram.
+async fn listening(
+    at: SocketAddr,
+    reply: Reply,
+    wait: Duration,
+) -> (u16, JoinHandle<Vec<Vec<u8>>>) {
     let socket = UdpSocket::bind(at).await.unwrap();
     let port = socket.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
         let mut got = Vec::new();
         let mut buf = [0; 64];
-        let wait = Duration::from_secs(1);
         let Ok(Ok((n, from))) = tokio::time::timeout(wait, socket.recv_from(&mut buf)).await else {
             return got;
         };
@@ -67,6 +77,65 @@ fn test(host: &str, port: u16, wait: Duration) -> Probe<'_> {
         reach: Reach::PublicOrLoopback,
         current: None,
         wait,
+        resolve: Resolve::Fake(&[]),
+    }
+}
+
+const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
+
+/// A name the fake resolver knows: its addresses, given after `after`
+/// (none: it doesn't resolve, after `after`), and how often it was asked.
+#[derive(Debug)]
+pub struct Name {
+    host: &'static str,
+    ips: &'static [IpAddr],
+    after: Duration,
+    asked: AtomicUsize,
+}
+
+impl Name {
+    const fn new(host: &'static str, ips: &'static [IpAddr], after_ms: u64) -> Self {
+        Self {
+            host,
+            ips,
+            after: Duration::from_millis(after_ms),
+            asked: AtomicUsize::new(0),
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+/// [`Resolve::Fake`]'s lookup: an IP address at once, as the system's
+/// resolver does, a name in `names` after its delay, any other name fails
+/// at once.
+pub(super) async fn lookup(
+    names: &[Name],
+    host: &str,
+    port: u16,
+) -> std::io::Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    let Some(n) = names.iter().find(|n| n.host.eq_ignore_ascii_case(host)) else {
+        return Err(std::io::Error::other("no such name"));
+    };
+    n.asked.fetch_add(1, Ordering::SeqCst);
+    tokio::time::sleep(n.after).await;
+    if n.ips.is_empty() {
+        return Err(std::io::Error::other("no such name"));
+    }
+    Ok(n.ips.iter().map(|&ip| SocketAddr::new(ip, port)).collect())
+}
+
+fn entry(address: &str, port: u16) -> M17Reflector {
+    M17Reflector {
+        name: "M17-CUR".into(),
+        address: address.into(),
+        port,
     }
 }
 
@@ -95,7 +164,12 @@ async fn ackn_is_reachable_and_the_test_disconnects() {
     ] {
         let ip: IpAddr = host.parse().unwrap();
         let (port, fake) = reflector_on(SocketAddr::new(ip, 0), reply).await;
-        let out = run(host, port, Duration::from_secs(2)).await;
+        // The system's resolver, which takes an IP address without DNS.
+        let out = probe(Probe {
+            resolve: Resolve::System,
+            ..test(host, port, Duration::from_secs(2))
+        })
+        .await;
         assert_eq!(out.kind, Kind::Ok, "{host}");
         assert!(out.ms.is_some());
         assert_eq!(out.resolved, [ip]);
@@ -147,17 +221,18 @@ fn a_socket_error_other_than_refused_is_no_answer() {
 
 #[tokio::test]
 async fn the_current_link_is_never_sent_to() {
-    let entry = |address: &str, port| M17Reflector {
-        name: "M17-CUR".into(),
-        address: address.into(),
-        port,
-    };
-    // By the address as written (any case), and by what each resolves to.
-    for (typed, current) in [("LOCALHOST", "localhost"), ("localhost", "127.0.0.1")] {
+    static NAMES: [Name; 1] = [Name::new("localhost", &[V4], 0)];
+    // By the address as written (any case), and by what either resolves to.
+    for (typed, current) in [
+        ("LOCALHOST", "localhost"),
+        ("localhost", "127.0.0.1"),
+        ("127.0.0.1", "localhost"),
+    ] {
         let (port, fake) = reflector(Reply::Ackn).await;
         let cur = entry(current, port);
         let out = probe(Probe {
             current: Some(&cur),
+            resolve: Resolve::Fake(&NAMES),
             ..test(typed, port, Duration::from_secs(2))
         })
         .await;
@@ -187,28 +262,107 @@ async fn the_current_link_is_never_sent_to() {
 /// current link, nothing goes to any of them.
 #[tokio::test]
 async fn a_host_with_several_addresses_never_reaches_the_current_link() {
-    let all: Vec<IpAddr> = tokio::net::lookup_host(("localhost", 0))
-        .await
-        .map_or_default(|a| a.map(|a| a.ip()).collect());
-    let has = |s: &str| all.contains(&s.parse().unwrap());
-    if !(has("127.0.0.1") && has("::1")) {
-        // Some hosts files give `localhost` one address only.
-        return;
+    // The typed name answers last, so the current link's lookup is back
+    // first; the test would go to 127.0.0.1 (IPv4 first).
+    static NAMES: [Name; 2] = [
+        Name::new("several.example", &[V6, V4], 100),
+        Name::new("v6.example", &[V6], 0),
+    ];
+    for current in ["::1", "v6.example"] {
+        let (port, fake) = reflector(Reply::Ackn).await;
+        let cur = entry(current, port);
+        let out = probe(Probe {
+            current: Some(&cur),
+            resolve: Resolve::Fake(&NAMES),
+            ..test("several.example", port, Duration::from_secs(2))
+        })
+        .await;
+        assert_eq!(out.kind, Kind::Linked, "{current}");
+        assert_eq!(out.resolved, [V6, V4]);
+        assert_eq!(fake.await.unwrap(), Vec::<Vec<u8>>::new(), "nothing sent");
     }
-    let (port, fake) = reflector(Reply::Ackn).await;
-    // The test would go to 127.0.0.1 (IPv4 first); the current link is ::1.
-    let cur = M17Reflector {
-        name: "M17-CUR".into(),
-        address: "::1".into(),
-        port,
-    };
+}
+
+/// The current link's name is looked up alongside the typed one, not after
+/// it: two slow lookups that together take longer than the test may still
+/// leave the exchange its time (#860).
+#[tokio::test]
+async fn a_slow_lookup_of_the_current_link_leaves_the_exchange_its_time() {
+    // A slow answer for the typed name, and a slow "no such name" for the
+    // current link's, which ends 2.2 s into a 3 s test.
+    static NAMES: [Name; 2] = [
+        Name::new("slow.example", &[V4], 1200),
+        Name::new("cur.example", &[], 2200),
+    ];
+    let wait = Duration::from_secs(3);
+    let (port, fake) = listening(([127, 0, 0, 1], 0).into(), Reply::Ackn, wait).await;
+    let cur = entry("cur.example", port);
+    let started = Instant::now();
     let out = probe(Probe {
         current: Some(&cur),
-        ..test("localhost", port, Duration::from_secs(2))
+        resolve: Resolve::Fake(&NAMES),
+        ..test("slow.example", port, wait)
+    })
+    .await;
+    assert_eq!(out.kind, Kind::Ok);
+    assert!(started.elapsed() <= wait, "{:?}", started.elapsed());
+    assert_eq!(fake.await.unwrap().len(), 2, "CONN and DISC");
+}
+
+/// While the current link's lookup isn't back, the address the test would
+/// go to might be the current link's: at the deadline nothing was sent.
+#[tokio::test]
+async fn a_current_link_not_looked_up_in_time_is_never_sent_to() {
+    static NAMES: [Name; 1] = [Name::new("stuck.example", &[V4], 10_000)];
+    let (port, fake) = reflector(Reply::Ackn).await;
+    let cur = entry("stuck.example", port);
+    let wait = Duration::from_millis(300);
+    let started = Instant::now();
+    let out = probe(Probe {
+        current: Some(&cur),
+        resolve: Resolve::Fake(&NAMES),
+        ..test("127.0.0.1", port, wait)
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the deadline holds"
+    );
+    assert_eq!((out.kind, out.ms), (Kind::Timeout, None));
+    assert_eq!(fake.await.unwrap(), Vec::<Vec<u8>>::new(), "nothing sent");
+}
+
+/// The current link's name is looked up only when it could matter: not
+/// without a current link, at another port, or when it is what was typed.
+#[tokio::test]
+async fn the_current_link_is_looked_up_only_when_needed() {
+    static NAMES: [Name; 2] = [
+        Name::new("cur.example", &[V4], 10_000),
+        Name::new("same.example", &[V4], 0),
+    ];
+    for at_other_port in [false, true] {
+        let (port, fake) = reflector(Reply::Ackn).await;
+        let cur = entry("cur.example", 1);
+        let out = probe(Probe {
+            current: at_other_port.then_some(&cur),
+            resolve: Resolve::Fake(&NAMES),
+            ..test("127.0.0.1", port, Duration::from_millis(500))
+        })
+        .await;
+        assert_eq!(out.kind, Kind::Ok, "{at_other_port}");
+        assert_eq!(fake.await.unwrap().len(), 2);
+    }
+    assert_eq!(NAMES[0].asked(), 0);
+    let (port, _fake) = reflector(Reply::Ackn).await;
+    let cur = entry("same.example", port);
+    let out = probe(Probe {
+        current: Some(&cur),
+        resolve: Resolve::Fake(&NAMES),
+        ..test("SAME.example", port, Duration::from_millis(500))
     })
     .await;
     assert_eq!(out.kind, Kind::Linked);
-    assert_eq!(fake.await.unwrap(), Vec::<Vec<u8>>::new(), "nothing sent");
+    assert_eq!(NAMES[1].asked(), 1, "the typed name only");
 }
 
 #[tokio::test]

@@ -43,7 +43,8 @@ pub enum Kind {
     Ok,
     /// `NACK`.
     Refused,
-    /// No answer in time.
+    /// No answer in time; or the current link's name wasn't looked up in
+    /// time, and then nothing was sent.
     Timeout,
     /// The host said nothing listens on the port (ICMP port unreachable).
     Closed,
@@ -93,6 +94,30 @@ impl Reach {
     }
 }
 
+/// How a test looks names up.
+#[derive(Debug, Clone, Copy)]
+pub enum Resolve {
+    /// The system's resolver.
+    System,
+    /// Fixed answers, each after its own delay, so no test does real DNS.
+    /// Only test builds have it.
+    #[cfg(test)]
+    Fake(&'static [tests::Name]),
+}
+
+impl Resolve {
+    /// The addresses `host` has, at `port`; an error when it has none.
+    async fn lookup(self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        match self {
+            Self::System => tokio::net::lookup_host((host, port))
+                .await
+                .map(Iterator::collect),
+            #[cfg(test)]
+            Self::Fake(names) => tests::lookup(names, host, port).await,
+        }
+    }
+}
+
 /// What to test, and how.
 #[derive(Debug, Clone, Copy)]
 pub struct Probe<'a> {
@@ -108,6 +133,8 @@ pub struct Probe<'a> {
     pub current: Option<&'a M17Reflector>,
     /// The longest the test takes, lookups included.
     pub wait: Duration,
+    /// How names are looked up: [`Resolve::System`].
+    pub resolve: Resolve,
 }
 
 /// `callsign` as an M17 address: base 40, the first character the least
@@ -146,11 +173,25 @@ fn admit(reach: Reach, ip: IpAddr) -> Result<(), Kind> {
 }
 
 /// Run `p`: resolve the host, hold it to the policy, make sure it isn't the
-/// current link, send `CONN` and wait, all within `p.wait`.
+/// current link, send `CONN` and wait, all within `p.wait`. The current
+/// link's name is looked up alongside the host, not after it, so a slow
+/// answer for it doesn't take the exchange's time (#860).
 async fn probe(p: Probe<'_>) -> Outcome {
     let deadline = Instant::now() + p.wait;
-    let found = match timeout_at(deadline, tokio::net::lookup_host((p.host, p.port))).await {
-        Ok(Ok(found)) => found.collect::<Vec<_>>(),
+    let current = p.current.filter(|c| c.port == p.port);
+    let typed = timeout_at(deadline, p.resolve.lookup(p.host, p.port));
+    let theirs = current_addresses(current, p.host, p.resolve, deadline);
+    tokio::pin!(typed, theirs);
+    let mut known = None;
+    let found = loop {
+        tokio::select! {
+            biased;
+            found = &mut typed => break found,
+            got = &mut theirs, if known.is_none() => known = Some(got),
+        }
+    };
+    let found = match found {
+        Ok(Ok(found)) => found,
         _ => Vec::new(),
     };
     let resolved: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
@@ -167,10 +208,17 @@ async fn probe(p: Probe<'_>) -> Outcome {
     admitted.sort_by_key(SocketAddr::is_ipv6);
     let kind = match admitted.first() {
         None => refused.unwrap_or(Kind::Unresolved),
-        Some(_) if is_current(p.current, p.host, p.port, &admitted, deadline).await => Kind::Linked,
         Some(&to) => {
-            let (kind, ms) = handshake(to, p.callsign, p.module, deadline).await;
-            return Outcome { kind, ms, resolved };
+            let theirs = match known {
+                Some(theirs) => theirs,
+                None => theirs.await,
+            };
+            if let Some(kind) = held_back(current, p.host, &admitted, theirs.as_deref()) {
+                kind
+            } else {
+                let (kind, ms) = handshake(to, p.callsign, p.module, deadline).await;
+                return Outcome { kind, ms, resolved };
+            }
         }
     };
     Outcome {
@@ -180,37 +228,54 @@ async fn probe(p: Probe<'_>) -> Outcome {
     }
 }
 
-/// Whether `host` is the `current` link: the same port, and the address as
-/// written, or any address the current link resolves to among `admitted`
-/// (every address `host` resolved to that the policy allows, so a host with
-/// several addresses can't reach the current link through another one). A
-/// current link whose name doesn't resolve now counts by its text alone.
-async fn is_current(
+/// The addresses the `current` link (at the test's port) resolves to, or
+/// `None` while its lookup isn't back by `deadline`. Empty when its name
+/// doesn't resolve, and, without a lookup, when there is no current link or
+/// it is `host` as written.
+async fn current_addresses(
     current: Option<&M17Reflector>,
     host: &str,
-    port: u16,
-    admitted: &[SocketAddr],
+    resolve: Resolve,
     deadline: Instant,
-) -> bool {
-    let Some(cur) = current.filter(|c| c.port == port) else {
-        return false;
+) -> Option<Vec<SocketAddr>> {
+    let Some(cur) = current.filter(|c| !c.address.eq_ignore_ascii_case(host)) else {
+        return Some(Vec::new());
     };
+    timeout_at(deadline, resolve.lookup(&cur.address, cur.port))
+        .await
+        .ok()
+        .map(Result::unwrap_or_default)
+}
+
+/// Why nothing may go to `admitted` (every address `host` resolved to that
+/// the policy allows), if nothing may. [`Kind::Linked`]: `host` is the
+/// `current` link (at the test's port) by its address as written, or by
+/// any address the current link resolves to (`theirs`), so a host with
+/// several addresses can't reach the current link through another one. A
+/// current link whose name doesn't resolve counts by its text alone.
+/// [`Kind::Timeout`]: the current link's lookup isn't back (`theirs` is
+/// `None`), so any of `admitted` might be it.
+fn held_back(
+    current: Option<&M17Reflector>,
+    host: &str,
+    admitted: &[SocketAddr],
+    theirs: Option<&[SocketAddr]>,
+) -> Option<Kind> {
+    let cur = current?;
     if cur.address.eq_ignore_ascii_case(host) {
-        return true;
+        return Some(Kind::Linked);
     }
-    match timeout_at(
-        deadline,
-        tokio::net::lookup_host((cur.address.as_str(), cur.port)),
-    )
-    .await
-    {
-        Ok(Ok(found)) => found.into_iter().any(|a| {
+    let Some(theirs) = theirs else {
+        return Some(Kind::Timeout);
+    };
+    theirs
+        .iter()
+        .any(|a| {
             admitted
                 .iter()
                 .any(|t| t.ip().to_canonical() == a.ip().to_canonical())
-        }),
-        _ => false,
-    }
+        })
+        .then_some(Kind::Linked)
 }
 
 async fn handshake(
