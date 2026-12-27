@@ -63,6 +63,21 @@ fn one_program_owns_the_modem() {
 }
 
 #[test]
+fn the_sections_need_a_serial_modem() {
+    // Only an MMDVM modem has offsets and a port; any other radio gets the
+    // frequencies as they are and no [Modem] section from here.
+    let mut sx = crate::load_toml(include_str!("../../../../examples/sx1255.toml")).unwrap();
+    sx.rf.rx_frequency_hz = 433_450_000;
+    sx.rf.tx_frequency_hz = 433_450_000;
+    let mut ini = Ini::new();
+    mmdvm::radio_section(&sx, &mut ini);
+    mmdvm::modem_section(&sx, &mut ini);
+    let text = ini.render().unwrap();
+    assert!(text.contains("RXFrequency=433450000\n"), "{text}");
+    assert!(!text.contains("[Modem]"), "{text}");
+}
+
+#[test]
 fn the_calibration_offsets_go_into_the_frequencies() {
     let text = EXAMPLE.replace(
         "speed = 115200\n",
