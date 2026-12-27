@@ -14,6 +14,7 @@ import Sheet from '../Sheet.tsx'
 import ToneIcon from '../ToneIcon.tsx'
 import { tRich } from '../i18n/rich.tsx'
 import type { Change, Preview } from './api.ts'
+import { withDmrFix } from './model.ts'
 import { PAGE_WORDS } from './pages.ts'
 import { applyEditor, cancelApply, discard, isDirty, undoDiscard, type Editor } from './store.ts'
 import type { Doc } from './toml.ts'
@@ -113,18 +114,23 @@ function ReviewSheet({ editor, onClose, onEdit }: { editor: Editor; onClose: () 
 /** The diff, the restarts, the call on air, the apply and its result: the
  * review sheet's content, and the setup's last step (#127). `onClose` is
  * the *Done* button's, once there is nothing left to apply; `onEdit` runs
- * as an *Edit* link is followed. */
+ * as an *Edit* link is followed. `afterApply` sits before *Done* once the
+ * apply has succeeded (the setup's *Program your radio*, #439). */
 export function ReviewBody({
   editor,
   onClose,
   onEdit,
+  afterApply,
 }: {
   editor: Editor
   onClose: () => void
   onEdit?: () => void
+  afterApply?: React.ReactNode
 }) {
   const p = editor.preview
   const a = editor.apply
+  // The preview is of the draft with the chosen DMR ID fix (#490).
+  const draft = editor.useFix && editor.dmrFix ? withDmrFix(editor.draft, editor.dmrFix) : editor.draft
   const busy = p?.busy ?? []
   const working = a.state === 'applying' || a.state === 'waiting'
   const done = a.state === 'done'
@@ -133,7 +139,7 @@ export function ReviewBody({
       {p && !done && (
         <>
           <h3>{t('settings.review.changesTitle')}</h3>
-          <Changes preview={p} saved={editor.saved} draft={editor.draft} onEdit={onEdit} />
+          <Changes preview={p} saved={editor.saved} draft={draft} onEdit={onEdit} />
           <h3>{t('settings.review.restartsTitle')}</h3>
           <p>{restartText(p.restarts, editor.saved)}</p>
           {busy.length > 0 && !working && (
@@ -150,9 +156,12 @@ export function ReviewBody({
       {a.state === 'waiting' && <p className="detail">{t('settings.apply.waitingClose')}</p>}
       <div className="cfg-actions cfg-review-actions">
         {done || !p ? (
-          <button type="button" className="button primary" onClick={onClose}>
-            {t('settings.review.close')}
-          </button>
+          <>
+            {done && afterApply}
+            <button type="button" className="button primary" onClick={onClose}>
+              {t('settings.review.close')}
+            </button>
+          </>
         ) : working ? (
           a.state === 'waiting' && (
             <>

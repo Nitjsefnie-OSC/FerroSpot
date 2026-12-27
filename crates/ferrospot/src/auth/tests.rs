@@ -1284,6 +1284,7 @@ const ANONYMOUS_ALLOWED: &[(&str, &str)] = &[
     ("GET", "/api/v1/services"),
     ("GET", "/api/v1/about"),
     ("GET", "/api/v1/layout/default"),
+    ("GET", "/api/v1/layout/policy"),
     ("GET", "/api/v1/gps"),
     ("GET", "/api/v1/links"),
 ];
@@ -1388,6 +1389,37 @@ fn the_anonymous_rows_of_the_table_are_exactly_the_allowlist() {
         super::policy::access(&axum::http::Method::GET, "/api/v1/nope"),
         Access::SignedIn,
         "no row: sign in (deny by default)"
+    );
+}
+
+#[test]
+fn only_the_station_default_layout_needs_an_admin() {
+    // What one account changes for everyone (#426); each new admin row is
+    // a decision, so it's named here.
+    let admin: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|r| r.access == Access::Admin)
+        .map(|r| (r.method, r.path))
+        .collect();
+    assert_eq!(
+        admin,
+        [
+            ("PUT", "/api/v1/layout/default"),
+            ("DELETE", "/api/v1/layout/default"),
+            // Not a change, but it names a path in the config (#426 B6b).
+            ("GET", "/api/v1/layout/default/source"),
+        ]
+    );
+    for method in [axum::http::Method::PUT, axum::http::Method::DELETE] {
+        assert_eq!(
+            super::policy::access(&method, "/api/v1/layout/default"),
+            Access::Admin
+        );
+    }
+    // Reading it stays open to viewers.
+    assert_eq!(
+        super::policy::access(&axum::http::Method::GET, "/api/v1/layout/default"),
+        Access::Viewer
     );
 }
 
