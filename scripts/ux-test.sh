@@ -81,7 +81,11 @@ chmod 644 "$tmp/invalid/ferrospot.toml" "$tmp/nolookup/simulator.toml"
 # The container user (uid 1000) writes the journey's config.
 chmod 777 "$tmp/journey"
 
-"$engine" network create "$net" >/dev/null
+# No way out of the network (#741): an instance whose config doesn't turn a
+# download off (the journey's, with no [hostfiles] table) must not fetch the
+# reflector lists, DMR IDs or talkgroup names from the real hosts. Nothing on
+# it needs the internet: the images are pulled by the engine, not from inside.
+"$engine" network create --internal "$net" >/dev/null
 
 # start <name> <config dir> <mode> [extra run options...]
 # The runner reaches each instance over the private network, so FerroSpot
@@ -188,6 +192,27 @@ status=0
 	-e FSP_UX_PROXIED_EDGE="http://fsp-ux-caddy-$id:8081/edge/ferrospot" \
 	-v "$root/web:/work" -w /work \
 	"$playwright" node node_modules/@playwright/test/cli.js test "$@" || status=$?
+
+# CI asks no real server (#741): the network stayed internal, and the journey,
+# whose applied config leaves the reflector download on, holds no downloaded
+# list (no status file, or one for the copy that came with the image).
+if [ "$("$engine" network inspect -f '{{.Internal}}' "$net")" != true ]; then
+	echo "FAIL: the UX network $net is not internal" >&2
+	status=1
+fi
+if refl=$("$engine" exec "fsp-ux-journey-$id" cat /data/hostfiles/reflectors-status.json 2>/dev/null); then
+	case $refl in
+	*'"url": ""'*'"fetched": 0,'*)
+		echo "ok: the journey's reflector download found no way out:"
+		printf '%s\n' "$refl" | grep -E '"(reason|tried_url)"' || true
+		;;
+	*)
+		echo "FAIL: the journey downloaded the reflector lists:" >&2
+		printf '%s\n' "$refl" >&2
+		status=1
+		;;
+	esac
+fi
 
 if [ "$status" -ne 0 ]; then
 	for n in sim fresh invalid journey proxied nolookup caddy; do

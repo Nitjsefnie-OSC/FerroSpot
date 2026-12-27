@@ -206,10 +206,14 @@ show it (a later part of #741).
 
 The status file also keeps this hotspot's time in the six hours, and what
 the schedule needs to stay within the site's rule of one request an hour
-across restarts: when and where the
-last request went, written **before** the request is sent (a request
-whose time can't be written isn't sent), and the time before which the
-server asked not to be asked again (`Retry-After` with 429 or 503).
+across restarts: when and where the last request went, written **before**
+the request is sent (a request whose time can't be written isn't sent),
+and the time before which the server asked not to be asked again
+(`Retry-After` with 429 or 503).
+
+CI asks no real server: the simulator's config turns the download off,
+and the UX suite's instances run on a network with no way out, so the
+operator journey's config, which leaves it on, gets a failed attempt.
 
 **A newer image.** When an update of the image brings a newer snapshot
 than the downloaded copy, `seed-hostfiles` puts it in place at the start.
