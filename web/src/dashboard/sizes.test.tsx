@@ -136,6 +136,24 @@ describe('the Networks card', () => {
       '/settings/networks?network=BM',
     )
   })
+
+  const dstarOn = (g: NonNullable<Snapshot['dstar_gateway']>) =>
+    open({ modes: { ...SNAP.modes, 'D-Star': { enabled: true, supported: true } }, dstar_gateway: g })
+
+  it('Compact folds a REF row in trouble into D-Star, with its help link', () => {
+    render(<NetworksCard feed={dstarOn({ ref_hosts: 0 })} variant="compact" size="compact" />)
+    const dstar = within(screen.getByTestId('network-chips')).getByTestId('dstar-link')
+    expect(dstar).toHaveTextContent('No host list')
+    expect(dstar.querySelector('[data-tone="warn"]')).not.toBeNull()
+    expect(within(dstar).getByTestId('dstar-hosts-help')).toBeInTheDocument()
+  })
+
+  it('Compact keeps both REF helps when both REF rows are in trouble', () => {
+    render(<NetworksCard feed={dstarOn({ ref_hosts: 0, dplus_reply: 'OKRO' })} variant="compact" size="compact" />)
+    const dstar = screen.getByTestId('dstar-link')
+    expect(within(dstar).getByTestId('dstar-hosts-help')).toBeInTheDocument()
+    expect(within(dstar).getByTestId('dstar-registration-help')).toBeInTheDocument()
+  })
 })
 
 describe('the Services card', () => {

@@ -1,5 +1,5 @@
 // The dashboard's cards (docs/ux.md, "Dashboard"), built from the tile kit.
-import { memo, useCallback, useId, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useId, useMemo, useState, type ReactNode } from 'react'
 import type { ConfigStatus, Health } from '../api.ts'
 import { feedSlice, useConnectionLost, useFeedSlice, useStatusFeed } from '../connection.ts'
 import NowLinks from './NowLinks.tsx'
@@ -870,16 +870,23 @@ function loginLink(id: string, failed: Set<string>): ReactNode {
  * folded header. Trouble keeps its words and its fix link. */
 function NetworkChips({ rows, action }: { rows: readonly NetworkRow[]; action: (r: NetworkRow) => ReactNode }) {
   const dstar = dstarSummary(rows)
+  // The D-Star item carries the help of every REF row in trouble (Host file,
+  // Registration), as Normal shows them under those rows.
+  const refActions = rows
+    .filter((r) => r.id.startsWith('dstar-ref') && isDegraded(r.status))
+    .map((r) => <Fragment key={r.id}>{action(r)}</Fragment>)
   return (
     <ul className="size-chips" data-testid="network-chips">
       {rows
         .filter((r) => !r.id.startsWith('dstar-ref'))
         .map((r) => {
-          const status = r.id === 'dstar' && dstar ? dstar : r.status
+          const isDstar = r.id === 'dstar'
+          const status = isDstar && dstar ? dstar : r.status
           return (
             <li key={r.id} data-testid={rowTestId(r.id)}>
               <bdi>{r.label}</bdi> <StatusChip tone={status.tone} text={offAir(status.text, status.name)} />
-              {isDegraded(status) && action(r)}
+              {isDegraded(r.status) && action(r)}
+              {isDstar && refActions}
             </li>
           )
         })}
