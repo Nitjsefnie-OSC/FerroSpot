@@ -3,7 +3,11 @@
 //!
 //! - `GET /api/v1/me/layout`: the signed-in account's layout, or `null`
 //!   when it has none yet.
-//! - `PUT /api/v1/me/layout`: replace it (`204`).
+//! - `PUT /api/v1/me/layout`: replace it (`204`); `403` with the code
+//!   `user_layouts_disabled` while `[dashboard] disable_user_layouts` is on
+//!   (#426 part B6c), when everyone sees the station default.
+//! - `GET /api/v1/layout/policy`: `{"user_layouts_disabled": bool}`, read by
+//!   anyone who may see the dashboard.
 //! - `GET /api/v1/layout/default`: the station default, or `null`. Anyone
 //!   who may see the dashboard may read it, viewers included. It is the one
 //!   set here, else the config file's (`[dashboard] default_layout`,
@@ -36,6 +40,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use axum::extract::rejection::JsonRejection;
@@ -57,6 +62,10 @@ pub const ME_PATH: &str = "/api/v1/me/layout";
 pub const DEFAULT_PATH: &str = "/api/v1/layout/default";
 /// Where the station default comes from; an admin's session.
 pub const SOURCE_PATH: &str = "/api/v1/layout/default/source";
+/// Whether users may keep their own layouts (#426 part B6c).
+pub const POLICY_PATH: &str = "/api/v1/layout/policy";
+/// The refusal's `code` while `[dashboard] disable_user_layouts` is on.
+pub const DISABLED_CODE: &str = "user_layouts_disabled";
 
 /// The layout format a `PUT` takes (#426: the desktop grids as cells).
 pub const VERSION: u64 = 2;
@@ -293,6 +302,7 @@ pub fn parse_new(body: Value) -> Result<Doc, String> {
 pub struct Store {
     dir: PathBuf,
     file: Arc<RwLock<FileDefault>>,
+    disabled: Arc<AtomicBool>,
 }
 
 impl Store {
@@ -300,14 +310,27 @@ impl Store {
         Self {
             dir,
             file: Arc::default(),
+            disabled: Arc::default(),
         }
     }
 
-    /// Read `[dashboard] default_layout` again (at startup and after each
-    /// apply).
+    /// Take `[dashboard]` from the config (at startup and after each apply):
+    /// read `default_layout` again, and whether users may keep their own.
+    pub fn configure(&self, dashboard: &ferrospot_config::model::Dashboard) {
+        self.set_file(dashboard.default_layout.as_deref());
+        self.disabled
+            .store(dashboard.disable_user_layouts, Ordering::Relaxed);
+    }
+
+    /// Read `[dashboard] default_layout` again.
     pub fn set_file(&self, path: Option<&str>) {
         let next = file::read(path);
         *self.file.write().unwrap_or_else(PoisonError::into_inner) = next;
+    }
+
+    /// `[dashboard] disable_user_layouts`: everyone sees the station default.
+    pub fn user_layouts_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Relaxed)
     }
 
     /// The config's default layout file, as last read.
@@ -388,6 +411,7 @@ pub fn routes() -> Router<Arc<State>> {
             get(default_get).put(default_put).delete(default_delete),
         )
         .api_route(SOURCE_PATH, get(default_source))
+        .api_route(POLICY_PATH, get(policy_get))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
@@ -460,6 +484,13 @@ async fn me_put(
         Ok(f) => f,
         Err(res) => return res,
     };
+    // The station default is enforced (B6-34): nobody saves their own, an
+    // admin included (an admin's edits go to the default). The file stays.
+    if state.layouts.user_layouts_disabled() {
+        let message = "This hotspot's layout is set by its owner.";
+        let body = json!({ "error": message, "code": DISABLED_CODE });
+        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+    }
     match body_doc(body) {
         Ok(doc) => save(file, &doc, &name).await,
         Err(res) => res,
@@ -469,6 +500,12 @@ async fn me_put(
 async fn default_get(AxState(state): AxState<Arc<State>>) -> Json<Option<Doc>> {
     let (here, file) = state.layouts.station_default().await;
     Json(here.or_else(|| file.doc().cloned()))
+}
+
+/// Whether everyone sees the station default (B6-31): anyone who may see
+/// the dashboard reads it, before choosing which layout to draw.
+async fn policy_get(AxState(state): AxState<Arc<State>>) -> Json<Value> {
+    Json(json!({ DISABLED_CODE: state.layouts.user_layouts_disabled() }))
 }
 
 /// Where the station default comes from (B6-28), for the admin's controls:
@@ -547,5 +584,7 @@ pub use file::FileDefault;
 
 #[cfg(test)]
 mod file_tests;
+#[cfg(test)]
+mod policy_tests;
 #[cfg(test)]
 mod tests;

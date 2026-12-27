@@ -74,6 +74,12 @@ pub struct Dashboard {
     /// layout is used instead. Not set: the built-in layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_layout: Option<String>,
+    /// Enforce the station default (#426 part B6c): everyone sees it, and
+    /// only an admin may change the layout, which changes the default.
+    /// Users' own layouts are kept, unused, and come back when this goes
+    /// off. Off when not set: everyone may make their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_user_layouts: bool,
 }
 
 pub use crate::aprs::Aprs;

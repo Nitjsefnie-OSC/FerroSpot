@@ -291,7 +291,13 @@ with it (docs/ux.md, *The default from the config file*):
 ```toml
 [dashboard]
 default_layout = "/config/layout.json"   # ~/ferrospot/config/layout.json on the host
+disable_user_layouts = false              # true: everyone sees this layout
 ```
+
+With `disable_user_layouts = true` the default is enforced: nobody but an
+admin can change the layout, and an admin's edits change the default.
+People's own layouts are kept and come back when it's off again (docs/ux.md,
+*Enforced layout*). Off when not set.
 
 With cloud-init, add the file to `write_files` next to `ferrospot.toml`
 (the path is the host's; the container sees `/config/layout.json`). The

@@ -151,8 +151,13 @@ enabled = true
 # after each apply. A default set in the web app comes first; Reset the
 # default goes back to this file. A file that can't be used is shown on
 # System health, and the built-in layout is used instead.
+#
+# disable_user_layouts = true enforces that default: everyone sees it, and
+# only an admin can change the layout (which changes the default). Users'
+# own layouts are kept and come back when it's off. Off when not set.
 # [dashboard]
 # default_layout = "/config/layout.json"
+# disable_user_layouts = false
 
 # Prometheus metrics at GET /metrics (decision 61, docs/observability.md). Off
 # by default; never open to anonymous visitors: a signed-in session, or a
