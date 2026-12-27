@@ -159,11 +159,18 @@ use it is checked:
 - it is JSON with `format` 1, the format this version reads;
 - its `source.license` is still `CC-BY-4.0`;
 - it lists at least one reflector (YSF, P25, NXDN, M17 or URF);
+- it has at most 20,000 entries, all lists together (about 3,400 in 2026):
+  the size limit alone doesn't bound the memory it takes to render them
+  (decision 138);
 - no list has more than 25 % fewer entries than in the last copy accepted
   from the same `url`. The copy that came with the image, and a copy from
   another `url`, are not compared: a mirror of your own may be shorter.
-
-- the gateway files can be rendered from it (next section).
+  This counts the entries of `reflectors.json`, as the generator's own
+  check does, not the records that reach a gateway file;
+- the gateway files can be rendered from it (next section);
+- a "not changed" answer (304) counts only when the request carried the
+  validators of the copy in use (`ETag`, `Last-Modified`). Otherwise it
+  says nothing about that copy and is a failure.
 
 A file that passes is written next to `reflectors.json` and renamed into
 place, and the gateway files after it. Anything else (a refused address, a
@@ -174,6 +181,18 @@ the copy in use came from, when, its entries per list, and for the last
 attempt that failed: when, the kind of failure and a sentence saying why.
 That sentence never quotes the downloaded file. The Host files page will
 show it (a later part of #741).
+
+The status file also keeps what a schedule needs to stay within the
+site's rule of one request an hour across restarts: when and where the
+last request went, written **before** the request is sent (a request
+whose time can't be written isn't sent), and the time before which the
+server asked not to be asked again (`Retry-After` with 429 or 503).
+
+**A newer image.** When an update of the image brings a newer snapshot
+than the downloaded copy, `seed-hostfiles` puts it in place at the start.
+A download then sees that the files are no longer the ones the status
+describes (`GENERATED_AT` differs) and treats them as the image's copy:
+it asks for the whole file, without validators, and compares no counts.
 
 **The gateway files** (decisions 87 and 124). The gateways don't read
 `reflectors.json`: the hotspot renders their files from it with
@@ -195,11 +214,13 @@ the same image.
   from the file's `source`. A file with no credit is refused.
 - **What is taken from the file is limited.** Only the members above are
   read, so a member a newer generator adds changes nothing. An address must
-  be an IPv4 address in `ipv4` or an IPv6 address in `ipv6`, public or on
-  your own network (`10.x`, `192.168.x`, …, as a list of your own may name
-  a reflector there). A name, the hotspot itself, a link-local, metadata or
-  reserved address is dropped, and with it a record that has no other
-  address. Port 0 is dropped. The credit, the licence and acceptable-use
+  be an IPv4 address in `ipv4` or an IPv6 address in `ipv6`, and a public
+  one. An address on your own network (`10.x`, `192.168.x`, …) is kept
+  only with `allow_local = true`, for a list of your own that names a
+  reflector there: without it, no downloaded list can point a gateway into
+  your network (decision 138). A name, the hotspot itself, a link-local,
+  metadata or reserved address is always dropped, and with it a record
+  that has no other address. Port 0 is dropped. The credit, the licence and acceptable-use
   addresses and the "modified" note must each be one line of at most 300
   characters without control characters, and `generated_at` a UTC time
   (`2026-12-24T12:00:00Z`); otherwise the whole file is refused. Names and
@@ -242,6 +263,10 @@ m17 = [
   "M17-SEC 44.6.128.98 17000",
   "M17-ABC m17.example.org 17000",
 ]
+ysf = [
+  "US-MyRoom ysf.example.org 42000",
+  "32453 192.0.2.20 42000",   # a listed reflector, by its ID
+]
 ```
 
 **Yours win.** An entry adds to the downloaded list, or replaces its entry
@@ -267,6 +292,7 @@ name may be listed once.
 | List | File | A line | Rules | How it reaches the gateway |
 |---|---|---|---|---|
 | `m17` | `M17Hosts.txt` | `NAME ADDRESS PORT` | Name: an upper-case letter and then 5 or 6 upper-case letters, digits or `-` (6 or 7 characters, like `M17-ABC` or `URF987`): the names m17-gateway can link to with a module, since it exits at start on any other (`inet.ValidateReflector`). Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Written as `M17Hosts-own.txt` next to `m17-gateway.ini` in the in-memory rendered directory, and named there as `[Reflector] OverrideHostFile`, which m17-gateway looks a name up in before `HostFile`. A hostname is passed on as it is: m17-gateway resolves it each time it links, and logs a name that doesn't resolve as a failed link |
+| `ysf` | `YSFHosts.json` | `NAME ADDRESS PORT` | Name: the one YSFGateway shows, two letters (a country, or `XX`), `-`, then letters, digits, `-` or `_`, 16 characters at most (`US-MyRoom`, `XX-Test`), compared as YSFGateway compares it, case aside; or a listed reflector's 5-digit ID (`32453`), for a name with a space in it. Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Merged into `YSFHosts-merged.json` in the in-memory rendered directory, which `YSFGateway.ini` names as `[YSF Network] Hosts` only while you have entries (decision 139). A listed reflector keeps its country, description and user count and takes your addresses and port; a new name gets the first free ID counting down from 99999; an ID that isn't listed is left out. A hostname is looked up when the list is built, and the first IPv4 and IPv6 address are kept; one with no address is left out, and the log says so with its line |
 
 M17 link control (`POST /api/v1/links/m17`) and its reflector names
 (`GET /api/v1/links`) take the same merged list and work with your own
@@ -277,10 +303,23 @@ picker's *Yours* tag. `own` is signed in only: an anonymous viewer gets
 `"own": []` (decision 98). The picker's
 detail list (`GET /api/v1/hostfiles/m17-reflectors`) doesn't carry them yet.
 
-**Not yet (later parts of #740):** `YSFHosts.json`, the D-Star host files
+**The YSF list is built by the hotspot**, because YSFGateway reads only one
+host file: at each apply and at start, and again every 10 minutes, so a
+newer downloaded list or a hostname's new address reaches it. A rebuild
+doesn't restart YSFGateway, which reads the file again within the hour
+(`ReloadTime`); a change to your entries does (`YSFHosts-own.txt`, beside
+`YSFGateway.ini`, holds them as given). YSF link control
+(`POST /api/v1/links/ysf`), the startup reflector check and the YSF
+picker's list (`GET /api/v1/hostfiles/ysf-reflectors`) read the merged
+list, so a reflector of yours can be the startup or a link target, also
+with no downloaded list yet. System → Host files counts the downloaded
+list.
+
+**Not yet (later parts of #740):** the YSF box and the *Yours* tag in the
+YSF picker, the D-Star host files
 (until then, your own files in `/config/dstar-hosts/`, see
-[dstar.md](dstar.md)), talkgroup names and DMR IDs; a text box per list in
-Settings → Host files. Until the text boxes exist, the list is edited in
+[dstar.md](dstar.md)), talkgroup names and DMR IDs. Settings → Host files
+has a box for M17 only so far; until a list has its box, it is edited in
 `/config/ferrospot.toml` or sent with `PUT /api/v1/config`.
 
 **Moving a hand-added line over.** Take the line out of

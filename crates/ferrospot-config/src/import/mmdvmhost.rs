@@ -168,6 +168,7 @@ pub fn map(file: &IniFile, report: &mut Report) -> Result<Draft, Refused> {
         metrics: Metrics::default(),
         aprs: Aprs::default(),
         links: Links::default(),
+        dashboard: crate::model::Dashboard::default(),
     };
     let dmr = &mut config.dmr;
     dmr.enabled = m.take("DMR", &["Enable"], "dmr.enabled", flag);
@@ -340,7 +341,8 @@ impl<'a> Map<'a> {
 }
 
 /// A G4KLX flag: a number, on only when it is 1 (`atoi(value) == 1`).
-fn flag(value: &str) -> Option<bool> {
+/// The gateways read theirs the same way.
+pub(super) fn flag(value: &str) -> Option<bool> {
     value.parse::<i64>().ok().map(|n| n == 1)
 }
 

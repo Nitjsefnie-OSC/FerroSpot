@@ -175,6 +175,11 @@ pub(crate) mod tests {
             // Read by the APRS-IS client alone (#236); the gateways' own
             // APRS stays off.
             ("aprs", format!("{FULL}\n[aprs]\nenabled = true\n")),
+            // Read by the server alone (#426 part B6b).
+            (
+                "dashboard",
+                format!("{FULL}\n[dashboard]\ndefault_layout = \"/config/layout.json\"\n"),
+            ),
             // MMDVM-Host's D-Star sections and DStarGateway (decision 79).
             ("dstar", format!("{FULL}\n[dstar]\nenabled = true\n")),
             // `[m17]` runs only on an SX1255 radio (#273); on this MMDVM
@@ -223,6 +228,7 @@ pub(crate) mod tests {
                     | "m17"
                     | "aprs"
                     | "links"
+                    | "dashboard"
             );
             assert_eq!(p.restarts.is_empty(), live, "{section}: {:?}", p.restarts);
 

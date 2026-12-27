@@ -20,6 +20,10 @@ mod cw_id;
 mod dmrid;
 mod dstar;
 mod feed;
+/// The golden-file helper, shared with `ferrospot-config` (#816).
+#[cfg(test)]
+#[path = "../../ferrospot-config/src/golden.rs"]
+mod golden;
 mod gps;
 mod hat;
 mod healthcheck;
@@ -29,6 +33,7 @@ mod layout;
 mod links;
 mod metrics;
 mod modem_probe;
+mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
@@ -361,6 +366,8 @@ fn start_followers(state: &app::State) {
     aprs_is::start(state);
     // The BrandMeister API key check (#508): idle without a key.
     bm_api::start(state);
+    // The YSF list with your own reflectors (#740): idle without any.
+    tokio::spawn(own_ysf::run(state.paths.clone(), own_ysf::REFRESH));
 }
 
 /// The modes that do one thing and exit instead of serving:
