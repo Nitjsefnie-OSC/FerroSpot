@@ -45,10 +45,14 @@ export function DefaultOptions({
   onExport,
   onAsk,
   onHealth,
+  onImport,
 }: {
   onExport: (doc: LayoutDoc | null) => void
   onAsk: (change: DefaultChange, toFile: boolean) => void
   onHealth: () => void
+  /** The default is enforced (B6-36): *Import into the default…* instead of
+   * *Use as the default…*, since the edits already are the default. */
+  onImport?: () => void
 }) {
   const [now, setNow] = useState<DefaultNow | null>(null)
   useEffect(() => {
@@ -70,9 +74,15 @@ export function DefaultOptions({
           <button type="button" className="button ghost" onClick={() => onExport(now.doc)}>
             {t('dashboard.default.export')}
           </button>
-          <button type="button" className="button ghost" onClick={() => onAsk('set', now.fileUsable)}>
-            {t('dashboard.default.set')}
-          </button>
+          {onImport ? (
+            <button type="button" className="button ghost" onClick={onImport}>
+              {t('dashboard.default.import')}
+            </button>
+          ) : (
+            <button type="button" className="button ghost" onClick={() => onAsk('set', now.fileUsable)}>
+              {t('dashboard.default.set')}
+            </button>
+          )}
           {now.source === 'here' && (
             <button type="button" className="button ghost" onClick={() => onAsk('reset', now.fileUsable)}>
               {t('dashboard.default.reset')}

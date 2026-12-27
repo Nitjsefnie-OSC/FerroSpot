@@ -25,6 +25,19 @@ export type LayoutPart = Partial<Pick<LayoutDoc, Part>>
 /** Why a file wasn't imported (docs/ux.md B6-13). */
 export type ImportError = 'notLayout' | 'newer' | 'damaged'
 
+/** *Export the default*'s file name (docs/ux.md B6-9). */
+export const DEFAULT_FILE = 'ferrospot-default-layout'
+
+/** Download `text` as the file `name`. */
+export function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
 /** `ferrospot-layout-2026-12-26.json`: the local date, ISO digits. */
 export function fileName(now: Date, prefix = FILE_KIND): string {
   const two = (n: number) => String(n).padStart(2, '0')

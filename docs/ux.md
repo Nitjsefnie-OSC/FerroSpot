@@ -926,6 +926,29 @@ System health shows a warning row, *Default layout · Not used*, whose detail
 is *{path}: {reason}.* signed in, or *The configured default layout:
 {reason}.* for a viewer. A usable file, or no key, shows no row.
 
+**Enforced layout** (#426 part B6c, `[dashboard] disable_user_layouts =
+true`, off when not set): everyone, signed in or not, sees the station
+default (the precedence above) on every device class, folds and card sizes
+included, read from `GET /api/v1/layout/policy` at each load. People's own
+layouts aren't deleted, just not used: the server refuses
+`PUT /api/v1/me/layout` with `403 user_layouts_disabled`, and a viewer's
+own layout is kept aside in the browser. Both come back unchanged when the
+key goes off. Anyone but an admin gets no *Edit layout*: in its place a
+quiet line with a lock, *This hotspot's layout is set by its owner.*, and
+*Export* (named *Export layout*), which downloads the station default.
+Folding a card still works, but isn't kept past the load. An admin keeps
+*Edit layout*, and the toolbar says *You're editing the hotspot's layout.
+Everyone sees your changes.* (*…for narrow windows…* on the narrow grid, in
+place of the narrow-window note). Each edit is saved to the default after
+the same ~1 s pause, never to the admin's own layout, and a failed save
+shows the default's failure line. *Reset layout* and the *Your layout*
+group go; the default's group has *Export the default*, *Import into the
+default…* (*Layout imported. Everyone sees it.*, with *Undo import*) and,
+while it's set here, *Reset the default…*, which then shows the default it
+went back to. A page that loaded before the key went on stops saving at the
+first refusal, without a message, and shows the enforced state at its next
+load.
+
 #### The desktop grid
 
 On desktop the dashboard is a **grid of placed cards** (#426, decision 132,
