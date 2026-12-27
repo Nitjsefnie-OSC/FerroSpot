@@ -20,6 +20,15 @@ describe('splitDstar', () => {
     expect(splitDstar('xrf757')).toEqual({ reflector: 'xrf757' })
     expect(splitDstar('XRF757 CC')).toEqual({ reflector: 'XRF757 CC' })
   })
+
+  it('splits a name without the space only when no word could be it', () => {
+    expect(splitDstar('reflect')).toEqual({ reflector: 'reflect' })
+    expect(splitDstar('reflector')).toEqual({ reflector: 'reflector' })
+    expect(splitDstar('XRFABCD')).toEqual({ reflector: 'XRFABCD' })
+    expect(splitDstar('XRFAB1D')).toEqual({ reflector: 'XRFAB1', module: 'D' })
+    // With the space it is a target, whatever the name.
+    expect(splitDstar('XRFABC D')).toEqual({ reflector: 'XRFABC', module: 'D' })
+  })
 })
 
 describe('exactName', () => {

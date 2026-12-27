@@ -18,12 +18,15 @@ const NAME = /^[A-Z]{3}[A-Z0-9]{3}$/
 /** `XRF757 C`, as DStarGateway and the server write a target. */
 export const dstarTarget = (reflector: string, module: string) => `${reflector} ${module}`
 
-/** What was typed in the reflector field. `xrf757c` or `xrf757 c` typed
- * whole is the reflector and its module; anything else is left as typed
- * (a country like `Germany` is seven letters too, so the kind must match). */
+/** What was typed in the reflector field. `xrf757 c` typed whole is the
+ * reflector and its module, and so is `xrf757c` when the name has a digit;
+ * anything else is left as typed. A country like `Germany` is seven letters
+ * too, so the kind must match, and `reflect` starts with REF, so a name
+ * written without the space must be one no word could be. */
 export function splitDstar(text: string): { reflector: string; module?: string } {
-  const whole = /^((?:REF|XRF|DCS|XLX)[A-Z0-9]{3})\s*([A-Z])$/.exec(norm(text))
-  return whole ? { reflector: whole[1]!, module: whole[2]! } : { reflector: text }
+  const whole = /^((?:REF|XRF|DCS|XLX)([A-Z0-9]{3}))(\s*)([A-Z])$/.exec(norm(text))
+  if (!whole || (whole[3] === '' && !/\d/.test(whole[2]!))) return { reflector: text }
+  return { reflector: whole[1]!, module: whole[4]! }
 }
 
 /** The name typed, when it is a whole reflector name of a kind this hotspot

@@ -41,7 +41,8 @@ type Phase =
   /** A call is on air: the server's question. */
   | { kind: 'confirm'; text: string; request: LinkRequest; what: Sent }
   | { kind: 'done'; text: ReactNode }
-  | { kind: 'failed'; text: ReactNode }
+  /** `target`: the link it gave up waiting for, which may still come. */
+  | { kind: 'failed'; text: ReactNode; target?: string | null }
 
 type Field = 'reflector' | 'module'
 
@@ -87,16 +88,22 @@ export default function DstarControl({ provider }: { provider: Provider }) {
   const [invalid, setInvalid] = useState<{ field: Field; text: string }>()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const ask = useRef<HTMLParagraphElement>(null)
-  const toModule = useRef(false)
+  // Counts the matches chosen, so choosing one moves focus even when its
+  // name is in the field already.
+  const [picked, setPicked] = useState(0)
 
   // The stream says when the gateway has done it (state adjusted while
   // rendering, as in the YSF control); after a while, say what it shows.
   const waiting = phase.kind === 'waiting' ? phase : undefined
-  if (waiting && (waiting.target === null ? links?.length === 0 : linkFor(links, waiting.target)?.linked)) {
-    const { target } = waiting
+  // A link that answers after the wait gave up is still reported.
+  const late = phase.kind === 'failed' && typeof phase.target === 'string' ? phase : undefined
+  const awaited = waiting ?? late
+  if (awaited?.target !== undefined && (awaited.target === null ? links?.length === 0 : linkFor(links, awaited.target)?.linked)) {
+    const { target } = awaited
     setPhase({ kind: 'done', text: target === null ? t('links.dstar.unlinkedNow') : tRich('links.dstar.linkedNow', { target: name(target) }) })
-    // Linked: the fields are free for the next reflector.
-    if (target !== null) {
+    // Linked: the fields are free for the next reflector (late, they may
+    // hold it already, so they are kept).
+    if (target !== null && waiting) {
       setReflector('')
       setModule('')
     }
@@ -119,7 +126,7 @@ export default function DstarControl({ provider }: { provider: Provider }) {
           ) : (
             tRich('links.dstar.notStarted', { target: name(target), logs })
           )
-        setPhase({ kind: 'failed', text })
+        setPhase({ kind: 'failed', text, target })
       },
       Math.max(0, waiting.started + DSTAR_SETTLE_MS - Date.now()),
     )
@@ -130,10 +137,8 @@ export default function DstarControl({ provider }: { provider: Provider }) {
   }, [phase.kind])
   // A match was chosen: on to its module, a field or a list by now.
   useEffect(() => {
-    if (!toModule.current) return
-    toModule.current = false
-    document.getElementById(`${id}-module`)?.focus()
-  }, [id, reflector])
+    if (picked > 0) document.getElementById(`${id}-module`)?.focus()
+  }, [id, picked])
 
   const busy = phase.kind === 'sending' || phase.kind === 'waiting'
   const chosen = exactName(prefixes, reflector)
@@ -186,7 +191,7 @@ export default function DstarControl({ provider }: { provider: Provider }) {
     choose(typed.reflector, typed.module)
   }
   const pick = (listedName: string) => {
-    toModule.current = true
+    setPicked((n) => n + 1)
     choose(listedName)
   }
   const changeModule = (value: string) => {
@@ -260,9 +265,7 @@ export default function DstarControl({ provider }: { provider: Provider }) {
               <li key={r.name}>
                 <button type="button" className="button link-result" aria-pressed={r.name === chosen} disabled={busy} onClick={() => pick(r.name)}>
                   {r.name === chosen && <Icon name="check" />}
-                  <span className="link-name" translate="no">
-                    {r.name}
-                  </span>
+                  {name(r.name)}
                   {r.title && (
                     <>
                       {' '}

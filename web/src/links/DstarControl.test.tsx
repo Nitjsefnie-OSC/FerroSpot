@@ -163,6 +163,12 @@ describe('the reflector list', () => {
     expect(within(list).getAllByRole('button')).toHaveLength(8)
     const match = within(list).getByRole('button', { name: 'XRF757 XRF757 Spain' })
     expect(match).toHaveAttribute('aria-pressed', 'false')
+    // The name is never translated, and keeps its order in a right-to-left page.
+    for (const button of within(list).getAllByRole('button')) {
+      const shown = button.querySelector('bdi.link-name')
+      expect(shown).toHaveAttribute('translate', 'no')
+      expect(shown?.textContent).toMatch(/^XRF\d{3}$/)
+    }
     fireEvent.click(match)
     expect(posts).toEqual([])
     expect(field).toHaveValue('XRF757')
@@ -177,6 +183,32 @@ describe('the reflector list', () => {
     expect(module).toHaveValue('C')
     expect(linkButton()).toHaveTextContent('Link to XRF757 C')
     expect(linkButton().querySelector('bdi')).toHaveAttribute('translate', 'no')
+  })
+
+  it('moves focus to Module when the match chosen is the name typed, and only then', async () => {
+    ui()
+    const field = await reflector()
+    await listed()
+    type(field, 'XRF757')
+    field.focus()
+    fireEvent.click(screen.getByRole('button', { name: 'XRF757 XRF757 Spain' }))
+    expect(field).toHaveValue('XRF757')
+    expect(screen.getByLabelText('Module')).toHaveFocus()
+    // Typing in the search field again leaves focus there.
+    field.focus()
+    type(field, 'XRF75')
+    expect(field).toHaveFocus()
+    type(field, 'XRF012')
+    expect(field).toHaveFocus()
+  })
+
+  it('leaves a search word that starts like a kind as typed', async () => {
+    ui()
+    const field = await reflector()
+    await listed()
+    for (let i = 1; i <= 'reflector'.length; i++) type(field, 'reflector'.slice(0, i))
+    expect(field).toHaveValue('reflector')
+    expect(moduleField()).toHaveValue('')
   })
 
   it('preselects no module on another reflector, and gives a letter field where none are listed', async () => {
@@ -367,7 +399,7 @@ describe('after 20 seconds without a result', () => {
     expect(linkButton()).toBeEnabled()
   })
 
-  it("says the reflector hasn't answered, and frees Unlink to stop it", async () => {
+  it("says the reflector hasn't answered, frees Unlink to stop it, and says when it links", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const { rerender } = ui()
     await send('DCS001 A')
@@ -375,6 +407,13 @@ describe('after 20 seconds without a result', () => {
     await wait()
     expect(progress()).toHaveTextContent("DCS001 A hasn't answered yet. The gateway keeps trying; Unlink stops it.")
     expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+    // It answers later: the line says so.
+    type(screen.getByLabelText('Find a reflector'), 'XRF012 B')
+    feed(rerender, [link('DCS001 A')])
+    expect(progress()).toHaveTextContent('Linked to DCS001 A.')
+    expect(progress()).toHaveAttribute('data-phase', 'done')
+    // What was typed meanwhile is kept.
+    expect(screen.getByLabelText('Find a reflector')).toHaveValue('XRF012')
   })
 
   it('says an unlink changed nothing', async () => {

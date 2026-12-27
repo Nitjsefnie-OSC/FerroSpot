@@ -91,7 +91,8 @@
   overflow-wrap: anywhere;
 }
 
-.link-result[aria-pressed='true'] .m17-address {
+.link-result[aria-pressed='true'] .m17-address,
+.link-result[aria-pressed='true'] .detail {
   color: inherit;
 }
 
