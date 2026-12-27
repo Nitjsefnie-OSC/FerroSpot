@@ -129,7 +129,7 @@ pub(crate) mod tests {
     }
 
     /// One edit per top-level section of the config.
-    pub(crate) fn section_edits() -> [(&'static str, String); 20] {
+    pub(crate) fn section_edits() -> [(&'static str, String); 21] {
         [
             ("station", FULL.replace("\"N0CALL\"", "\"N0CALM\"")),
             (
