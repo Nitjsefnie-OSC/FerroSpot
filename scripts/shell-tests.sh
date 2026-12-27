@@ -379,7 +379,7 @@ stub date 'echo 1000'
 echo "3 8 1006" >"$sb/svc/backoff"
 rc=0
 (cd "$sb/svc" && PATH="$sb/bin:$PATH" FSP_LIB_DIR="$sb/lib" "$s" "$sb/data/rendered/Prog.ini" Prog) >"$out" 2>&1 || rc=$?
-expect "waits the back-off out" has "$out" "Prog: stopped 3 times in a row; trying again in 6 s"
+expect "waits the back-off out" has "$out" "svc: stopped 3 times in a row; trying again in 6 s"
 expect "sleeps the rest" has "$out" "sleep-stub 6"
 expect "then starts it" has "$out" "prog-stub $sb/data/rendered/Prog.ini"
 
@@ -751,6 +751,17 @@ backoff_sb
 echo "x 64 y" >"$sb/svc/backoff"
 finish 1 0
 expect "first wait again" backoff_is "1 2 1002"
+# A leading zero would be read as octal, and 08 isn't a number then.
+echo "08 064 01000" >"$sb/svc/backoff"
+finish 1 0
+expect "a leading zero starts afresh" backoff_is "1 2 1002"
+expect "and still exits 0" status_is 0
+
+begin "backoff-finish: names a signal that backoff-wait passed on"
+backoff_sb
+finish 139 0
+expect "records it" backoff_is "1 2 1002"
+expect "names the signal" has "$out" "svc: stopped (killed by signal 11)"
 
 begin "backoff-wait: nothing recorded starts at once"
 mkdir -p "$sb/svc"
@@ -758,7 +769,7 @@ stub sleep 'echo "sleep-stub $*"'
 stub Prog 'echo "prog-stub $*"'
 bw() {
 	rc=0
-	(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog Prog -x) >"$out" 2>&1 || rc=$?
+	(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog -x) >"$out" 2>&1 || rc=$?
 }
 bw
 expect "starts it" has "$out" "prog-stub -x"
@@ -773,6 +784,13 @@ expect "never waits more than 5 min" has "$out" "sleep-stub 300"
 echo "9 300 x" >"$sb/svc/backoff"
 bw
 expect "a damaged file doesn't wait" lacks "$out" "sleep-stub"
+echo "08 300 2010" >"$sb/svc/backoff"
+bw
+expect "nor does a leading zero" lacks "$out" "sleep-stub"
+expect "which still starts it" has "$out" "prog-stub -x"
+stub Prog 'exit 3'
+bw
+expect "passes the program's exit status on" status_is 3
 
 begin "backoff-wait: a stop from s6 ends the wait"
 mkdir -p "$sb/svc"
@@ -782,9 +800,97 @@ exec /bin/sleep 5'
 stub Prog 'echo "prog-stub $*"'
 echo "5 32 1032" >"$sb/svc/backoff"
 rc=0
-(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog Prog) >"$out" 2>&1 || rc=$?
+(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog) >"$out" 2>&1 || rc=$?
 expect "exits 143" status_is 143
 expect "does not start the program" lacks "$out" "prog-stub"
+
+# The radio programs catch TERM and exit 0 (MMDVM-Host, the gateways,
+# MMDVM-Display, m17-gateway), so backoff-wait stays their parent: s6's
+# TERM goes to it. svc_start starts run-when-configured -> backoff-wait ->
+# the Prog stub from $sb/svc as s6 would (same pid throughout), and waits
+# until the stub runs; svc_end <signal> sends the signal to that pid (none:
+# let the stub end by itself) and puts the exit status in $rc, which s6
+# passes to finish.
+svc_start() {
+	mkdir -p "$sb/svc" "$sb/data/rendered"
+	: >"$sb/data/rendered/Prog.ini"
+	cp "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" "$sb/lib/"
+	s=$(sandbox "$root/rootfs/usr/local/lib/ferrospot/run-when-configured")
+	# A background job starts with INT ignored, which a shell can't trap;
+	# s6 starts run with it at the default.
+	(cd "$sb/svc" && exec env --default-signal=INT PATH="$sb/bin:$PATH" FSP_LIB_DIR="$sb/lib" "$s" "$sb/data/rendered/Prog.ini" Prog) >"$sb/prog.out" 2>&1 &
+	svc=$!
+	n=0
+	until [ -e "$sb/running" ] || [ "$n" -ge 100 ]; do
+		/bin/sleep 0.05
+		n=$((n + 1))
+	done
+}
+svc_end() {
+	[ -z "${1:-}" ] || kill "-$1" "$svc"
+	rc=0
+	wait "$svc" || rc=$?
+}
+# radio_stub [status]: a stub like the radio programs: a TERM makes it exit
+# 0, a HUP doesn't stop it, and after about 2 s it exits by itself with
+# <status> (default 0).
+radio_stub() {
+	stub Prog 'trap "echo prog-term; exit 0" TERM
+trap "echo prog-hup" HUP
+: >"$(dirname "$0")/../running"
+n=0
+while [ "$n" -lt 40 ]; do /bin/sleep 0.05; n=$((n + 1)); done
+echo prog-done; exit '"${1:-0}"
+}
+
+begin "backoff-wait: a TERM from s6 to a program that exits 0 isn't a failure"
+radio_stub
+svc_start
+expect "the program runs" [ -e "$sb/running" ]
+svc_end TERM
+expect "passes the TERM on" has "$sb/prog.out" "prog-term"
+expect "exits 143" status_is 143
+backoff_sb
+echo "3 8 900" >"$sb/svc/backoff"
+finish "$rc" 0
+expect "finish clears the back-off" [ ! -e "$sb/svc/backoff" ]
+expect "and says nothing" lacks "$out" "stopped"
+
+begin "backoff-wait: the same program exiting 0 by itself backs off"
+radio_stub
+svc_start
+svc_end
+expect "ran to its end" has "$sb/prog.out" "prog-done"
+expect "exit status 0" status_is 0
+backoff_sb
+finish "$rc" 0
+expect "finish backs off" backoff_is "1 2 1002"
+expect "and says so" has "$out" "svc: stopped (exit status 0); starting again in 2 s"
+
+begin "backoff-wait: INT is a stop too, passed on as TERM"
+radio_stub
+svc_start
+svc_end INT
+expect "the program gets a TERM" has "$sb/prog.out" "prog-term"
+expect "exits 130" status_is 130
+
+begin "backoff-wait: HUP is passed on and isn't a stop"
+radio_stub 4
+svc_start
+svc_end HUP
+expect "the program gets the HUP" has "$sb/prog.out" "prog-hup"
+expect "and keeps running to its end" has "$sb/prog.out" "prog-done"
+expect "its own exit status" status_is 4
+
+begin "backoff-wait: a program killed by a signal passes 128 + n on"
+stub Prog ': >"$(dirname "$0")/../running"; kill -KILL $$'
+svc_start
+svc_end
+expect "exit status 137" status_is 137
+backoff_sb
+finish "$rc" 0
+expect "finish backs off" backoff_is "1 2 1002"
+expect "naming the signal" has "$out" "killed by signal 9"
 
 begin "finish scripts: every radio service backs off"
 for svc in dmrgateway dstargateway ysfgateway mmdvm-host mmdvm-display m17-gateway; do

@@ -827,15 +827,23 @@ files don't list: 409 restarts in 15 min on a test rig, each one setting up
 the SX1255 again) loops for ever. The radio services (`mmdvm-host`,
 `dmrgateway`, `ysfgateway`, `dstargateway`, `mmdvm-display`,
 `m17-gateway`) have a one-line `finish` that execs the shared
-`backoff-finish`. After an exit s6 didn't ask for (any exit status, or a
-signal other than TERM, KILL, INT or HUP) it logs one line and writes
-`<exits in a row> <delay s> <next try, Unix s>` to `backoff` in the service
-directory: 2 s, doubling up to 5 min, starting from 2 s again once the
-program ran a minute. `run-when-configured` runs every program through
+`backoff-finish`. After an exit s6 didn't ask for it logs one line and
+writes `<exits in a row> <delay s> <next try, Unix s>` to `backoff` in the
+service directory: 2 s, doubling up to 5 min, starting from 2 s again once
+the program ran a minute. `run-when-configured` runs every program through
 `backoff-wait`, which sleeps until the next try (in the background, so a
-TERM ends it at once) and then execs it. A stop or restart from s6 (an
-apply, the System page's Restart, the container stopping) is a TERM:
-`backoff-finish` removes the file, so the next start is immediate.
+TERM ends it at once) and then starts the program and stays its parent.
+That is how `finish` tells a stop s6 asked for from one the program made:
+the radio programs catch TERM and exit 0, the status DStarGateway also
+gives for a bad configuration. s6's TERM (`s6-svc -d` or `-r`: an apply,
+the System page's Restart, the container stopping) goes to `backoff-wait`,
+which passes it on, waits for the program and exits 143, and
+`backoff-finish` then removes the file, so the next start is immediate.
+INT is a stop too (passed on as TERM, exit 130); HUP is passed on and isn't
+a stop. Any other exit passes the program's own status on (128 + n when
+signal n killed it) and backs off. The parent is one `sh` (dash) per running
+radio program: about 0.3 MiB PSS and 0.12 MiB private memory each, measured
+in the image, well inside `memory_steady_mib` (NFR-1).
 m17-gateway's run script also checks the reflector before it starts
 (part A): while it waits, `reflector-wait` in the service directory names
 the reflector, and `backoff-finish` removes a leftover one. `ferrospot`
