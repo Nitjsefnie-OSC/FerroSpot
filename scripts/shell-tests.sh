@@ -2,9 +2,10 @@
 # Unit tests for the repo's shell scripts: the container helpers in
 # rootfs/usr/local/lib/ferrospot/, the mosquitto s6 run script,
 # scripts/upstream-refs.sh, scripts/gha-cache-prune.sh (stub gh),
-# scripts/ci-changes.sh and
+# scripts/ci-changes.sh, scripts/ci-ok.sh and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
-# with stub docker and podman).
+# with stub docker and podman) and scripts/captured.sh (#816; it also checks
+# this repo's own img/screenshots/captured/ entries).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
 # /run/ferrospot, /usr/share/ferrospot, /usr/local/lib/ferrospot) point into
@@ -1159,6 +1160,98 @@ expect "exits 0" status_is 0
 expect "runs everything" has "$out" "code=true"
 expect "with UX" has "$out" "ux=true"
 
+# --- scripts/ci-ok.sh ----------------------------------------------------
+
+# ciok <name> <event> <code> <ux> <job=result>...
+ciok() {
+	begin "ci-ok: $1"
+	rc=0
+	ev=$2 co=$3 u=$4
+	shift 4
+	EVENT=$ev CODE=$co UX=$u sh "$root/scripts/ci-ok.sh" "$@" >"$out" 2>&1 || rc=$?
+}
+always="changes=success lint-misc=success gitleaks=success"
+built="rust=success cargo-deny=success web=success diff-coverage=success image=success image-smoke=success"
+unbuilt="rust=skipped cargo-deny=skipped web=skipped diff-coverage=skipped image=skipped image-smoke=skipped"
+
+# $always and friends are word lists on purpose.
+# shellcheck disable=SC2086
+{
+	ciok "a pull request with everything green" pull_request true true $always $built ux=success
+	expect "passes" status_is 0
+	expect "says so" has "$out" "CI OK: passed"
+
+	ciok "a failed UX suite fails the pull request" pull_request true true $always $built ux=failure
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: failure -> fail"
+
+	ciok "a cancelled UX suite fails" pull_request true true $always $built ux=cancelled
+	expect "fails" status_is 1
+
+	ciok "UX skipped though its inputs changed (the image job passed)" pull_request true true $always $built ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: skipped -> fail"
+
+	ciok "UX skipped because its inputs didn't change" pull_request true false $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (its inputs didn't change)"
+
+	ciok "docs-only fast path" pull_request false false $always $unbuilt ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "rust: skipped -> ok (docs-only fast path)"
+
+	ciok "a code job skipped on a code change" pull_request true false $always \
+		rust=skipped cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "rust: skipped -> fail"
+
+	ciok "the merge queue runs no UX suite" merge_group true true $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (pull requests only)"
+
+	ciok "a push to main" push true true $always $built ux=skipped
+	expect "passes" status_is 0
+
+	ciok "a failed job in the merge queue" merge_group true true $always \
+		rust=failure cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+
+	ciok "the changes job failed, so nothing ran" pull_request "" "" \
+		changes=failure lint-misc=success gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "the UX skip doesn't pass without the outputs" has "$out" "ux: skipped -> fail"
+	expect "nor does a code job's" has "$out" "rust: skipped -> fail"
+
+	ciok "a job that always runs was skipped" pull_request false false \
+		changes=success lint-misc=skipped gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "lint-misc: skipped -> fail"
+
+	ciok "no event name" "" true true $always $built ux=skipped
+	expect "fails: an unknown event is treated as a pull request" status_is 1
+
+	ciok "a result GitHub doesn't have" pull_request true true $always $built ux=neutral
+	expect "fails" status_is 1
+
+	ciok "an argument without a result" pull_request true true $always ux=
+	expect "exits 2" status_is 2
+	expect "says which" has "$out" "not a job=result argument: ux="
+}
+
+begin "ci-ok: no arguments"
+run sh "$root/scripts/ci-ok.sh"
+expect "exits 2" status_is 2
+expect "prints the usage" has "$out" "Usage:"
+
+# The workflow hands ci-ok.sh every job CI OK waits for: a job added to
+# `needs` without a result argument would never be checked.
+begin "ci-ok: ci.yml passes every needed job"
+needs=$(sed -n '/^  ci-ok:/,$p' "$root/.github/workflows/ci.yml" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n')
+expect "found the needs list" test -n "$needs"
+for job in $needs; do
+	expect "$job" has "$root/.github/workflows/ci.yml" "$job=\${{ needs.$job.result }}"
+done
+
 # --- scripts/upstream-refs.sh -------------------------------------------
 
 sha1=0123456789abcdef0123456789abcdef01234567
@@ -1378,7 +1471,11 @@ expect "API and simulator waits run inside Playwright" matches "$capture" '*/api
 expect "removes its container" has "$sb/bin/engine.log" "docker [rm] [-f] [$name]"
 expect "exactly four engine calls (start, logs, capture, remove)" count_is "$sb/bin/engine.log" '' 4
 expect "removes the temp config" tmp_empty
-expect "writes CAPTURED.md" has "$sb/repo/img/screenshots/CAPTURED.md" "from image \`ferrospot:test\`"
+entry=$(ls "$sb/repo/img/screenshots/captured/"*-capture-*.md 2>/dev/null || true)
+expect "writes its own captured/ entry" has "$entry" "from image \`ferrospot:test\`"
+cp -- "$root/scripts/captured.sh" "$sb/repo/scripts/"
+expect "the entry passes captured.sh --check" sh "$sb/repo/scripts/captured.sh" --check
+expect "writes no CAPTURED.md" [ ! -e "$sb/repo/img/screenshots/CAPTURED.md" ]
 
 begin "screenshots: FSP_SIM_SEED and MQTT_PORT overrides"
 s=$(shots)
@@ -1436,6 +1533,71 @@ expect "keeps the exit status" status_is 3
 expect "removes its container" has "$sb/bin/engine.log" "[rm] [-f] [fsp-shots-"
 expect "removes the temp config" tmp_empty
 expect "writes no CAPTURED.md" [ ! -e "$sb/repo/img/screenshots/CAPTURED.md" ]
+expect "writes no captured/ entry" [ ! -e "$sb/repo/img/screenshots/captured" ]
+
+# --- scripts/captured.sh (#816) -------------------------------------------
+# A sandbox repo (a real git index, for the "CAPTURED.md is committed" check)
+# with entries in img/screenshots/captured/.
+
+cap() {
+	mkdir -p "$sb/repo/scripts" "$sb/repo/img/screenshots/captured"
+	cp -- "$root/scripts/captured.sh" "$sb/repo/scripts/"
+	git -C "$sb/repo" init -q
+	c="$sb/repo/img/screenshots/captured"
+	echo "Older entry." >"$c/2026-12-25-older.md"
+	echo "Newer entry." >"$c/2026-12-26-426-b3.md"
+	echo "The log from before." >"$c/history.md"
+	echo "How to write an entry." >"$c/README.md"
+	echo "$sb/repo/scripts/captured.sh"
+}
+
+begin "captured: builds CAPTURED.md, newest first, history last"
+s=$(cap)
+run sh "$s"
+built="$sb/repo/img/screenshots/CAPTURED.md"
+expect "exits 0" status_is 0
+expect "says it is generated" has "$built" "Written by scripts/captured.sh"
+expect "newest, older, then history" [ "$(grep -n entry "$built" | cut -d: -f2-)" = "$(printf 'Newer entry.\nOlder entry.')" ]
+expect "history comes last" [ "$(tail -1 "$built")" = "The log from before." ]
+expect "leaves the folder README out" lacks "$built" "How to write an entry."
+expect "a blank line between entries" [ "$(grep -c '^$' "$built")" -eq 4 ]
+
+begin "captured: --check passes good entries"
+s=$(cap)
+run sh "$s" --check
+expect "exits 0" status_is 0
+expect "prints nothing" [ ! -s "$out" ]
+
+begin "captured: --check refuses bad entries"
+s=$(cap)
+c="$sb/repo/img/screenshots/captured"
+echo "x" >"$c/notes.md"
+echo "x" >"$c/2026-12-26-Big_Topic.md"
+printf '\n  \n' >"$c/2026-12-26-empty.md"
+printf '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n' >"$c/2026-12-26-merged.md"
+echo "old log" >"$sb/repo/img/screenshots/CAPTURED.md"
+git -C "$sb/repo" add img/screenshots/CAPTURED.md
+run sh "$s" --check
+expect "exits 1" status_is 1
+expect "names the wrong file name" has "$out" "captured/notes.md: name an entry <YYYY-MM-DD>-<topic>.md"
+expect "refuses capitals and underscores" has "$out" "captured/2026-12-26-Big_Topic.md: the topic may hold only"
+expect "refuses an empty entry" has "$out" "captured/2026-12-26-empty.md is empty"
+expect "refuses conflict markers" has "$out" "captured/2026-12-26-merged.md holds merge conflict markers"
+expect "refuses a committed CAPTURED.md, naming the fix" has "$out" "is committed, but it is generated now: move the text into img/screenshots/captured/<YYYY-MM-DD>-<topic>.md and run scripts/captured.sh"
+expect "leaves the good entries alone" lacks "$out" "older"
+
+begin "captured: usage"
+s=$(cap)
+run sh "$s" --write
+expect "exits 2" status_is 2
+expect "prints usage" has "$out" "Usage:"
+mv "$sb/repo/img/screenshots/captured" "$sb/repo/img/screenshots/gone"
+run sh "$s" --check
+expect "no captured/ folder exits 1" status_is 1
+
+begin "captured: this repo's entries pass --check"
+run sh "$root/scripts/captured.sh" --check
+expect "exits 0" status_is 0
 
 echo "shell-tests: $((checks - failures))/$checks checks passed"
 [ "$failures" -eq 0 ]

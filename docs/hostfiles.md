@@ -161,7 +161,7 @@ use it is checked:
 - it lists at least one reflector (YSF, P25, NXDN, M17 or URF);
 - it has at most 20,000 entries, all lists together (about 3,400 in 2026):
   the size limit alone doesn't bound the memory it takes to render them
-  (decision 132);
+  (decision 138);
 - no list has more than 25 % fewer entries than in the last copy accepted
   from the same `url`. The copy that came with the image, and a copy from
   another `url`, are not compared: a mirror of your own may be shorter.
@@ -218,7 +218,7 @@ the same image.
   one. An address on your own network (`10.x`, `192.168.x`, …) is kept
   only with `allow_local = true`, for a list of your own that names a
   reflector there: without it, no downloaded list can point a gateway into
-  your network (decision 132). A name, the hotspot itself, a link-local,
+  your network (decision 138). A name, the hotspot itself, a link-local,
   metadata or reserved address is always dropped, and with it a record
   that has no other address. Port 0 is dropped. The credit, the licence and acceptable-use
   addresses and the "modified" note must each be one line of at most 300

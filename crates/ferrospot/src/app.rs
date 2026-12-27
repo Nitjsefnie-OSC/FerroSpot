@@ -165,6 +165,8 @@ impl State {
         feed.set_radio_id(&crate::radio::load(&paths.radio_id));
         let paths_config = paths.config.clone();
         let layouts = crate::layout::Store::new(paths.layouts_dir.clone());
+        layouts.configure(&apply::dashboard_settings(&paths));
+        feed.hub().set_default_layout(layouts.file().health());
         auth.set_anonymous_view(apply::anonymous_view(&paths));
         crate::metrics::mark_start();
         let metrics = crate::metrics::Settings::default();
@@ -540,11 +542,22 @@ async fn health(
             answer["modem_open"] = json!(snapshot.modem_open);
         }
     }
+    let signed_in = crate::auth::http::current_session(&state.auth, &headers).is_some();
     let power = state.feed.hub().power().wire();
     if let Some(p) = power
-        && (local_or_open || crate::auth::http::current_session(&state.auth, &headers).is_some())
+        && (local_or_open || signed_in)
     {
         answer["under_voltage"] = json!(p);
+    }
+    // A configured default layout that isn't used (#426 part B6b): System
+    // health's warning row; the path for a signed-in session only.
+    if let Some(mut bad) = state.layouts.file().health()
+        && (local_or_open || signed_in)
+    {
+        if !signed_in {
+            crate::auth::viewer::redact_default_layout(&mut bad);
+        }
+        answer["default_layout"] = bad;
     }
     Json(answer)
 }
@@ -910,6 +923,13 @@ pub(crate) fn config_put_response(
                 .set_anonymous_view(apply::anonymous_view(&state.paths));
             state.metrics.set(&apply::metrics_settings(&state.paths));
             state.proxy.set(&apply::web_settings(&state.paths));
+            state
+                .layouts
+                .configure(&apply::dashboard_settings(&state.paths));
+            state
+                .feed
+                .hub()
+                .set_default_layout(state.layouts.file().health());
             state
                 .dmr_ids
                 .send_if_modified(|s| replace_if_changed(s, apply::dmr_id_source(&state.paths)));
