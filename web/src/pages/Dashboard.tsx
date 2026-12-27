@@ -902,7 +902,13 @@ function Pager({
     }
     refocus.current = null
     const el = track.current
-    if (el && el.clientWidth > 0) el.scrollLeft = cur * el.clientWidth
+    // At once, past the track's smooth scrolling: a scroll that passes the
+    // page left would make it the shown one on the way, which turns this
+    // page inert and drops the focus (#842 part A).
+    if (el && el.clientWidth > 0) {
+      if (el.scrollTo) el.scrollTo({ left: cur * el.clientWidth, behavior: 'instant' })
+      else el.scrollLeft = cur * el.clientWidth
+    }
     pagerEl.current?.querySelector<HTMLInputElement>(`[data-card="${want.id}"] input[value="${want.size}"]`)?.focus()
   })
   // Done packs the pages afresh (#811 line 13): when that changes how many
