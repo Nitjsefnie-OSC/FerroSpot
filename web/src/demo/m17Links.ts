@@ -71,14 +71,17 @@ interface Change {
   /** When it was saved, and when the restarted m17-gateway reports it. */
   saved: number
   ready: number
-  /** Made live (no restart, not saved). */
+  /** Made live (no restart). */
   live?: boolean
 }
 let change: Change | undefined
+/** The startup link a live change saved, at once (#819). */
+let kept: Change['link'] | undefined
 
 /** Back to the scenario's own link (tests). */
 export function resetDemoM17Links(): void {
   change = undefined
+  kept = undefined
   variant = undefined
 }
 
@@ -119,8 +122,8 @@ export function withDemoM17Link(s: Snapshot, now: number): Snapshot {
 
 /** The `m17` entry of `GET /api/v1/links`. */
 export function demoM17Provider(now: number) {
-  // A live change isn't saved: the config keeps the startup link.
-  const current = change && !change.live ? change.link : { reflector: M17_REFLECTOR, module: M17_MODULE }
+  // A live change is saved as the startup link as soon as it's taken.
+  const current = kept !== undefined ? kept : change && !change.live ? change.link : { reflector: M17_REFLECTOR, module: M17_MODULE }
   return {
     mode: 'm17',
     call_mode: 'M17',
@@ -260,14 +263,16 @@ export async function demoM17Request(
 }
 
 /** `POST /api/v1/links/m17` on the live hotspot (`?demo-m17=live`): taken
- * at once (`202`), as m17-gateway's control service takes it; the change is
- * made once M17 is idle, with no restart and nothing saved. The page
- * leaving changes nothing here: m17-gateway already has the request. */
+ * at once (`202`), as m17-gateway's control service takes it, and saved as
+ * the startup link; the change is made once M17 is idle, with no restart.
+ * The page leaving changes nothing here: m17-gateway already has the
+ * request. */
 export function demoM17Live(
   plan: DemoM17Plan,
   now: () => number = Date.now,
   sleep?: (ms: number) => Promise<unknown>,
 ): Response {
+  kept = plan.link
   void demoM17Hold(now, undefined, sleep).then((held) => {
     if (held instanceof Response) return
     const at = now()
@@ -275,5 +280,5 @@ export function demoM17Live(
     change = { link: plan.link, saved: at, ready: silent ? Infinity : at + DEMO_M17_LIVE_MS, live: true }
   })
   const what = plan.link ? `link to ${plan.link.reflector} ${plan.link.module}, live when idle` : 'unlink, live when idle'
-  return json({ mode: 'm17', action: plan.link ? 'link' : 'unlink', how: 'live', sent: [what] }, 202)
+  return json({ mode: 'm17', action: plan.link ? 'link' : 'unlink', how: 'live', sent: [what], kept: true }, 202)
 }

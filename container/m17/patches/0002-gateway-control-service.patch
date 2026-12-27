@@ -8,8 +8,10 @@ patch -p1 --fuzz=0
 This is gx1400/m17 branch wip/mqtt-commands at a258658b (control-service
 222a43d, gx1400/m17#2, plus the MQTT commands its upstream maintainer
 suggested, off by default and with an optional #<id>), 1fdaec9..a258658b
-without its design note docs/control-service.md. Evaluation build for
-FerroSpot#819: not offered upstream by agents; the maintainer files upstream.
+without its design note docs/control-service.md. FerroSpot carries it on
+its upstream pin until upstream lands the features, then drops it and
+re-pins (the maintainer's decision, FerroSpot#819). Not offered upstream by
+agents; the maintainer files upstream.
 
 - [Control] (on by default) runs HTTP and JSON on a Unix socket (default
   /run/m17-gateway/control.sock, mode 0660, optional Group), no TCP:
@@ -23,8 +25,9 @@ FerroSpot#819: not offered upstream by agents; the maintainer files upstream.
   socket only.
 - A change waits until the channel is clear (no RF within RXHoldoff, no
   reflector stream, no own voice) unless "now"; the newest request wins; an
-  unknown reflector or bad module is refused and changes nothing. Not
-  saved: [Reflector] stays the startup link.
+  unknown reflector or bad module is refused and changes nothing.
+  m17-gateway doesn't save it ([Reflector] stays its startup link);
+  FerroSpot saves it in its own config without a restart.
 - Reported as a link message with reason "remote" and announced on the air
   unless AnnounceLinks=false. Host files are re-read when they change.
 

@@ -3,8 +3,10 @@
 //! - **Live** ([`How::Live`], #819): while m17-gateway's control service
 //!   (FerroSpot's patch 0002) answers on the socket the rendered INI names,
 //!   a change goes to it ([`control`]): no restart, the modem stays open,
-//!   and m17-gateway itself holds the change until no call is on air. It
-//!   isn't saved: `[m17] reflector` and `module` stay the startup link.
+//!   and m17-gateway itself holds the change until no call is on air. Once
+//!   it has taken the change, it is saved as the startup link too (`[m17]
+//!   reflector` and `module`, [`crate::apply::apply_m17_live_link`]) without
+//!   restarting m17-gateway, so it is kept when the hotspot restarts.
 //! - **Restart** ([`How::Restart`], the fallback): linking sets `[m17]
 //!   reflector` and `module` in the config and m17-gateway restarts with it
 //!   once no call is on air (the restart gate, #179).
@@ -108,6 +110,18 @@ impl Provider for M17 {
             Action::Unlink => None,
             Action::Link => Some(target(ctx, request.target.as_deref().unwrap_or(""))?),
         };
+        // The startup link with the change in it: the restart path applies
+        // it, the live path saves it once m17-gateway has taken the change.
+        let toml = m17::with_link(
+            ctx.config_text,
+            link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),
+        )
+        .ok_or_else(|| {
+            Refusal::new(
+                StatusCode::CONFLICT,
+                "The hotspot's settings file can't be changed from here. Fix it in Settings first.",
+            )
+        })?;
         if let Some(socket) = live(ctx) {
             let what = link.as_ref().map_or_else(
                 || "unlink, live when idle".to_owned(),
@@ -124,18 +138,9 @@ impl Provider for M17 {
                     let then: Then = Box::new(|_| {});
                     Ok(then)
                 }),
+                keep: Some(toml),
             });
         }
-        let toml = m17::with_link(
-            ctx.config_text,
-            link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),
-        )
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::CONFLICT,
-                "The hotspot's settings file can't be changed from here. Fix it in Settings first.",
-            )
-        })?;
         Ok(Plan::Config { toml })
     }
 }

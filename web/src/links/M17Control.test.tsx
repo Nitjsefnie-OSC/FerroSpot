@@ -479,12 +479,12 @@ describe('a call on air', () => {
 describe('live link control (#819)', () => {
   const live = { body: { mode: 'm17', action: 'link', how: 'live', sent: ['link to M17-XOR A, live when idle'] }, status: 202 }
 
-  it('says a live change is not saved, and offers Unlink while the stream shows a link the config lacks', async () => {
+  it('says a live change is saved too, and offers Unlink while the stream shows a link the config lacks', async () => {
     providers = [provider({ how: 'live' }, { current: { reflector: null, module: null } })]
     conn.snapshot = { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'established' }, last_heard: [] }
     ui()
     await reflector()
-    expect(screen.getByTestId('link-help-m17')).toHaveTextContent("It isn't saved")
+    expect(screen.getByTestId('link-help-m17')).toHaveTextContent("It's saved too, so it's kept when the hotspot restarts.")
     expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
   })
 
@@ -561,29 +561,43 @@ describe('live link control (#819)', () => {
 
   const unlinkTaken = { ...live, body: { ...live.body, action: 'unlink' } }
 
-  it('Cancel unlinks', async () => {
+  /** Press a button the way a keyboard user does: focus it, then press. */
+  const press = (name: string) => {
+    const button = screen.getByRole('button', { name })
+    button.focus()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+  }
+
+  it('Cancel unlinks, and focus goes to Link once the result is in (#704 criterion 24)', async () => {
     const { rerender } = await stuck()
     replies = [unlinkTaken]
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    press('Cancel')
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-XOR A' }, { action: 'unlink' }]))
     feed(rerender, { m17_gateway: { action: 'unlinked', reason: 'remote', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
     expect(progress()).toHaveTextContent('Unlinked.')
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+    expect(screen.getByTestId('link-m17-link').closest('form')).toContainElement(document.activeElement as HTMLElement)
   })
 
   it('Try again drops the attempt and links again, since m17-gateway ignores a repeat', async () => {
-    await stuck()
+    const { rerender } = await stuck()
     replies = [unlinkTaken, live]
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    press('Try again')
     await waitFor(() => expect(posts.slice(1)).toEqual([{ action: 'unlink' }, { action: 'link', target: 'M17-XOR A' }]))
     expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:02:00Z'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
   })
 
   it('stops after a refused unlink on Try again', async () => {
     await stuck()
     replies = [{ status: 503, body: { error: "m17-gateway didn't answer, so nothing was changed." } }]
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    press('Try again')
     await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'failed'))
     expect(posts).toHaveLength(2)
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
   })
 
   it('still gives up when m17-gateway never started the link', async () => {

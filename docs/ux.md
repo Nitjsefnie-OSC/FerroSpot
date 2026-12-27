@@ -1753,7 +1753,10 @@ the radio).
     result), and *Try again* (primary) and *Cancel* take the place of Link
     and Unlink. *Cancel* unlinks; *Try again* unlinks and then links to the
     same target, because m17-gateway ignores a link to the one it is
-    already linking to. Focus doesn't move. Screenshot:
+    already linking to. Either button goes once pressed, so focus goes to
+    Link once the panel takes changes again (the result, or a refusal), as
+    after *Stop waiting*. A live change is saved as the startup link too,
+    without a restart (*How this works* says so). Screenshot:
     `networks-m17-still-linking-mobile-light`. *Saved,
     but m17-gateway didn't restart. Open System to check it.* when the
     restart failed; otherwise the server's sentence. Failures are in the

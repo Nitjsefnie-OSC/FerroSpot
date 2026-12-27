@@ -154,6 +154,12 @@ fn external_broker_uses_its_login_and_prefix() {
         "[MQTT]\nEnable=true\nHost=broker.example\nPort=1884\nAuth=true\nUsername=user\n\
          Password=pass\nKeepalive=60\nName=hs1/m17-gateway\nLogLevel=INFO\nCommands=false\n"
     ));
+    // Others may publish on an external broker: no MQTT link commands even
+    // when the evaluation variable asks for them (#819).
+    let mut on = rt();
+    on.m17_mqtt_commands = true;
+    let ini = m17_gateway_ini(&config, &on).unwrap().unwrap();
+    assert!(ini.contains("LogLevel=INFO\nCommands=false\n"), "{ini}");
     if let Mqtt::External { username, .. } = &mut config.mqtt {
         *username = None;
     }

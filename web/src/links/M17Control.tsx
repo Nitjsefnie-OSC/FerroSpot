@@ -123,15 +123,15 @@ export default function M17Control({ provider }: { provider: Provider }) {
   }, [settling, heldLive, live])
   // A request still held when the panel goes away is ended: nothing changes.
   useEffect(() => () => request.current?.abort(), [])
-  // *Stop waiting* leaves with the button that had focus: hand it to Link.
+  const busy = phase.kind === 'sending' || phase.kind === 'settling'
+  // *Stop waiting*, *Try again* and *Cancel* leave with the button that had
+  // focus: hand it to Link once the panel takes changes again.
   useEffect(() => {
-    if (phase.kind === 'idle' && focusLink.current) {
+    if (!busy && focusLink.current) {
       focusLink.current = false
       linkButton.current?.focus()
     }
-  }, [phase.kind])
-
-  const busy = phase.kind === 'sending' || phase.kind === 'settling'
+  }, [busy])
   // m17-gateway is still linking past the settle time: the link asked for.
   const late = settling?.late ? settling.to : undefined
   const waitingForCall = (phase.kind === 'sending' && callOnAir) || heldLive
@@ -199,8 +199,9 @@ export default function M17Control({ provider }: { provider: Provider }) {
     setInvalid(undefined)
     const { target } = check
     // Linked to it already: a restart would take M17 off the air for nothing,
-    // and a live change would only announce it again. Live, the link isn't
-    // the saved one, so only the stream counts.
+    // and a live change would only announce it again. Live, what runs can
+    // differ from the saved link (one made before a restart), so only the
+    // stream counts.
     if ((live || alreadyLinked(current, check.reflector, check.module)) && linkedTo(link, check.reflector, check.module)) {
       setPhase({ kind: 'done', text: tRich('links.m17.already', { target: name(target) }) })
       return
@@ -353,10 +354,24 @@ export default function M17Control({ provider }: { provider: Provider }) {
         {/* Still linking (#819): the two ways on, in place of Link and Unlink. */}
         {late && (
           <>
-            <button type="button" className="button primary" onClick={() => void tryAgain(late)}>
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => {
+                focusLink.current = true
+                void tryAgain(late)
+              }}
+            >
               {t('links.m17.tryAgain')}
             </button>
-            <button type="button" className="button" onClick={unlink}>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                focusLink.current = true
+                unlink()
+              }}
+            >
               {t('links.m17.cancel')}
             </button>
           </>

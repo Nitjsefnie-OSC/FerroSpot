@@ -183,10 +183,13 @@ pub enum Plan {
     /// Run `call` on a blocking thread, for a gateway with its own control
     /// protocol (D-Star's remote control over UDP). `what` names the change
     /// for the audit line and the answer; `call` returns what to run on the
-    /// feed afterwards (the new link state), or why not.
+    /// feed afterwards (the new link state), or why not. `keep`, once the
+    /// call went through, is saved as the startup link without restarting
+    /// the gateway (M17, #819: [`crate::apply::apply_m17_live_link`]).
     Call {
         what: String,
         call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
+        keep: Option<String>,
     },
 }
 
@@ -449,7 +452,9 @@ pub(crate) async fn run(
             )
                 .into_response()
         }
-        Plan::Call { what, call } => run_call(state, provider, request, what, call).await,
+        Plan::Call { what, call, keep } => {
+            run_call(state, provider, request, what, call, keep).await
+        }
         Plan::Config { toml } => {
             let audit = format!(
                 "link control: {} {:?} target={:?}: config change when idle",
@@ -470,6 +475,7 @@ pub(super) async fn run_call(
     request: &LinkRequest,
     what: String,
     call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
+    keep: Option<String>,
 ) -> Response {
     let done = tokio::task::spawn_blocking(call)
         .await
@@ -486,16 +492,50 @@ pub(super) async fn run_call(
         request.target.as_deref().unwrap_or("")
     );
     tracing::info!(target: "ferrospot::audit", "{audit}");
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "mode": provider.mode(),
-            "action": request.action,
-            "how": How::Live,
-            "sent": [what],
-        })),
-    )
-        .into_response()
+    let mut answer = json!({
+        "mode": provider.mode(),
+        "action": request.action,
+        "how": How::Live,
+        "sent": [what],
+    });
+    if let Some(toml) = keep {
+        answer["kept"] = json!(keep_link(state, toml).await);
+    }
+    (StatusCode::ACCEPTED, Json(answer)).into_response()
+}
+
+/// Save a live change as the startup link (#819), under the same locks as
+/// any apply; whether it was saved. The live change stands either way, so
+/// a failure is logged rather than refused.
+async fn keep_link(state: &Arc<State>, toml: String) -> bool {
+    let _guard = state.apply_lock.lock().await;
+    let _serial = state.serial_lock.lock().await;
+    let st = Arc::clone(state);
+    let saved = tokio::task::spawn_blocking(move || {
+        crate::apply::apply_m17_live_link(&toml, &st.paths, st.services.as_ref())
+    })
+    .await;
+    match saved {
+        Ok(Ok(report)) => {
+            // Other open pages read the new startup link.
+            crate::stream::applied(state, &report);
+            if !report.restart_errors.is_empty() {
+                tracing::warn!(
+                    "link control: saved the startup link, restarts failed: {:?}",
+                    report.restart_errors
+                );
+            }
+            true
+        }
+        Ok(Err(e)) => {
+            tracing::warn!("link control: the live link wasn't saved as the startup link: {e}");
+            false
+        }
+        Err(_) => {
+            tracing::warn!("link control: saving the startup link panicked");
+            false
+        }
+    }
 }
 
 /// A [`Plan::Call`] that panicked.

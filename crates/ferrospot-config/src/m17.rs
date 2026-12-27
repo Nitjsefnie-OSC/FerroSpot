@@ -6,7 +6,8 @@
 //! (`docs/m17-gateway-configuration.md` in the pinned upstream).
 //! The reflector and module are the startup link: changing them re-renders
 //! this file and restarts the gateway when idle. A live change goes through
-//! m17-gateway's control service (`[Control]`, decision 135) and isn't saved.
+//! m17-gateway's control service (`[Control]`, decision 135) and is then
+//! saved here too, without the restart.
 
 use crate::hosts::StartupCheck;
 use crate::ini::{Ini, IniError};
@@ -285,7 +286,7 @@ pub fn m17_gateway_ini(config: &Config, rt: &Runtime) -> Result<Option<String>, 
     // needs no group. The s6 service creates its directory.
     ini.section("Control")
         .set("Enable", true)
-        .set("Socket", M17_CONTROL_SOCKET)
+        .set("Socket", &rt.m17_control_socket)
         .set("Mode", "0600");
     let section = ini.section("Modem");
     section

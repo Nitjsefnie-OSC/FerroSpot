@@ -44,6 +44,8 @@ struct Bed {
     /// The `BrandMeister` API key check's reports, running when the config
     /// has a key.
     key_reports: watch::Receiver<Option<crate::bm_api::Report>>,
+    /// The router's services: which ones it restarted.
+    services: Arc<Recorder>,
 }
 
 impl Bed {
@@ -72,9 +74,10 @@ impl Bed {
         ))));
         auth.ensure_setup_code();
         let (_tx, rx) = watch::channel(false);
+        let services = Arc::new(Recorder::default());
         let state = crate::app::State::with_shutdown(
             t.paths.clone(),
-            Arc::new(Recorder::default()),
+            Arc::clone(&services) as Arc<dyn crate::apply::Services>,
             rx,
             Arc::clone(&auth),
         );
@@ -123,6 +126,7 @@ impl Bed {
             cookie,
             csrf: body["csrf_token"].as_str().unwrap().to_owned(),
             key_reports,
+            services,
         }
     }
 
@@ -1241,6 +1245,7 @@ async fn dstar_dplus_targets_and_a_call_that_panics() {
         },
         "unlink".into(),
         Box::new(|| panic!("the gateway call broke")),
+        None,
     )
     .await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1641,39 +1646,48 @@ async fn m17_links_to_a_reflector_of_your_own() {
     assert_eq!(replaces, [&json!(false), &json!(true), &json!(false)]);
 }
 
-/// A short socket path of its own (a Unix socket path has at most 107
-/// bytes, more than a test's temporary layout leaves).
-fn m17_socket(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fsp-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let socket = dir.join("c.sock");
+/// The files rendered from the config on disk, as at start, with
+/// m17-gateway's control service on the layout's own socket; that socket.
+fn m17_control_ini(bed: &Bed) -> std::path::PathBuf {
+    crate::apply::reconcile(&bed.t.paths, &Recorder::default()).unwrap();
+    let socket = bed.t.paths.m17_control_socket.clone();
+    let ini = std::fs::read_to_string(bed.t.paths.rendered_dir.join("m17-gateway.ini")).unwrap();
+    assert!(
+        ini.contains(&format!("Socket={}\n", socket.display())),
+        "{ini}"
+    );
     let _ = std::fs::remove_file(&socket);
     socket
 }
 
-/// The rendered INI with m17-gateway's control service on `socket`.
-fn m17_control_ini(bed: &Bed, socket: &std::path::Path) {
-    std::fs::create_dir_all(&bed.t.paths.rendered_dir).unwrap();
-    std::fs::write(
-        bed.t.paths.rendered_dir.join("m17-gateway.ini"),
-        format!(
-            "[Reflector]\nName=M17-M17\n\n[Control]\nEnable=true\nSocket={}\nMode=0600\n",
-            socket.display()
-        ),
-    )
-    .unwrap();
+/// The startup link: the config's `[m17]` link, and what the rendered INI
+/// names.
+fn m17_startup(bed: &Bed) -> (Option<String>, Option<String>, String) {
+    let config =
+        ferrospot_config::load_toml(&std::fs::read_to_string(&bed.t.paths.config).unwrap())
+            .unwrap();
+    let ini = std::fs::read_to_string(bed.t.paths.rendered_dir.join("m17-gateway.ini")).unwrap();
+    let reflector = ini
+        .split("[Reflector]\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (config.m17.reflector, config.m17.module, reflector)
 }
 
 /// While the control service answers (#819), M17 is live: a change goes to
-/// it, held by m17-gateway until the channel is clear, and the config (the
-/// startup link) stays as it is. Nothing restarts.
+/// it, held by m17-gateway until the channel is clear, and is saved as the
+/// startup link too, so it is kept after a restart, without restarting
+/// m17-gateway.
 #[tokio::test]
 async fn m17_links_and_unlinks_live_through_the_control_service() {
     let linked = sx1255_linked();
     let bed = Bed::new("links-m17-live", &linked).await;
     std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
-    let socket = m17_socket("m17live");
-    m17_control_ini(&bed, &socket);
+    let socket = m17_control_ini(&bed);
     // The INI names it, but nothing answers yet: the restart path.
     assert_eq!(
         provider(&bed.list().await, "m17")["capabilities"]["how"],
@@ -1696,8 +1710,34 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["how"], "live");
+    assert_eq!(body["kept"], true, "{body}");
+    // Saved as the startup link, in the config and the rendered INI, and
+    // m17-gateway (which already has it) isn't restarted.
+    assert_eq!(
+        m17_startup(&bed),
+        (
+            Some("M17-XOR".into()),
+            Some("A".into()),
+            "Name=M17-XOR Module=A".into()
+        )
+    );
+    assert!(
+        bed.services.restarted.lock().unwrap().is_empty(),
+        "{:?}",
+        bed.services.restarted
+    );
+    // A restart renders the same files, so it comes back on the new link.
+    let again = crate::apply::reconcile(&bed.t.paths, &Recorder::default())
+        .unwrap()
+        .unwrap();
+    assert!(again.changed.is_empty(), "{:?}", again.changed);
+    assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
+
     let (status, body) = bed.post("m17", json!({"action": "unlink"})).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], true, "{body}");
+    assert_eq!(m17_startup(&bed), (None, None, "Name= Module=".into()));
+    assert!(bed.services.restarted.lock().unwrap().is_empty());
     let got = fake.got.lock().unwrap().clone();
     assert_eq!(got.len(), 2, "{got:?}");
     let put: Value = serde_json::from_str(got[0].strip_prefix("PUT /v1/link ").unwrap()).unwrap();
@@ -1706,11 +1746,6 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
         json!({ "reflector": "M17-XOR", "module": "A", "when": "idle" })
     );
     assert_eq!(got[1], "DELETE /v1/link ");
-    // Not saved: the startup link is unchanged.
-    assert_eq!(
-        std::fs::read_to_string(&bed.t.paths.config).unwrap(),
-        linked
-    );
     // FerroSpot still checks the target first: nothing is sent for one
     // that isn't listed.
     let (status, _) = bed
@@ -1718,7 +1753,27 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(fake.got.lock().unwrap().len(), 2);
-    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+/// Saving a live link restarts m17-gateway after all when its file differs
+/// in more than the startup link (it was rendered from something else), so
+/// what runs always matches what is on disk.
+#[tokio::test]
+async fn m17_live_link_restarts_when_more_than_the_link_differs() {
+    let bed = Bed::new("links-m17-live-drift", &sx1255_linked()).await;
+    std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
+    let socket = m17_control_ini(&bed);
+    let path = bed.t.paths.rendered_dir.join("m17-gateway.ini");
+    let ini = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, ini.replacen("Keepalive=60", "Keepalive=30", 1)).unwrap();
+    let _fake = m17::control::fake::serve(&socket, 202, "{}");
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], true, "{body}");
+    assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
+    assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
 }
 
 /// m17-gateway's own refusal (its list changed since FerroSpot read it) is
@@ -1727,8 +1782,7 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
 async fn m17_live_refusals_are_the_users_to_fix() {
     let bed = Bed::new("links-m17-live-no", &sx1255_linked()).await;
     std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
-    let socket = m17_socket("m17refuse");
-    m17_control_ini(&bed, &socket);
+    let socket = m17_control_ini(&bed);
     let _fake = m17::control::fake::serve(
         &socket,
         404,
@@ -1745,5 +1799,6 @@ async fn m17_live_refusals_are_the_users_to_fix() {
             .contains("nothing was changed"),
         "{body}"
     );
-    let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    // Nothing saved either.
+    assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
 }

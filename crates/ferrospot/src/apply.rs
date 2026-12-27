@@ -91,6 +91,9 @@ pub struct Paths {
     pub radio_id: PathBuf,
     /// `YSFGateway`'s FCS room list, offered by the startup picker (#353).
     pub fcs_rooms: PathBuf,
+    /// m17-gateway's control socket (#819): always
+    /// [`ferrospot_config::m17::M17_CONTROL_SOCKET`] in the container.
+    pub m17_control_socket: PathBuf,
 }
 
 /// File name of the display account's password (`init-mqtt-secret` writes
@@ -551,6 +554,7 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
         rt.m17_mqtt_password = read_secret(&paths.mqtt_m17_pass())?;
     }
     rt.m17_mqtt_commands = m17_mqtt_commands(std::env::var(M17_MQTT_COMMANDS_ENV).ok().as_deref());
+    rt.m17_control_socket = paths.m17_control_socket.to_string_lossy().into_owned();
 
     let files = render::render_all(config, &rt).map_err(|e| ApplyError::Render(e.to_string()))?;
 
@@ -644,6 +648,43 @@ fn apply_with<W, R>(
     text: &str,
     paths: &Paths,
     services: &dyn Services,
+    write_fn: W,
+    remove_fn: R,
+) -> Result<Report, ApplyError>
+where
+    W: FnMut(&Path, &[u8]) -> Result<(), ApplyError>,
+    R: FnMut(&Path) -> Result<(), ApplyError>,
+{
+    apply_held(text, paths, services, false, write_fn, remove_fn)
+}
+
+/// Whether `desired` is `previous` with only `[Reflector] Name` and `Module`
+/// changed: m17-gateway's startup link, which a live change (#819) has
+/// already made, so it needs no restart.
+fn only_m17_link_differs(previous: &[u8], desired: &str) -> bool {
+    fn rest(text: &str) -> Vec<&str> {
+        let mut section = "";
+        text.lines()
+            .filter(|line| {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    section = t;
+                }
+                !(section == "[Reflector]" && (t.starts_with("Name=") || t.starts_with("Module=")))
+            })
+            .collect()
+    }
+    std::str::from_utf8(previous).is_ok_and(|p| rest(p) == rest(desired))
+}
+
+/// [`apply_with`]; with `m17_live`, a change that only moves m17-gateway's
+/// startup link doesn't restart it, because its control service already
+/// carried the same change out live.
+fn apply_held<W, R>(
+    text: &str,
+    paths: &Paths,
+    services: &dyn Services,
+    m17_live: bool,
     mut write_fn: W,
     remove_fn: R,
 ) -> Result<Report, ApplyError>
@@ -666,6 +707,14 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
+    let m17_held = m17_live
+        && planned.iter().any(|f| {
+            f.name == ferrospot_config::m17::M17_GATEWAY_INI
+                && matches!(
+                    (f.previous.as_deref(), f.desired.as_deref()),
+                    (Some(p), Some(d)) if only_m17_link_differs(p, d)
+                )
+        });
     ensure_private_dir(&paths.rendered_dir)?;
     // The values of `text`, the comments and layout of the file (#320):
     // filling in the secrets wrote the document out again, so first put back
@@ -688,16 +737,32 @@ where
         apply_rendered_with(planned, &mut rollback, &mut report, write_fn, remove_fn)
     })();
 
-    let to_restart = match to_restart {
+    let mut to_restart = match to_restart {
         Ok(set) => set,
         Err(e) => {
             rollback.restore();
             return Err(e);
         }
     };
+    if m17_held {
+        to_restart.remove(ferrospot_config::m17::M17_GATEWAY_INI);
+    }
 
     restart_services(&to_restart, services, &mut report);
     Ok(report)
+}
+
+/// Save the startup link of a change m17-gateway's control service already
+/// made live (#819), so it is kept when the hotspot restarts: `text` is the
+/// config with the new `[m17] reflector` and `module`. It is applied like
+/// any config, except that m17-gateway isn't restarted while that is the
+/// only change to its file; anything else in it restarts it as usual.
+pub fn apply_m17_live_link(
+    text: &str,
+    paths: &Paths,
+    services: &dyn Services,
+) -> Result<Report, ApplyError> {
+    apply_held(text, paths, services, true, write_atomic, remove_managed)
 }
 
 /// `text` with each secret placeholder (`GET /api/v1/config` shows
@@ -1021,6 +1086,7 @@ pub(crate) mod tests {
                 layouts_dir: root.join("layouts"),
                 radio_id: root.join("radio-id"),
                 fcs_rooms: root.join("FCSRooms.txt"),
+                m17_control_socket: root.join("m17.sock"),
             };
             Self { root, paths }
         }
@@ -1739,6 +1805,26 @@ pub(crate) mod tests {
         ] {
             assert!(!m17_mqtt_commands(value), "{value:?}");
         }
+    }
+
+    #[test]
+    fn only_the_m17_startup_link_is_held_back() {
+        let was = b"[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=x\n";
+        for now in [
+            "[Reflector]\nName=M17-XOR\nModule=A\nAnnounceLinks=true\n\n[Modem]\nName=x\n",
+            "[Reflector]\nName=\nModule=\nAnnounceLinks=true\n\n[Modem]\nName=x\n",
+        ] {
+            assert!(only_m17_link_differs(was, now), "{now}");
+        }
+        for now in [
+            // Another key in [Reflector], a `Name` elsewhere, a key added.
+            "[Reflector]\nName=M17-XOR\nModule=A\nAnnounceLinks=false\n\n[Modem]\nName=x\n",
+            "[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=y\n",
+            "[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=x\nTx=1\n",
+        ] {
+            assert!(!only_m17_link_differs(was, now), "{now}");
+        }
+        assert!(!only_m17_link_differs(&[0xff], "[Reflector]\n"));
     }
 }
 

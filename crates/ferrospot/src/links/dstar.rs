@@ -114,6 +114,7 @@ impl Provider for Dstar {
         Ok(Plan::Call {
             what,
             call: Box::new(move || change(&remote, &rpt, target.as_deref())),
+            keep: None,
         })
     }
 }
