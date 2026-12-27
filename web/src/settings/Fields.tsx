@@ -4,7 +4,7 @@
 // that (docs/ux.md "Forms"); errors show once the field has been left, then
 // live while it is fixed. Help text: Detailed shows a tip's text under the
 // field instead of the (i) (#569).
-import { useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useId, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import type { ConfigDiagnostic } from '../api.ts'
 import HelpDetails from '../HelpDetails.tsx'
@@ -330,14 +330,26 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
   const stored = p.value === PLACEHOLDER
   const [editing, setEditing] = useState(false)
   const [visible, setVisible] = useState(false)
-  // An apply (a new saved config) ends a change.
+  // An apply (a new saved config) ends a change, unless the box still
+  // holds a new one typed during it: that one replaces a stored one, so
+  // *Keep* stays and an emptied box keeps the saved one.
   const [seen, setSeen] = useState(p.editor.saved)
   if (seen !== p.editor.saved) {
     setSeen(p.editor.saved)
-    setEditing(false)
+    const typed = typeof p.value === 'string' && p.value !== '' && p.value !== PLACEHOLDER
+    const still = typed && getIn(p.editor.saved, p.path) === PLACEHOLDER
+    setEditing(still)
+    if (!still) setVisible(false)
   }
   // The button that takes focus when the one clicked goes away.
   const next = useRef<HTMLButtonElement>(null)
+  // Focus was in the control: if what held it went away (an apply ended
+  // the change), it moves to *Change* rather than to the page.
+  const inside = useRef(false)
+  const focusIn = { onFocus: () => (inside.current = true), onBlur: (e: FocusEvent) => (inside.current = e.currentTarget.contains(e.relatedTarget)) }
+  useLayoutEffect(() => {
+    if (inside.current && (!document.activeElement || document.activeElement === document.body)) next.current?.focus()
+  })
   const swap = (change: () => void) => {
     flushSync(change)
     next.current?.focus()
@@ -383,7 +395,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
           {name}
           <span className="cfg-secret-state">{t('settings.secret.removing')}</span>
         </span>
-        <span className="cfg-secret">{keep}</span>
+        <span className="cfg-secret" {...focusIn}>{keep}</span>
       </>
     )
   }
@@ -396,7 +408,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
     return (
       <>
         {name}
-        <span className="cfg-secret">
+        <span className="cfg-secret" {...focusIn}>
           <span className="cfg-saved">
             <Icon name="lock" />
             {t('settings.secret.saved')}
@@ -431,7 +443,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
           {state}
         </span>
       </span>
-      <span className="cfg-secret">
+      <span className="cfg-secret" {...focusIn}>
         <input
           {...common(p)}
           ref={box}

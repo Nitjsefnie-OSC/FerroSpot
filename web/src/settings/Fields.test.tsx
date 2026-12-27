@@ -268,7 +268,45 @@ describe('a write-only secret', () => {
     act(() => editor.set({ ...editor.get(), saved: stored(), draft: stored() }))
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
     expect(screen.getByText('Saved (hidden)')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Change' })).toBeInTheDocument()
+    // Focus was in the box that went away: it lands on Change, not the page.
+    expect(screen.getByRole('button', { name: 'Change' })).toHaveFocus()
+    // The next change starts hidden again.
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    expect(screen.getByLabelText('Password')).toHaveAttribute('type', 'password')
+  })
+
+  it('stays a change when an apply lands while the box holds a new one, so emptying it keeps the saved one', () => {
+    show(REMOVABLE, stored())
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Modem type' }))
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: TYPED } })
+    // An apply lands (e.g. *Apply when the call ends*) while the draft
+    // still holds what was typed during it.
+    act(() => editor.set({ ...editor.get(), saved: stored() }))
+    const box = screen.getByLabelText('Password')
+    expect(box).toHaveValue(TYPED)
+    expect(box).toHaveAttribute('type', 'text')
+    expect(screen.getByRole('button', { name: 'Keep the saved one' })).toBeInTheDocument()
+    fireEvent.change(box, { target: { value: '' } })
+    expect(editor.get().draft).toEqual(stored())
+    expect(box).toHaveAccessibleDescription(/^Type the new one/)
+    fireEvent.click(screen.getByRole('button', { name: 'Keep the saved one' }))
+    expect(editor.get().draft).toEqual(stored())
+    expect(screen.getByRole('button', { name: 'Change' })).toHaveFocus()
+    expect(document.body.innerHTML).not.toContain(TYPED)
+  })
+
+  it('a first one retyped during its apply replaces the one just applied, and Keep keeps that', () => {
+    show(PASSWORD, { mqtt: { mode: 'external', host: 'broker' } })
+    const box = screen.getByLabelText('Password')
+    fireEvent.change(box, { target: { value: TYPED } })
+    // Applied; the box was retyped while the hotspot took it.
+    fireEvent.change(box, { target: { value: `${TYPED}-2` } })
+    act(() => editor.set({ ...editor.get(), saved: stored() }))
+    expect(box).toHaveAccessibleDescription(/^New, saved when you apply/)
+    fireEvent.change(box, { target: { value: '' } })
+    expect(editor.get().draft).toEqual(stored())
+    expect(screen.getByRole('button', { name: 'Keep the saved one' })).toBeInTheDocument()
   })
 
   it('shows its tip under the field with Help text: Detailed', () => {
