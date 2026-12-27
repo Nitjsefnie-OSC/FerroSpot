@@ -13,6 +13,7 @@ import {
   parseDisplayPrefs,
   useLogClock,
   serializeDisplayPrefs,
+  sizedRows,
   thresholdText,
   useClock,
   useDisplayPrefs,
@@ -126,6 +127,13 @@ describe('helpers', () => {
     expect(cardRows('auto', 'full')).toBe(8)
     expect(cardRows('auto', 'compact')).toBe(6)
     expect(cardRows(12, 'compact')).toBe(12)
+  })
+
+  it('sizes the Activity card rows on the pager: Compact 3, Tall twice at most 20 (#811)', () => {
+    expect(sizedRows(6, 'normal')).toBe(6)
+    expect(sizedRows(12, 'compact')).toBe(3)
+    expect(sizedRows(6, 'tall')).toBe(12)
+    expect(sizedRows(12, 'tall')).toBe(20)
   })
 
   it('words thresholds and distances', () => {
