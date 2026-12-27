@@ -307,6 +307,12 @@ pub fn render_all(config: &Config, rt: &Runtime) -> Result<Vec<RenderedFile>, In
             contents,
         });
     }
+    if let Some(contents) = crate::own_hosts::ysf::ysf_own_hosts_file(config) {
+        files.push(RenderedFile {
+            name: crate::own_hosts::ysf::YSF_OWN_HOSTS_FILE,
+            contents,
+        });
+    }
     if config.dmr.enabled {
         files.push(RenderedFile {
             name: "DMRGateway.ini",
@@ -542,6 +548,18 @@ pub fn dmr_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.render()
 }
 
+/// The host file YSFGateway reads: the downloaded `YSFHosts.json`, or with
+/// reflectors of your own (#740) the merged list the hotspot builds in the
+/// rendered directory.
+fn ysf_hosts_path(config: &Config, rt: &Runtime) -> String {
+    use crate::own_hosts::ysf::{YSF_MERGED_HOSTS_FILE, ysf_own_hosts_file};
+    if ysf_own_hosts_file(config).is_some() {
+        format!("{}/{YSF_MERGED_HOSTS_FILE}", rt.rendered_dir)
+    } else {
+        format!("{}/{}", rt.hostfiles_dir, crate::hosts::YSF_HOSTS_FILE)
+    }
+}
+
 /// Render `YSFGateway.ini`. The config must already be validated.
 /// Reflector lists come from the host-file directory.
 pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError> {
@@ -593,7 +611,7 @@ pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.section("YSF Network")
         .set("Enable", 1)
         .set("Port", 42000)
-        .set("Hosts", format!("{}/YSFHosts.json", rt.hostfiles_dir))
+        .set("Hosts", ysf_hosts_path(config, rt))
         .set("ReloadTime", 60);
 
     ini.section("FCS Network")

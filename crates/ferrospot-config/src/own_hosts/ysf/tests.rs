@@ -136,26 +136,31 @@ fn a_bad_line_is_refused_with_its_number() {
 }
 
 #[test]
-fn the_entries_as_ysfgateway_is_given_them_only_with_entries_of_your_own() {
-    let own = ysf_own_hosts_file(&config(&["# mine", "us-MyRoom ysf.example.org 42000"]));
+fn renders_the_list_ysfgateway_reads_only_with_entries_of_your_own() {
+    let mut rt = Runtime::new("pw");
+    rt.rendered_dir = "/tmp/rendered".into();
+    let rendered = |c: &Config| {
+        let files = render_all(c, &rt).unwrap();
+        let get = |name: &str| (files.iter().find(|f| f.name == name)).map(|f| f.contents.clone());
+        (get("YSFGateway.ini").unwrap(), get(YSF_OWN_HOSTS_FILE))
+    };
+    let (ini, own) = rendered(&config(&["# mine", "us-MyRoom ysf.example.org 42000"]));
+    assert!(
+        ini.contains("Hosts=/tmp/rendered/YSFHosts-merged.json\n"),
+        "{ini}"
+    );
     let own = own.unwrap();
     let entries: Vec<&str> = own.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(entries, ["US-MyRoom ysf.example.org 42000"]);
+
     for c in [config(&[]), config(&["# nothing yet"])] {
-        assert_eq!(ysf_own_hosts_file(&c), None);
+        let (ini, own) = rendered(&c);
+        assert!(
+            ini.contains("Hosts=/data/hostfiles/YSFHosts.json\n"),
+            "{ini}"
+        );
+        assert_eq!(own, None);
     }
-    // Not rendered yet (part D1b): YSFGateway.ini still names the download.
-    let files = render_all(&config(&["US-MyRoom 192.0.2.1 42000"]), &Runtime::new("pw")).unwrap();
-    let ini = &files
-        .iter()
-        .find(|f| f.name == "YSFGateway.ini")
-        .unwrap()
-        .contents;
-    assert!(
-        ini.contains("Hosts=/data/hostfiles/YSFHosts.json\n"),
-        "{ini}"
-    );
-    assert!(files.iter().all(|f| f.name != YSF_OWN_HOSTS_FILE));
     let mut off = config(&["US-MyRoom 192.0.2.1 42000"]);
     off.ysf.enabled = false;
     assert_eq!(ysf_own_hosts_file(&off), None);
