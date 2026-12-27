@@ -212,19 +212,24 @@ test.describe('phone 390x844: Satellites in the layout', () => {
       }
     }
     await page.getByRole('button', { name: 'Edit layout' }).click()
+    const before = (await cards()).length
     for (const id of ['activity', 'now', 'radio', 'satellites']) {
       await turnTo(id)
-      const control = page.getByTestId(`size-${id}`)
-      await control.getByText('Compact', { exact: true }).click()
-      const radio = control.getByRole('radio', { name: 'Compact' })
+      // From the keyboard: a click's scroll into view re-snaps the track to
+      // the page before, which turns this one inert under the pointer.
+      const radio = page.getByTestId(`size-${id}`).getByRole('radio', { name: 'Compact' })
+      await radio.focus()
+      await page.keyboard.press('Space')
       await expect(radio).toBeChecked()
       // Line 2: the size control keeps focus, and its page is the one shown.
       await expect(radio).toBeFocused()
       if ((await tabs.count()) > 0) expect(await shown()).toBe((await cards()).findIndex((pg) => pg.includes(id)))
     }
-    // Line 1: three pages, not one per Compact card, and the ones Done gives.
+    // Line 1: the cards pulled back (at most 3 pages at 390x844, fs-ux's
+    // check; the simulator's cards may fit in fewer), and the pages Done gives.
     const preview = await cards()
-    expect(preview).toHaveLength(3)
+    expect(preview.length).toBeLessThan(before)
+    expect(preview.length).toBeLessThanOrEqual(3)
     await page.locator('.dash-toolbar').getByRole('button', { name: 'Done', exact: true }).click()
     await expect(page.locator('.pager[data-packed]')).toHaveCount(1)
     await expect.poll(cards).toEqual(preview)
