@@ -1777,11 +1777,30 @@ async fn m17_live_link_restarts_when_more_than_the_link_differs() {
 }
 
 /// A live change whose save fails still stands: the answer says it wasn't
-/// kept.
-#[test]
-fn a_failed_save_of_the_live_link_is_reported_not_refused() {
-    assert!(!kept(&Err("the disk is full".into())));
-    assert!(kept(&Ok(crate::apply::Report::default())));
+/// kept, and nothing is written or restarted.
+#[tokio::test]
+async fn a_failed_save_of_the_live_link_is_reported_not_refused() {
+    let bed = Bed::new("links-m17-live-nosave", &sx1255_linked()).await;
+    std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
+    let socket = m17_control_ini(&bed);
+    // m17-gateway's broker password is gone, so rendering refuses.
+    std::fs::remove_file(bed.t.paths.mqtt_m17_pass()).unwrap();
+    let fake = m17::control::fake::serve(&socket, 202, "{}");
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], false, "{body}");
+    assert_eq!(fake.got.lock().unwrap().len(), 1);
+    assert_eq!(
+        m17_startup(&bed),
+        (
+            Some("M17-M17".into()),
+            Some("C".into()),
+            "Name=M17-M17 Module=C".into()
+        )
+    );
+    assert!(bed.services.restarted.lock().unwrap().is_empty());
 }
 
 /// m17-gateway's own refusal (its list changed since FerroSpot read it) is

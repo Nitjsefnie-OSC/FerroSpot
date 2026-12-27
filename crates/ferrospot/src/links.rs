@@ -516,7 +516,7 @@ async fn keep_link(state: &Arc<State>, toml: String) -> bool {
             .map_err(|e| e.to_string())
     })
     .await
-    .unwrap_or_else(|_| Err("saving it panicked".to_owned()));
+    .unwrap_or_else(|_| Err("saving it panicked".to_owned())); // coverage: ignore only a panic in the blocking apply reaches this
     if let Ok(report) = &saved {
         // Other open pages read the new startup link.
         crate::stream::applied(state, report);
