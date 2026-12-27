@@ -20,7 +20,12 @@ mod cw_id;
 mod dmrid;
 mod dstar;
 mod feed;
+/// The golden-file helper, shared with `ferrospot-config` (#816).
+#[cfg(test)]
+#[path = "../../ferrospot-config/src/golden.rs"]
+mod golden;
 mod gps;
+mod hat;
 mod healthcheck;
 mod host;
 mod info;
@@ -28,9 +33,18 @@ mod layout;
 mod links;
 mod metrics;
 mod modem_probe;
+mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the updater that runs it is the next part (#741 part 1c-3)"
+    )
+)]
+mod reflectors;
 mod setup_draft;
 mod stream;
 mod supervise;
@@ -302,6 +316,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&state.services),
         system::SAMPLE_INTERVAL,
     ));
+    // The HAT's ID EEPROM (#751): written at boot, so read once.
+    state.feed.set_hat(hat::find());
     // Under-voltage on a Raspberry Pi (#443): nothing to read elsewhere.
     tokio::spawn(power::watch(
         power::Hwmon::new(power::HWMON_DIR),
@@ -350,6 +366,8 @@ fn start_followers(state: &app::State) {
     aprs_is::start(state);
     // The BrandMeister API key check (#508): idle without a key.
     bm_api::start(state);
+    // The YSF list with your own reflectors (#740): idle without any.
+    tokio::spawn(own_ysf::run(state.paths.clone(), own_ysf::REFRESH));
 }
 
 /// The modes that do one thing and exit instead of serving:

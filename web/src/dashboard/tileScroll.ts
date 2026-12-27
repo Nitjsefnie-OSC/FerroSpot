@@ -4,7 +4,8 @@
 // Content that grows past that (the Satellite list, Health's rows, a card
 // opened from its fold) scrolls in the tile's body under its fixed header, so
 // no card moves to another page while it is looked at, and the page, the
-// pager and the document never scroll vertically. The maths is pure; the DOM
+// pager and the document never scroll vertically. In the short class (#713)
+// no card is bounded and the document scrolls instead. The maths is pure; the DOM
 // part reads every slot first and then writes, once per measure (NFR-1).
 import { t } from '../i18n/index.ts'
 
@@ -59,6 +60,20 @@ export function tileBounds<T>(
     }
   }
   return out
+}
+
+/** The pager's bounds: `tileBounds`, or none at all in the short class
+ * (#713), where every card has its natural height and the document scrolls.
+ * With none, `applyTileBounds` takes every bound and scroll region away. */
+export function pagerBounds<T>(
+  short: boolean,
+  pages: readonly (readonly T[])[],
+  packed: (item: T) => number,
+  natural: (item: T) => number,
+  room: number,
+  gap: number,
+): Map<T, number> {
+  return short ? new Map() : tileBounds(pages, packed, natural, room, gap)
 }
 
 /** A page's columns, filled top to bottom by packed height (as `packPages`). */
@@ -127,19 +142,73 @@ export function applyTileBounds(
       const room = `${bound - size.chrome}px`
       if (body.style.getPropertyValue('--tile-room') !== room) body.style.setProperty('--tile-room', room)
     }
-    if (over === body.hasAttribute('data-overflow')) {
-      if (over) updateMore(body)
-      continue
-    }
-    if (over) {
-      const title = slot.querySelector('.tile-header h2')?.textContent ?? ''
-      body.setAttribute('data-overflow', '')
-      body.setAttribute('role', 'region')
-      body.setAttribute('aria-label', t('dashboard.tileScroll', { title }))
-      body.tabIndex = 0
-      updateMore(body)
-    } else clearBody(body)
+    setOverflow(slot, body, over)
   }
+}
+
+/** Makes `slot`'s body a named, focusable scroll region while it overflows,
+ * and a plain element again when it doesn't. */
+function setOverflow(slot: HTMLElement, body: HTMLElement, over: boolean): void {
+  if (over === body.hasAttribute('data-overflow')) {
+    if (over) updateMore(body)
+    return
+  }
+  if (over) {
+    const title = slot.querySelector('.tile-header h2')?.textContent ?? ''
+    body.setAttribute('data-overflow', '')
+    body.setAttribute('role', 'region')
+    body.setAttribute('aria-label', t('dashboard.tileScroll', { title }))
+    body.tabIndex = 0
+    updateMore(body)
+  } else clearBody(body)
+}
+
+/** The desktop grid (#426), where the stored layout gives each card its
+ * cell: a body taller than its cell becomes the scroll region, with the room
+ * it shows. Nothing is bounded or moved here; the grid already did that. */
+export function markCellOverflow(slots: Iterable<HTMLElement>): void {
+  // Every size is read before anything is written, so the browser lays the
+  // page out once for all the cards, not once for each (#267).
+  const read = [...slots].flatMap((slot) => {
+    const body = bodyOf(slot)
+    if (!body) return []
+    const room = body.clientHeight
+    return [{ slot, body, room, over: !slot.querySelector('.tile[data-collapsed]') && body.scrollHeight > room + 1 }]
+  })
+  for (const { slot, body, room, over } of read) {
+    if (over && body.style.getPropertyValue('--tile-room') !== `${room}px`) body.style.setProperty('--tile-room', `${room}px`)
+    setOverflow(slot, body, over)
+  }
+}
+
+/** The height a slot needs for its folded tile (#426): the header, which
+ * wraps to more lines in a narrow card, the card's padding and border, and
+ * the edit bar over it while the layout is edited. */
+export function foldedHeight(slot: HTMLElement): number {
+  const card = slot.querySelector<HTMLElement>('.tile')
+  const header = card?.querySelector<HTMLElement>('.tile-header')
+  if (!card || !header) return 0
+  const px = (v: string) => Number.parseFloat(v) || 0
+  const style = getComputedStyle(card)
+  const bar = slot.querySelector<HTMLElement>('.edit-bar')
+  const edit = bar ? bar.offsetHeight + px(getComputedStyle(bar).marginBottom) : 0
+  const chrome = px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth)
+  return edit + header.offsetHeight + chrome
+}
+
+/** The height a slot needs to show its card whole while viewing (#426,
+ * *Fit to content*): the card without its body, and the body's content to
+ * the foot of its last part. 0 when the card has no body to measure (folded,
+ * or not drawn yet). */
+export function fitHeight(slot: HTMLElement): number {
+  const card = slot.querySelector<HTMLElement>('.tile:not([data-collapsed])')
+  const body = bodyOf(slot)
+  const last = body?.lastElementChild
+  if (!card || !body || !last) return 0
+  const px = (v: string) => Number.parseFloat(v) || 0
+  const foot = last.getBoundingClientRect().bottom + px(getComputedStyle(last).marginBottom)
+  const content = foot - body.getBoundingClientRect().top + body.scrollTop + px(getComputedStyle(body).paddingBottom)
+  return card.offsetHeight - body.clientHeight + Math.ceil(content)
 }
 
 function clearBody(body: HTMLElement) {
@@ -161,4 +230,13 @@ export function clearTileBounds(slots: Iterable<HTMLElement>): void {
 export function onTileScroll(e: Event): void {
   const el = e.target
   if (el instanceof HTMLElement && el.hasAttribute('data-overflow')) updateMore(el)
+}
+
+/** Scroll the pager's track to `left` at once, past its smooth scrolling
+ * (#842 part A): a smooth scroll back passes the page being left, which the
+ * pager would show on the way, turning the page turned to inert and
+ * dropping the focus in it. */
+export function scrollAtOnce(track: HTMLElement, left: number): void {
+  if (typeof track.scrollTo === 'function') track.scrollTo({ left, behavior: 'instant' })
+  else track.scrollLeft = left
 }
