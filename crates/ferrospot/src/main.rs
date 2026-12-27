@@ -37,13 +37,6 @@ mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the updater that runs it is the next part (#741 part 1c-3)"
-    )
-)]
 mod reflectors;
 mod setup_draft;
 mod stream;
@@ -365,6 +358,10 @@ fn start_followers(state: &app::State) {
         state.talkgroups.subscribe(),
         talkgroups::names::POLL,
     ));
+    // The reflector lists (#741, decision 87): idle unless
+    // `[hostfiles.reflectors] enabled`.
+    let reflectors = reflectors::schedule::Updater::new(state.paths.hostfiles_dir.clone());
+    tokio::spawn(reflectors.run(state.reflectors.subscribe()));
     // The gpsd client (#284): idle unless `[gps] enabled`.
     gps::start(state);
     // The CW ID timer (decision 92): idle unless `[station.cw_id] enabled`.
