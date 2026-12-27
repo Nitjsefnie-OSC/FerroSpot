@@ -28,6 +28,9 @@
   /* One accent. */
   --accent: light-dark(#0a58ca, #6cb0ff);
   --accent-bg: light-dark(#e6f0fd, #13243a);
+  /* The desktop grid's column guides while editing (#426): faint, and no
+   * meaning of their own. */
+  --grid-guide: light-dark(#e3eaf5, #161c25);
   --accent-solid: light-dark(#0a58ca, #2f7de1);
   /* Label on --accent-solid: white is 4.1:1 on the dark theme's #2f7de1, so
    * dark ink there (4.7:1). The --accent* colours stay as the brand set them. */
@@ -106,7 +109,6 @@
   --text-xl: 1.75rem;
   --text-2xl: 2rem;
   --text-3xl: 2.5rem;
-  --text-kiosk: 3rem;
   /* The simple view's type (#36): a share of its container's width, capped by
    * the screen's height so a wide, short screen still fits, between a floor
    * that follows the browser's text size and a ceiling. At 800 x 480 they
@@ -166,6 +168,14 @@
   --tabbar-h: calc(3.5rem + 1px);
   --sidebar-w: 13.75rem;
   --rail-w: 4rem;
+  /* Cards and the page around them: a card's padding, the gap between
+   * cards, and main's padding (its top, and its other sides). */
+  --card-pad: var(--space-4);
+  --card-gap: var(--space-4);
+  /* A row of the desktop grid (#426): cards are whole rows tall. */
+  --grid-row: 1.5rem;
+  --page-pad-top: var(--space-3);
+  --page-pad: var(--space-4);
   --motion: 160ms;
   --motion-beat: 300ms;
   --motion-loop: 1.6s;
@@ -174,6 +184,16 @@
 
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+}
+
+/* The short class (#713): the dashboard on a screen at most 500 px tall
+ * below 1024 px wide (SHORT_QUERY in deviceClass.ts, which sets
+ * `.dashboard[data-short]`) packs its cards closer. Type sizes stay. */
+main:has(.dashboard[data-short]) {
+  --card-pad: var(--space-3);
+  --card-gap: var(--space-2);
+  --page-pad-top: var(--space-2);
+  --page-pad: var(--space-2);
 }
 
 /* A manual choice overrides the system preference. */

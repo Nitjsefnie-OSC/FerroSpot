@@ -29,6 +29,7 @@ use std::time::Duration;
 
 use ferrospot_config::Config;
 use ferrospot_config::model::Display;
+use ferrospot_config::source_policy::Reach;
 use ferrospot_config::source_url::HttpUrl;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -71,6 +72,8 @@ pub struct Source {
     /// The slots whose group calls the feed names from the file (#425,
     /// `names.rs`), whether or not this hotspot downloads it.
     pub named: Vec<names::Slot>,
+    /// Which addresses the download may go to (`allow_local`, #741).
+    pub addresses: fetch::AddressPolicy,
 }
 
 impl Source {
@@ -93,6 +96,7 @@ impl Source {
             callsign: config.station.callsign.clone(),
             needed: config.dmr.enabled && (nextion3 || brandmeister),
             named: names::named_slots(config),
+            addresses: Reach::of_talkgroups(&config.hostfiles.talkgroups).into(),
         }
     }
 
@@ -188,7 +192,7 @@ fn backoff(timing: &Timing, failures: u32) -> Duration {
     between((base.saturating_sub(base / 5), base + base / 5))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -277,9 +281,9 @@ pub fn render(groups: &[(u32, String)]) -> String {
     format!("{{\n{}\n}}\n", lines.join(",\n"))
 }
 
-/// Collects the (small) body in memory; the size limit is the download's.
+/// Collects the body in memory; the size limit is the download's.
 #[derive(Default)]
-struct Collect(Vec<u8>);
+pub(crate) struct Collect(Vec<u8>);
 
 impl Consumer for Collect {
     type Output = Vec<u8>;
@@ -301,7 +305,7 @@ pub(crate) fn read_meta(dir: &Path) -> Option<Meta> {
 }
 
 /// Write `name` in `dir` through a temporary file renamed into place.
-fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let (tmp, mut file) = TempFile::create(dir, name)?;
     io::Write::write_all(&mut file, bytes)?;
     file.sync_all()?;
@@ -496,6 +500,7 @@ impl Updater {
             ca_file: self.ca_file.clone(),
             timeouts: self.timing.fetch,
             max_body: MAX_BODY,
+            addresses: src.addresses,
         };
         let outcome = fetch::fetch(&request, || Ok(Collect::default())).await?;
         let now = unix_now();

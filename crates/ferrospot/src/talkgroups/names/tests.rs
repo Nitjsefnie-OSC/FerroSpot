@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use super::{Names, Naming, Slot, follow, named_slots};
+use crate::dmrid::fetch::AddressPolicy;
 use crate::feed::Feed;
 use crate::talkgroups::{GROUPS_FILE, Source};
 
@@ -270,6 +271,7 @@ fn source(named: Vec<Slot>) -> Source {
         callsign: "N0CALL".into(),
         needed: false,
         named,
+        addresses: AddressPolicy::Any,
     }
 }
 

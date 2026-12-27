@@ -254,6 +254,25 @@ fn under_voltage_is_a_health_event() {
     );
     let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
     assert_eq!(data["health"]["under_voltage"], "seen");
+    assert!(data["health"].get("default_layout").is_none());
+
+    // A default layout file that isn't used (#426 part B6b): one event when
+    // it changes, kept in later ones and in the snapshot, gone once fixed.
+    let bad = json!({ "problem": "damaged", "path": "/config/layout.json" });
+    hub.set_default_layout(Some(bad.clone()));
+    hub.set_default_layout(Some(bad.clone()));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["default_layout"], bad);
+    assert_eq!(events[0].1["under_voltage"], "seen");
+    let (_, data) = hub.snapshot(
+        &Snapshot::default(),
+        Topics::parse(None).expect("default topics"),
+    );
+    let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
+    assert_eq!(data["health"]["default_layout"], bad);
+    hub.set_default_layout(None);
+    assert!(drain(&mut rx)[0].1.get("default_layout").is_none());
 }
 
 #[test]
@@ -856,6 +875,46 @@ async fn applies_and_config_changes_are_events() {
     std::fs::write(&t.paths.config, "not = [valid").unwrap();
     let f = until(&mut body, "config").await;
     assert_eq!(f.data["valid"], false);
+}
+
+/// The REF host warning (#634) comes from the gateway, not the file, so the
+/// config status goes out again when the count turns zero and back.
+#[tokio::test]
+async fn the_ref_host_warning_follows_the_gateway() {
+    use crate::dstar::gatewaylog::GatewayStatus;
+    let t = TempLayout::new("stream-ref-hosts");
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    let toml = format!("{EXAMPLE}\n[dstar]\nenabled = true\ndplus = true\n");
+    std::fs::write(&t.paths.config, toml).unwrap();
+    let st = state(&t);
+    let feed = Arc::clone(&st.feed);
+    let app = router(st);
+    let mut body = open(&app, get("/api/v1/stream?topics=config")).await;
+    next(&mut body).await.unwrap();
+    // Still valid: a warning, not a refusal.
+    let has_warning = |data: &serde_json::Value| {
+        data["valid"] == true
+            && data["warnings"].as_array().is_some_and(|w| {
+                w.iter().any(|w| {
+                    w["path"] == "dstar.dplus" && w["message"] == crate::dstar::REF_HOSTS_WARNING
+                })
+            })
+    };
+    let hosts = |n| {
+        Some(GatewayStatus {
+            ref_hosts: Some(n),
+            ..Default::default()
+        })
+    };
+    feed.set_dstar_gateway(hosts(0));
+    loop {
+        if has_warning(&until(&mut body, "config").await.data) {
+            break;
+        }
+    }
+    feed.set_dstar_gateway(hosts(2));
+    let f = until(&mut body, "config").await;
+    assert!(!has_warning(&f.data), "{:?}", f.data);
 }
 
 #[test]
