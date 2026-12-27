@@ -7,7 +7,7 @@ import App from '../App.tsx'
 import { resetAuth } from '../auth/session.ts'
 import { GRACE_MS } from '../connection.ts'
 import { CARD_IDS, layoutKey, NARROW_KEY, packHeight, pageKey } from '../dashboard/layout.ts'
-import { resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
+import { layoutRevision, resetLayoutSync, SAVE_DELAY_MS } from '../dashboard/layoutSync.ts'
 import { deviceClass } from '../deviceClass.ts'
 import type { Call, Snapshot } from '../feed.ts'
 import { WIRE } from '../gps/fixture.ts'
@@ -1709,6 +1709,90 @@ describe('phone dashboard: focus after Hide (#480)', () => {
   })
 })
 
+describe('phone dashboard: card sizes (#811)', () => {
+  const status = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!).getByRole('status')
+  const sizes = () => JSON.parse(window.localStorage.getItem(layoutKey('phone')) ?? '{}').sizes
+  /** Size segment `name` of `card`. */
+  const seg = (name: string, card = 'Activity') =>
+    within(screen.getByRole('group', { name: `Size of ${card}` })).getByRole('radio', { name })
+  const edit = (layout?: object) => {
+    if (layout) window.localStorage.setItem(layoutKey('phone'), JSON.stringify(layout))
+    mockViewport(390)
+    render(<App />)
+    feed({ ...SNAP, last_heard: Array.from({ length: 12 }, (_, i) => ({ ...CALLS[1], from: `K${i}DEMO`, started: started(30 + i) })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+  }
+
+  it('offers Compact · Normal · Tall in edit mode only, on the cards that have them', () => {
+    edit()
+    const group = screen.getByRole('group', { name: 'Size of Activity' })
+    const radios = within(group).getAllByRole('radio')
+    expect(radios.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal', 'Tall'])
+    expect(within(group).getByRole('radio', { name: 'Normal' })).toBeChecked()
+    // Its check icon marks the chosen one, not colour alone.
+    expect(radios[1]!.closest('label')!.querySelector('svg')).not.toBeNull()
+    expect(radios[0]!.closest('label')!.querySelector('svg')).toBeNull()
+    // After the move buttons and Hide, in that order.
+    const bar = group.closest('.edit-bar')!
+    expect(bar.lastElementChild).toBe(group)
+    // Not on the cards with Normal alone; nothing in view mode.
+    expect(screen.queryByRole('group', { name: 'Size of Modes' })).toBeNull()
+    // Now and Radio offer all three; Networks two (#811 line 8).
+    for (const card of ['Now', 'Radio']) {
+      const segs = within(screen.getByRole('group', { name: `Size of ${card}` })).getAllByRole('radio')
+      expect(segs.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal', 'Tall'])
+    }
+    const networks = within(screen.getByRole('group', { name: 'Size of Networks' })).getAllByRole('radio')
+    expect(networks.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal'])
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('radio')).toBeNull()
+    expect(document.querySelector('[data-card="activity"]')!.textContent).not.toMatch(/Compact|Normal|Tall/)
+  })
+
+  it('draws Activity Compact and Tall at once, keeping the focus on the chosen segment', () => {
+    edit()
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(6)
+    const compact = seg('Compact')
+    compact.focus()
+    fireEvent.click(compact)
+    expect(sizes()).toEqual({ activity: 'compact' })
+    // The last 3 calls: no heartbeat bar, no column headings.
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(3)
+    expect(within(activity()).queryByTestId('heartbeat')).toBeNull()
+    expect(activity().querySelector('.calls-head')).toBeNull()
+    expect(within(activity()).getByText('Show all')).toBeInTheDocument()
+    expect(document.activeElement).toBe(seg('Compact'))
+    // Tall: the heartbeat bar and twice the rows (12 calls in the feed).
+    fireEvent.click(seg('Tall'))
+    expect(within(activity()).getAllByRole('listitem')).toHaveLength(12)
+    expect(within(activity()).getByTestId('heartbeat')).toBeInTheDocument()
+    expect(document.activeElement).toBe(seg('Tall'))
+    // Normal is stored as nothing again.
+    fireEvent.click(seg('Normal'))
+    expect(window.localStorage.getItem(layoutKey('phone'))).toBeNull()
+  })
+
+  it('follows a card that a new size moves to the next page, and says the new page count once on Done', () => {
+    edit({ pages: [['modes', 'activity'], ['now'], ['radio'], ['networks']], hidden: [], sizes: { activity: 'compact' } })
+    expect(screen.getAllByRole('tab')).toHaveLength(4)
+    fireEvent.click(seg('Tall'))
+    // Tall takes a page of its own: the next one, shown, with the focus.
+    const page = document.querySelector('[data-card="activity"]')!.closest('.pager-page')!
+    expect(page).not.toHaveAttribute('inert')
+    expect(screen.getAllByRole('tab')).toHaveLength(5)
+    expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
+    expect(document.activeElement).toBe(seg('Tall'))
+    expect(status()).toHaveTextContent('')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(status()).toHaveTextContent('Dashboard: 5 pages')
+    // Editing again starts silent, and a Done that changes nothing says nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(status()).toHaveTextContent('')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(status()).toHaveTextContent('')
+  })
+})
+
 describe('tablet dashboard', () => {
   it('pages two cards side by side and keeps Services and System health', () => {
     mockViewport(800)
@@ -1989,6 +2073,76 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
       box.room = 700
       resize()
       expect(labels()).not.toEqual(grown)
+    })
+
+    it('packs afresh once on Done, also on a pager touched before (#811)', () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      const { resize } = bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      fireEvent.pointerDown(screen.getByTestId('pager'))
+      heights.activity = 400
+      resize()
+      expect(labels()).toEqual(before)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(labels()).toEqual(['Page 1 of 3: Now', 'Page 2 of 3: Activity', 'Page 3 of 3: Radio & Modes & Networks'])
+    })
+
+    it('draws each card with its size, and packs a resized folded card at its new height (#811)', async () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      bounded(heights)
+      render(<App />)
+      feed()
+      const before = labels()
+      expect(slotOf('activity')).not.toHaveAttribute('data-size')
+      // Folded after it was seen open: it keeps its open room (decision 81).
+      heights.activity = 40
+      fireEvent.click(slotOf('activity').querySelector<HTMLElement>('.tile-toggle')!)
+      await waitFor(() => expect(slotOf('activity').querySelector('.tile[data-collapsed]')).not.toBeNull())
+      expect(labels()).toEqual(before)
+      // A layout from the hotspot makes Activity Compact: its open room is
+      // forgotten, so it packs folded, on Now's page.
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { activity: 'compact' } }),
+      )
+      act(() => layoutRevision.set(layoutRevision.get() + 1))
+      expect(slotOf('activity')).toHaveAttribute('data-size', 'compact')
+      await waitFor(() => expect(labels()).toEqual(['Page 1 of 2: Now & Activity', 'Page 2 of 2: Radio & Modes & Networks']))
+    })
+
+    it('says the page count Done packs, measured with the new sizes (#811)', () => {
+      mockViewport(390)
+      const heights = { now: 300, activity: 250, radio: 250, modes: 100, networks: 100 }
+      bounded(heights)
+      render(<App />)
+      feed()
+      expect(labels()).toHaveLength(3)
+      fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+      fireEvent.click(within(screen.getByRole('group', { name: 'Size of Activity' })).getByRole('radio', { name: 'Compact' }))
+      heights.activity = 100
+      fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+      expect(labels()).toEqual(['Page 1 of 2: Now & Activity', 'Page 2 of 2: Radio & Modes & Networks'])
+      const toolbar = within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+      expect(toolbar.getByRole('status')).toHaveTextContent('Dashboard: 2 pages')
+    })
+
+    it('drops the Compact Now card’s health line while it says OK, never a problem (#811 line 2)', () => {
+      mockViewport(390)
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { now: 'compact' } }),
+      )
+      render(<App />)
+      feed()
+      expect(screen.getByRole('region', { name: 'Now' })).toBeInTheDocument()
+      expect(screen.queryByTestId('health-line')).toBeNull()
+      act(() => feed({ ...SNAP, modem_open: false }))
+      expect(screen.getByTestId('health-line')).toHaveTextContent('Modem · Closed')
     })
 
     it('measures again when a card is opened from its fold', async () => {

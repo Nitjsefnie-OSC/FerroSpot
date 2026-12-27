@@ -1299,6 +1299,32 @@ reachable from their section page; nothing is lost on desktop.
 | Services | left out (System) | compact | full |
 | System health | left out (the status bar's health pill) | full | full |
 
+**Sizes on the pager (#811, decision 136).** On the phone and tablet pages
+each card can also be **Compact**, **Normal** or **Tall**, chosen in edit
+mode (see [Small screens](#small-screens-curate-then-page)). A size is not a
+variant: the variant follows the device class, the size is the user's choice
+per card. Normal is the card as above. The registry (`sizes` in `CARDS`,
+`dashboard/layout.ts`) lists what each card offers; a card that offers only
+Normal has no size control. Compact never hides trouble: a warning or error
+the Normal card shows stays, in the same words. The empty and waiting texts
+and the *Not live* chip are the same at every size, and nothing in view mode
+says which size a card is. The desktop grid, `/simple` and the kiosk routes
+ignore sizes.
+
+| Card | Compact | Tall |
+|---|---|---|
+| Activity | the last 3 calls (a live call first), *Show all*; no heartbeat bar, column headings or short key-up note, whatever the *Rows* setting | the heartbeat bar and twice the Normal rows, at most 20, scrolling in the tile past its bound (decision 90) |
+| Satellites | *Fix*, *Satellites* and *Locator*, plus *Clock offset* while it isn't *In step*; no sky plot, DOP, position or list | Normal with the *Satellite list* open (still a disclosure) |
+| Now | the pill, then the callsign one type step smaller with its ID, the mode line (mode, → destination, source) and, idle, the *Last heard* eyebrow; *Was on air* while not live; no name or location, *On air*/RSSI/BER, *Links*, *Before that*, or the phone's health line while it says OK | Normal with *Before that* at 8 calls |
+| Radio | the frequency line (`438.800/433.800 · duplex`), then *Modem* and *TRX*, plus *Mode* while it is at fault; no *Program your radio* or facts grid | Normal plus what the desktop card adds: the RSSI and BER sparklines and the fact details |
+| Networks | each network on one line, its name and state chip, wrapping; D-Star's REF rows fold into the D-Star item; a problem keeps its words and its fix link (*Check the password for BM*); no *Open Networks* | not offered |
+| Services (tablet) | a chip per service by its short name (`host dmrgw ysfgw mqtt`), wrapping; a problem adds its state in words (`host Stopped`); no details or *Open System* | not offered |
+| Modes, System health | not offered | not offered |
+
+Screenshots: `img/screenshots/dashboard-sizes-*.png` (a phone mix in 2
+pages, a tablet mix in 1), `dashboard-size-now-problem-390x844-dark.png`
+and `dashboard-size-networks-auth-390x844-dark.png` (trouble in Compact).
+
 ### First start
 
 #109. While the hotspot has no config file, a **Station setup** card sits
@@ -2157,6 +2183,32 @@ vertical scroll.
    grid are saved separately. "Edit layout" on a phone or tablet moves cards
    between pages and reorders them within a page; a page that overflows
    pushes its last cards on to the next page.
+   - **Card sizes (#811, decision 136).** A card that offers more than
+     Normal ([the sizes table](#dashboard)) gets a second row on its edit
+     bar, under the move buttons and *Hide*: a segmented control, always
+     *Compact · Normal · Tall*, with no visible label or helper text. It is
+     a `fieldset` with a visually hidden legend (*Size of Activity*) and one
+     native radio per segment, so Tab reaches the checked one and the arrow
+     keys choose; each segment is at least 44 × 44 px. The chosen one is
+     bold with a 2 px inset accent border and a check (a Highlight border in
+     forced colours), never colour alone. A tap applies the size at once,
+     with no transition, and the focus stays on the segment; a card that
+     no longer fits its page (Tall after another card) moves on to the next
+     one, which is shown, with the focus. Too narrow for one row (200 %
+     text, a longer language) the segments wrap into full-width rows. The
+     stored pages count a phone card as Compact one share, Normal its usual
+     share and Tall a page of its own; on *Done* the pages are packed once
+     afresh at the new heights, also on a pager touched before (decision 90
+     amended), and when that changes how many pages there are the toolbar's
+     status line says *Dashboard: 2 pages* once. The sizes are saved with
+     the device class's pages (`sizes`, Normal left out) and follow the
+     account; *Reset layout* sets every card back to Normal. Screenshots:
+     `img/screenshots/dashboard-size-edit-*.png`,
+     `dashboard-activity-tall-390x844-dark.png`,
+     `dashboard-satellites-tall-390x844-dark.png`,
+     `dashboard-short-844x390-compact-dark.png`.
+
+     ![Edit mode on a phone: Activity's edit bar with Compact chosen](../img/screenshots/dashboard-size-edit-activity-390x844-dark.png)
 5. **Long lists are paginated** (pages of about 20 with page controls), end
    in a bounded "Show more", or are a windowed list with a fixed bound. No
    endless infinite scroll: prototype lists are paginated, and the Activity
