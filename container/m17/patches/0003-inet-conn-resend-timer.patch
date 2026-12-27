@@ -1,0 +1,288 @@
+inet: time CONN resends from the last CONN, not the last datagram
+
+FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
+(v0.12.3), applied after 0002; see container/m17/README.md. Apply with:
+patch -p1 --fuzz=0
+
+This is gx1400/m17#3 at 543d76bd (1fdaec9..543d76bd, inet/client.go and its
+test only), the fix for FerroSpot#819's stuck link: a reflector that sends
+PINGs but never an ACKN kept the client in "linking" for ever, because CONN
+resends and NoAnswer were timed from the last datagram of any kind. They are
+now timed from the last CONN, and a PING while linking resends the CONN.
+Not offered upstream by agents; the maintainer files upstream.
+
+diff --git a/inet/client.go b/inet/client.go
+index c5c9cd5..a64a6cf 100644
+--- a/inet/client.go
++++ b/inet/client.go
+@@ -28,6 +28,10 @@ var (
+ 	maxConnRetryInterval = time.Minute
+ )
+ 
++// pingConnGap is the shortest wait after a CONN before a PING received
++// while linking sends another (see handle).
++var pingConnGap = time.Second
++
+ // dialUDP and resolveUDPAddr open the socket to the reflector; tests
+ // replace them to simulate a network that isn't up yet.
+ var (
+@@ -328,20 +332,38 @@ func (r *Client) Close() error {
+ 
+ func (r *Client) handle(conn *net.UDPConn) {
+ 	r.running.Store(true)
++	// The timing knobs are read once, so tests that change them don't
++	// race with a client still running.
+ 	connGap := connRetryInterval // wait before resending an unanswered CONN
+-	unanswered := 0              // CONNs in a row with no reply
++	maxGap, pingGap := maxConnRetryInterval, pingConnGap
++	unanswered := 0 // scheduled CONNs in a row with no reply
++	// While linking, CONN is resent on a schedule kept from the last CONN
++	// sent, not from the last datagram received: a reflector that took an
++	// earlier CONN (whose ACKN was lost) PINGs the client every 3 seconds,
++	// and with a read timeout restarted by every datagram the resend and
++	// the NoAnswer count never came.
++	var nextConn time.Time // when the next scheduled CONN is due
++	var lastConn time.Time // when the last CONN of any kind was sent
++	wasConnecting := false
+ 	for {
+ 		connected, connecting := r.linkState()
+ 		if !connected && !connecting {
+ 			break
+ 		}
+-		wait := 10 * time.Second
++		if connecting && !wasConnecting {
++			// start sent the first CONN just now; after a DISC the
++			// first is due after the backoff.
++			lastConn = time.Now()
++			nextConn = lastConn.Add(connGap)
++		}
++		wasConnecting = connecting
++		deadline := time.Now().Add(10 * time.Second)
+ 		if connecting {
+-			wait = connGap
++			deadline = nextConn
+ 		}
+ 		// A read deadline only: SetDeadline would also expire writes, so a
+ 		// resent CONN, or any packet sent after a quiet spell, would fail.
+-		conn.SetReadDeadline(time.Now().Add(wait))
++		conn.SetReadDeadline(deadline)
+ 		// Receiving a message
+ 		buffer := make([]byte, 1024)
+ 		l, _, err := conn.ReadFromUDP(buffer)
+@@ -349,12 +371,18 @@ func (r *Client) handle(conn *net.UDPConn) {
+ 			switch {
+ 			case errors.Is(err, os.ErrDeadlineExceeded):
+ 				if _, connecting := r.linkState(); connecting {
++					if time.Now().Before(nextConn) {
++						continue
++					}
+ 					unanswered++
+ 					if unanswered == noAnswerTries {
++						log.Printf("[INFO] No answer from reflector %s to %d CONNs; still trying", r.Name, unanswered)
+ 						r.event(EventNoAnswer)
+ 					}
+-					connGap = min(2*connGap, maxConnRetryInterval)
++					connGap = min(2*connGap, maxGap)
+ 					log.Printf("[DEBUG] No answer to CONN; resending (next in %v)", connGap)
++					lastConn = time.Now()
++					nextConn = lastConn.Add(connGap)
+ 					if err := r.sendCONN(); err != nil {
+ 						log.Printf("[DEBUG] Resending CONN: %v", err)
+ 					}
+@@ -415,7 +443,24 @@ func (r *Client) handle(conn *net.UDPConn) {
+ 			r.event(EventDisconnect)
+ 		case m17.MagicPING:
+ 			r.sendPONG()
+-			r.pingTimer.Reset(pingTimeout)
++			if _, connecting := r.linkState(); !connecting {
++				r.pingTimer.Reset(pingTimeout)
++				break
++			}
++			// A PING while linking means the reflector took a CONN but its
++			// ACKN never arrived. The spec makes only ACKN establish the
++			// link, so ask again now rather than waiting for the backoff;
++			// the reflector answers a CONN from a linked client with
++			// another ACKN. At most one CONN per pingConnGap, so a burst
++			// of PINGs doesn't flood the reflector. It leaves the backoff
++			// schedule and the NoAnswer count alone.
++			if time.Since(lastConn) >= pingGap {
++				log.Printf("[DEBUG] PING from %s while linking; resending CONN", r.Name)
++				lastConn = time.Now()
++				if err := r.sendCONN(); err != nil {
++					log.Printf("[DEBUG] Resending CONN: %v", err)
++				}
++			}
+ 			// case magicINFO:
+ 		case m17.MagicM17Stream: // M17 voice stream
+ 			if r.streamHandler != nil {
+diff --git a/inet/client_test.go b/inet/client_test.go
+index 3bf1f60..92eb1d8 100644
+--- a/inet/client_test.go
++++ b/inet/client_test.go
+@@ -588,3 +588,166 @@ func TestClientRelinksAfterPingTimeout(t *testing.T) {
+ 		t.Errorf("%d CONNs seen by the reflector, want at least 2", n)
+ 	}
+ }
++
++// pingingReflector PINGs each client that sent it a CONN, every
++// pingEvery, as a reflector does once it has added the client. It
++// answers a CONN with ACKN when ackn returns true for it (numbered from
++// 1), and reports when each CONN arrived.
++func pingingReflector(t *testing.T, pingEvery time.Duration, ackn func(n int) bool) (*net.UDPConn, chan time.Time) {
++	t.Helper()
++	refl, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	done := make(chan struct{})
++	t.Cleanup(func() { close(done); refl.Close() })
++	conns := make(chan time.Time, 256)
++	clients := make(chan *net.UDPAddr, 1)
++	go func() {
++		buf := make([]byte, 64)
++		n := 0
++		for {
++			l, from, err := refl.ReadFromUDP(buf)
++			if err != nil {
++				return
++			}
++			if l >= 4 && string(buf[:4]) == m17.MagicCONN {
++				n++
++				conns <- time.Now()
++				if ackn(n) {
++					refl.WriteToUDP([]byte(m17.MagicACKN), from)
++				}
++				if n == 1 {
++					clients <- from // start PINGing, after any ACKN
++				}
++			}
++		}
++	}()
++	go func() {
++		var from *net.UDPAddr
++		select {
++		case from = <-clients:
++		case <-done:
++			return
++		}
++		ping := make([]byte, 10)
++		copy(ping, m17.MagicPING)
++		tick := time.NewTicker(pingEvery)
++		defer tick.Stop()
++		for {
++			select {
++			case <-tick.C:
++				refl.WriteToUDP(ping, from)
++			case <-done:
++				return
++			}
++		}
++	}()
++	return refl, conns
++}
++
++// TestNoAnswerWhilePinged: a reflector that took the CONN (so it PINGs)
++// but whose ACKN never arrives must not keep the client linking for good.
++// The PINGs restarted the read timeout that drove the CONN resends and the
++// NoAnswer count, so neither came. CONN is resent, at most once per
++// pingConnGap however fast the PINGs come, and EventNoAnswer fires on the
++// usual schedule (here 50+100+200 ms).
++func TestNoAnswerWhilePinged(t *testing.T) {
++	oldRetry, oldMax, oldPingGap := connRetryInterval, maxConnRetryInterval, pingConnGap
++	connRetryInterval, maxConnRetryInterval, pingConnGap = 50*time.Millisecond, 200*time.Millisecond, 20*time.Millisecond
++	t.Cleanup(func() { connRetryInterval, maxConnRetryInterval, pingConnGap = oldRetry, oldMax, oldPingGap })
++	refl, conns := pingingReflector(t, 2*time.Millisecond, func(int) bool { return false })
++
++	events := make(chan string, 16)
++	c, err := NewClient("M17-M17", "127.0.0.1", uint(refl.LocalAddr().(*net.UDPAddr).Port), "C", "N1ADJ G",
++		func(event, _ string, _ byte) { events <- event }, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	start := time.Now()
++	if err := c.Connect(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	select {
++	case ev := <-events:
++		if ev != EventNoAnswer {
++			t.Fatalf("event %q, want NoAnswer", ev)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatalf("no NoAnswer while the reflector PINGs; %d CONNs sent", len(conns))
++	}
++	elapsed := time.Since(start)
++	if elapsed < 300*time.Millisecond {
++		t.Errorf("NoAnswer after %v, want about 350ms", elapsed)
++	}
++	n := len(conns)
++	if n < 4 {
++		t.Errorf("%d CONNs before NoAnswer, want the first and at least 3 resends", n)
++	}
++	// 2 ms PINGs would be ~175 CONNs without the rate limit.
++	if limit := int(elapsed/pingConnGap) + noAnswerTries + 2; n > limit {
++		t.Errorf("%d CONNs in %v, want at most %d (one per pingConnGap plus the scheduled ones)", n, elapsed, limit)
++	}
++}
++
++// TestPingWhileLinkingResendsCONN: a PING while linking means the
++// reflector took a CONN whose ACKN was lost, so CONN is resent at once
++// rather than after the backoff, and the ACKN it gets links the client.
++func TestPingWhileLinkingResendsCONN(t *testing.T) {
++	oldRetry, oldPingGap := connRetryInterval, pingConnGap
++	connRetryInterval, pingConnGap = 10*time.Second, 20*time.Millisecond
++	t.Cleanup(func() { connRetryInterval, pingConnGap = oldRetry, oldPingGap })
++	// The first ACKN is "lost": only the second CONN is answered.
++	refl, conns := pingingReflector(t, 30*time.Millisecond, func(n int) bool { return n >= 2 })
++
++	events := make(chan string, 16)
++	c, err := NewClient("M17-M17", "127.0.0.1", uint(refl.LocalAddr().(*net.UDPAddr).Port), "C", "N1ADJ G",
++		func(event, _ string, _ byte) { events <- event }, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := c.Connect(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	select {
++	case ev := <-events:
++		if ev != EventConnect {
++			t.Fatalf("event %q, want Connect", ev)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatalf("not linked by a PING-prompted CONN (%d CONNs; the backoff resend is 10s away)", len(conns))
++	}
++}
++
++// TestACKNLinksWhilePinged: the normal path. A reflector that answers the
++// first CONN with ACKN and then PINGs links the client with one CONN, and
++// PINGs on a live link send no more.
++func TestACKNLinksWhilePinged(t *testing.T) {
++	oldRetry, oldPingGap := connRetryInterval, pingConnGap
++	connRetryInterval, pingConnGap = 50*time.Millisecond, 10*time.Millisecond
++	t.Cleanup(func() { connRetryInterval, pingConnGap = oldRetry, oldPingGap })
++	refl, conns := pingingReflector(t, 5*time.Millisecond, func(int) bool { return true })
++
++	events := make(chan string, 16)
++	c, err := NewClient("M17-M17", "127.0.0.1", uint(refl.LocalAddr().(*net.UDPAddr).Port), "C", "N1ADJ G",
++		func(event, _ string, _ byte) { events <- event }, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := c.Connect(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	waitEvent(t, events, EventConnect)
++	time.Sleep(300 * time.Millisecond)
++	if n := len(conns); n != 1 {
++		t.Errorf("%d CONNs, want 1", n)
++	}
++	select {
++	case ev := <-events:
++		t.Errorf("unexpected event %q on a live link", ev)
++	default:
++	}
++}
