@@ -147,8 +147,10 @@ loop:
 
 - Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Web (`web/`): `npm run lint`, `npm run typecheck`, `npm test`. `npm run lint`
-  also checks the message catalogues and that `src/i18n/keys.gen.ts` is up to
-  date (`npm run i18n` regenerates it), and runs `ferrospot/no-literal-strings`
+  also checks the message catalogues, that each English key is in its area
+  file under `src/i18n/en/`, sorted ([where keys go](i18n.md#where-english-keys-go)),
+  and that `src/i18n/en.json` and `src/i18n/keys.gen.ts` are up to date
+  (`npm run i18n` regenerates both), and runs `ferrospot/no-literal-strings`
   ([i18n](i18n.md#the-lint-rule)): a literal UI string in JSX text or in
   `aria-label`, `title`, `placeholder`, `alt` or `label` fails, except in tests,
   the demo's data, `<code>` and `translate="no"` (callsigns), and in the files
@@ -187,6 +189,13 @@ before the PR is marked ready if `main` changed files the PR also touches
 (a rename or a new field on one side can break the other without a textual
 conflict). Not after every merge to `main`. A merge queue (proposed in #256)
 would take over that last check.
+
+- **`web/src/i18n/en.json` or `keys.gen.ts` conflicts:** both are generated
+  from `web/src/i18n/en/<area>.json`. Resolve any conflict in the area files
+  first, then run `npm run i18n:split` in `web/` and `git add src/i18n`. A
+  branch that edited `en.json` before it was split (#815) needs nothing
+  else: the command takes the branch's own `en.json`, moves its edits into
+  the area files next to what `main` added, and regenerates both files.
 
 ## CI build speed and caching
 
