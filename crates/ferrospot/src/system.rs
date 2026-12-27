@@ -362,4 +362,4 @@ pub async fn sample(services: Arc<dyn crate::apply::Services>, every: Duration) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

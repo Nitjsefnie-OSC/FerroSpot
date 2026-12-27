@@ -15,7 +15,7 @@ import CallsHead from '../activity/CallsHead.tsx'
 import HeartbeatBar from '../activity/HeartbeatBar.tsx'
 import { t } from '../i18n/index.ts'
 import { isKerchunk, liveFirst } from '../activity/noise.ts'
-import { cardRows, thresholdText, useClock, useDisplayPrefs } from '../prefs/display.ts'
+import { cardRows, thresholdText, useClock, useDisplayPrefs, useShortTime } from '../prefs/display.ts'
 import {
   age,
   callBer,
@@ -911,7 +911,10 @@ function ServiceRow({
   reports?: boolean
 }) {
   const now = useNow()
-  return <StatusRow label={name} testId={`service-${id}`} status={serviceStatus(run, last, now, reports)} />
+  const time = useShortTime()
+  return (
+    <StatusRow label={name} testId={`service-${id}`} status={serviceStatus(run, last, now, reports, time)} />
+  )
 }
 
 /** The folded Services card: one tiny pill per service. Ticks on its own. */
@@ -928,11 +931,12 @@ interface Listed {
  * sixth pill wraps the folded card to a third line on desktop. */
 function ServicesSummary({ listed, stale }: { listed: readonly Listed[]; stale?: boolean }) {
   const now = useNow()
+  const time = useShortTime()
   const shown = listed.filter(({ id, run }) => !(OPTIONAL_SERVICES.has(id) && run?.state === 'off'))
   const services = shown.map(({ id, name, last, run, reports }) => ({
     id,
     name,
-    status: serviceStatus(run, last, now, reports),
+    status: serviceStatus(run, last, now, reports, time),
   }))
   return <Pills pills={servicePills(services)} stale={stale} prefix="services" />
 }

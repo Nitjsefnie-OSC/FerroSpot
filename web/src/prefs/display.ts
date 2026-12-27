@@ -3,7 +3,7 @@
 // The theme keeps its own key (`theme.ts`, read before the first paint) and
 // is offered in the same sheet.
 import { useCallback } from 'react'
-import { clock, logClock } from '../format.ts'
+import { clock, logClock, shortTime } from '../format.ts'
 import { STATION_LOOKUP_FALLBACK, type LookupSite } from '../lookup.ts'
 import { createPref, oneOf, parseJsonPref, serializeJsonPref, usePref, type PrefStorage } from './store.ts'
 
@@ -126,6 +126,12 @@ export function useDisplayPrefs(): [DisplayPrefs, (patch: Partial<DisplayPrefs>)
 export function useClock(): (iso: string) => string {
   const [{ clock: style, zone }] = useDisplayPrefs()
   return useCallback((iso: string) => clock(iso, style === '12h', zone === 'utc'), [style, zone])
+}
+
+/** `shortTime()` (hour and minute) in the chosen style and time zone. */
+export function useShortTime(): (t: number) => string {
+  const [{ clock: style, zone }] = useDisplayPrefs()
+  return useCallback((t: number) => shortTime(t, style === '12h', zone === 'utc'), [style, zone])
 }
 
 /** `logClock()` in the chosen style and time zone, and whether that is UTC. */

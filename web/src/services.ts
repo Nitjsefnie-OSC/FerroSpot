@@ -94,12 +94,15 @@ function lastMessage(last: string | undefined, now: number): string {
 
 /** Status of one Services row. Without a supervisor state (not under s6, an
  * older backend, the API unreachable) it falls back to the feed alone.
- * `reports`: the program publishes MQTT status (the broker doesn't). */
+ * `reports`: the program publishes MQTT status (the broker doesn't).
+ * `time`: formats a back-off's next try, in the display settings' clock and
+ * time zone (`useShortTime()`); 24-hour local time by default. */
 export function serviceStatus(
   run: ServiceRun | undefined,
   last: string | undefined,
   now: number,
   reports = true,
+  time: (t: number) => string = shortTime,
 ): Status {
   const feed = reports ? lastMessage(last, now) : undefined
   const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(' · ') || undefined
@@ -135,7 +138,7 @@ export function serviceStatus(
         return {
           tone: 'warn',
           text: t('system.service.keepsStopping'),
-          detail: t('system.service.nextTry', { time: shortTime(run.nextTry) }),
+          detail: t('system.service.nextTry', { time: time(run.nextTry) }),
         }
       }
       return { tone: 'pending', text: 'Restarting', detail: 'Starting again in a moment' }

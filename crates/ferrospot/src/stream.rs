@@ -625,14 +625,19 @@ async fn services_now(state: &Arc<State>) -> Value {
         .services
         .iter()
         .map(|s| {
-            json!({
+            let mut entry = json!({
                 "name": s.name,
                 "state": s.state,
                 "since": s.for_secs.map(|f| now.saturating_sub(f) / 10 * 10),
-                "next_try": s.pause.next_try,
-                "delay_secs": s.pause.delay_secs,
-                "reflector": s.pause.reflector,
-            })
+            });
+            // Why it's paused (#742), only the fields that apply, as in
+            // `/api/v1/services`.
+            if let (Some(entry), Ok(Value::Object(pause))) =
+                (entry.as_object_mut(), serde_json::to_value(&s.pause))
+            {
+                entry.extend(pause);
+            }
+            entry
         })
         .collect();
     json!({ "run": run, "waiting": report.waiting })

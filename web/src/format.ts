@@ -27,11 +27,18 @@ function cached<T extends Intl.DateTimeFormat | Intl.NumberFormat | Intl.ListFor
   return f
 }
 
-/** `when` (ms since epoch) as a short local time in the active locale's own
- * 12- or 24-hour style, e.g. `14:05` or `2:05 PM`: when something will
- * happen next (#742). */
-export function shortTime(when: number): string {
-  return cached('short-time', (l) => new Intl.DateTimeFormat(l, { timeStyle: 'short' })).format(when)
+/** `when` (ms since epoch) as hour and minute, `14:05`, or `2:05 PM` with
+ * `hour12`, in this device's time zone or with `utc` in UTC: the display
+ * settings' clock and time zone, like `clock()` (#742). When something will
+ * happen next. */
+export function shortTime(when: number, hour12 = false, utc = false): string {
+  const options: Intl.DateTimeFormatOptions = {
+    hour: hour12 ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    hour12,
+    ...(utc && { timeZone: 'UTC' }),
+  }
+  return cached(`short-time${hour12}${utc}`, (l) => new Intl.DateTimeFormat(l, options)).format(when)
 }
 
 /** Local wall-clock time in the active locale (docs/i18n.md), `HH:MM:SS`,
