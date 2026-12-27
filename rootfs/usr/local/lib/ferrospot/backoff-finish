@@ -14,8 +14,14 @@
 # from BASE again.
 #
 # A stop or restart from s6 (s6-svc -d or -r: a config apply, the System
-# page's Restart, the container stopping) is a TERM: it clears the back-off,
-# so the program starts again at once.
+# page's Restart, the container stopping) clears the back-off, so the
+# program starts again at once. The exit status alone can't show it: the
+# radio programs catch TERM and exit 0, as DStarGateway also does on a bad
+# configuration. So backoff-wait stays the program's parent, and exits 143
+# (130 for INT) only when s6 asked for the stop; otherwise it passes on the
+# program's own status, and 128 + n means signal n killed the program. A
+# wrapper that run execs instead (sleep infinity, a wait in the run script)
+# gets the TERM itself: s6 passes 256 and the signal.
 #
 # Usage: backoff-finish <exit code> <signal>
 set -u
@@ -29,8 +35,8 @@ name=${PWD##*/}
 # m17-gateway's wait for a listed reflector ends with its run script.
 rm -f -- reflector-wait
 
-# 143, 130 and 129: a wrapper (wait-for-dns, backoff-wait) that caught the
-# TERM, INT or HUP and exited for it.
+# 143, 130 and 129: backoff-wait, or a wrapper such as wait-for-dns, that
+# caught the TERM, INT or HUP and exited for it.
 case "${1:-0}:${2:-0}" in
 256:15 | 256:9 | 256:2 | 256:1 | 143:* | 130:* | 129:*)
 	rm -f -- "$state"
@@ -38,9 +44,11 @@ case "${1:-0}:${2:-0}" in
 	;;
 esac
 
+# num <word>: a plain decimal number (no sign, no leading zero, which the
+# shell would read as octal).
 num() {
 	case $1 in
-	'' | *[!0-9]*) return 1 ;;
+	'' | *[!0-9]* | 0?*) return 1 ;;
 	esac
 }
 
@@ -69,6 +77,9 @@ next=$((now + delay))
 
 if [ "$1" = 256 ]; then
 	how="killed by signal $2"
+elif [ "$1" -gt 128 ] && [ "$1" -lt 160 ]; then
+	# backoff-wait passes on a program that a signal killed as 128 + n.
+	how="killed by signal $(($1 - 128))"
 else
 	how="exit status $1"
 fi

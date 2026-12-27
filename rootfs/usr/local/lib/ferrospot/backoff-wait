@@ -1,36 +1,90 @@
 #!/bin/sh
-# Wait out the back-off that backoff-finish recorded in ./backoff (the
-# service directory, #742), then exec the program. run-when-configured
-# runs every radio program through this.
+# Run a radio program for s6 (#742): wait out the back-off that
+# backoff-finish recorded in ./backoff (the service directory), then start
+# the program and stay its parent. run-when-configured runs every radio
+# program through this.
 #
-# The wait runs in the background so a TERM from s6 (an apply's restart, the
-# System page's Restart) ends it at once; backoff-finish then clears the
-# back-off and the program starts straight away.
+# Why a parent and not exec: the radio programs (MMDVM-Host, DMRGateway,
+# YSFGateway, MMDVM-Display, DStarGateway, m17-gateway) catch TERM and exit
+# 0, and DStarGateway also exits 0 on a bad configuration, so their exit
+# status can't tell backoff-finish whether s6 stopped them. s6 sends its
+# TERM (s6-svc -d or -r: a config apply, the System page's Restart, the
+# container stopping) to this script, which passes it on, waits for the
+# program and exits 143. An exit nobody asked for passes the program's own
+# status on (128 + n if signal n killed it), so backoff-finish backs off.
+# INT counts as a stop too and goes on as TERM (a program started in the
+# background ignores INT); HUP goes on as HUP and isn't a stop. A KILL
+# (s6-svc -k, which FerroSpot never sends) would leave the program running.
 #
-# Usage: backoff-wait <name> <program> [args...]
-set -eu
+# The back-off wait runs in the background too, so a TERM ends it at once.
+#
+# Usage: backoff-wait <program> [args...]
+set -u
 
 MAX=300
 
-name=$1
-shift
+# The service directory's name, as backoff-finish logs it.
+name=${PWD##*/}
 
-if [ -f backoff ] && read -r fails delay next <backoff; then
-	case "$fails$delay$next" in
-	*[!0-9]*) left=0 ;;
-	*) left=$((next - $(date +%s))) ;;
+# num <word>: a plain decimal number (no sign, no leading zero, which the
+# shell would read as octal).
+num() {
+	case $1 in
+	'' | *[!0-9]* | 0?*) return 1 ;;
 	esac
-	# A clock step or a bad file never makes it wait longer than MAX.
+}
+
+stop=""  # the exit status for the stop s6 asked for, once it has
+pid=""   # the sleep, then the program
+woke=""  # a trap ran during the last wait
+
+# ask_stop <exit status>: s6 asked for a stop (the traps below call it).
+# shellcheck disable=SC2329
+ask_stop() {
+	stop=$1
+	woke=1
+	[ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || :
+}
+trap 'ask_stop 143' TERM
+trap 'ask_stop 130' INT
+trap 'woke=1; [ -z "$pid" ] || kill -HUP "$pid" 2>/dev/null || :' HUP
+
+# child <command...>: run it in the background and wait for it through any
+# signals; its exit status ends up in $status.
+child() {
+	"$@" &
+	pid=$!
+	# A stop that came before $pid was set.
+	[ -z "$stop" ] || kill -TERM "$pid" 2>/dev/null || :
+	status=""
+	while :; do
+		woke=""
+		wait "$pid"
+		rc=$?
+		# 127: an earlier wait already returned its status, and a trap
+		# ran just after.
+		if [ "$rc" -eq 127 ] && [ -n "$status" ]; then
+			break
+		fi
+		status=$rc
+		# A trap interrupted the wait (128 + its signal): wait again.
+		[ -n "$woke" ] || break
+	done
+	pid=""
+}
+
+if [ -f backoff ] && read -r fails delay next <backoff &&
+	num "$fails" && num "$delay" && num "$next"; then
+	left=$((next - $(date +%s)))
+	# A clock step never makes it wait longer than MAX.
 	[ "$left" -le "$MAX" ] || left=$MAX
 	if [ "$left" -gt 0 ]; then
 		echo "$name: stopped $fails times in a row; trying again in $left s"
-		pause=""
-		trap '[ -n "$pause" ] && kill "$pause" 2>/dev/null; exit 143' TERM INT HUP
-		sleep "$left" &
-		pause=$!
-		wait "$pause" || true
-		pause=""
-		trap - TERM INT HUP
+		child sleep "$left"
 	fi
 fi
-exec "$@"
+[ -z "$stop" ] || exit "$stop"
+
+child "$@"
+[ -z "$stop" ] || exit "$stop"
+exit "$status"
