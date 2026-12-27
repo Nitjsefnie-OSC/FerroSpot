@@ -1,5 +1,5 @@
 //! The config's default layout file (#426 part B6b): the checks on a file,
-//! and the precedence and source through the router.
+//! and the precedence, source and health row through the router.
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -162,6 +162,9 @@ async fn the_file_is_the_default_until_an_admin_sets_one_and_comes_back_on_reset
     assert_eq!(send(&a.app, get(DEFAULT_PATH, None)).await.1, shipped());
     assert_eq!(source().await.1["source"], "file");
 
+    // The file's health is fine: no row.
+    let health = send(&a.app, get("/api/v1/health", c)).await.1;
+    assert!(health.get("default_layout").is_none(), "{health}");
     // The source is an admin's only.
     assert_eq!(
         send(&a.app, get(SOURCE_PATH, None)).await.0,
@@ -170,7 +173,7 @@ async fn the_file_is_the_default_until_an_admin_sets_one_and_comes_back_on_reset
 }
 
 #[tokio::test]
-async fn a_bad_file_falls_back_to_the_built_in_layout_and_the_hotspot_runs() {
+async fn a_bad_file_falls_back_to_the_built_in_layout_with_a_health_warning() {
     for (tag, text, problem) in [
         ("layout-file-missing", None, "not_found"),
         ("layout-file-newer", Some(&br#"{"version":3}"#[..]), "newer"),
@@ -193,8 +196,20 @@ async fn a_bad_file_falls_back_to_the_built_in_layout_and_the_hotspot_runs() {
             json!({ "source": "built_in", "path": path, "problem": problem }),
             "{tag}"
         );
+        // Signed in: the path and the reason; a viewer: the reason only.
         let health = send(&a.app, get("/api/v1/health", c)).await.1;
         assert_eq!(health["status"], "ok", "{tag}: it still runs");
+        assert_eq!(
+            health["default_layout"],
+            json!({ "problem": problem, "path": path }),
+            "{tag}"
+        );
+        let viewer = send(&a.app, get("/api/v1/health", None)).await.1;
+        assert_eq!(
+            viewer["default_layout"],
+            json!({ "problem": problem }),
+            "{tag}"
+        );
     }
 }
 

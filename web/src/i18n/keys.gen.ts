@@ -75,8 +75,10 @@ export interface Messages {
   'dashboard.default.failed': Record<never, never>
   'dashboard.default.forbidden': Record<never, never>
   'dashboard.default.heading': Record<never, never>
+  'dashboard.default.healthLink': Record<never, never>
   'dashboard.default.reset': Record<never, never>
   'dashboard.default.resetBodyBuiltIn': Record<never, never>
+  'dashboard.default.resetBodyFile': Record<never, never>
   'dashboard.default.resetBodyWho': Record<never, never>
   'dashboard.default.resetConfirm': Record<never, never>
   'dashboard.default.resetDone': { source: string | number }
@@ -89,8 +91,11 @@ export interface Messages {
   'dashboard.default.signIn': Record<never, never>
   'dashboard.default.source': { source: string | number }
   'dashboard.default.sourceBuiltIn': Record<never, never>
+  'dashboard.default.sourceFile': Record<never, never>
+  'dashboard.default.sourceFileBad': { health: string | number }
   'dashboard.default.sourceHere': Record<never, never>
   'dashboard.default.toBuiltIn': Record<never, never>
+  'dashboard.default.toFile': Record<never, never>
   'dashboard.dmr.bmApproval': Record<never, never>
   'dashboard.dmr.checkLogin': { network: string | number }
   'dashboard.dmr.noReply': Record<never, never>
@@ -1183,6 +1188,15 @@ export interface Messages {
   'simple.to': Record<never, never>
   'simple.wasOnAir': Record<never, never>
   'status.config.invalidUnknown': { logs: string | number }
+  'status.defaultLayout.damaged': Record<never, never>
+  'status.defaultLayout.detail': { path: string | number; reason: string | number }
+  'status.defaultLayout.detailViewer': { reason: string | number }
+  'status.defaultLayout.label': Record<never, never>
+  'status.defaultLayout.newer': Record<never, never>
+  'status.defaultLayout.notFound': Record<never, never>
+  'status.defaultLayout.notLayout': Record<never, never>
+  'status.defaultLayout.notUsed': Record<never, never>
+  'status.defaultLayout.unreadable': Record<never, never>
   'status.feed.lost': Record<never, never>
   'status.feed.lostDetail': Record<never, never>
   'status.feed.silent': Record<never, never>

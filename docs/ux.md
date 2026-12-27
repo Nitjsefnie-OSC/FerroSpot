@@ -881,30 +881,50 @@ rendered only for a signed-in session with the `admin` role, never shown
 disabled. It reads the default when it opens, so viewers pay nothing. It
 holds:
 
-- a quiet source line, *Current default: Set here* (an admin set it) or
-  *Built-in* (nobody did);
+- a quiet source line, *Current default: Set here* (an admin set it), *From
+  the config file* followed by the path in the code font (#426 part B6b,
+  below), or *Built-in* (neither). When the config names a file that can't
+  be used and nothing is set here, it says *Current default: Built-in. The
+  config file isn't used: see System health.*, where *System health* closes
+  the popover and scrolls to that card;
 - *Export the default*, which downloads the station default as it stands
   (the built-in one as all `null`) in the export format, named
   `ferrospot-default-layout-YYYY-MM-DD.json`;
 - *Use as the default…*, which sends this account's whole layout (every
   device class and the folds) to `PUT /api/v1/layout/default`;
 - *Reset the default…*, shown only while the source is *Set here*, which
-  sends `DELETE /api/v1/layout/default`, so the built-in layout is the
-  default again.
+  sends `DELETE /api/v1/layout/default`, so the config file's layout, or
+  else the built-in one, is the default again.
 
 Both changes ask first in an alert dialog, with the focus on *Cancel*:
 *Use this layout as the hotspot's default?* (everyone who hasn't made their
 own layout sees it at their next load, and layouts people have made stay),
-and *Reset the hotspot's default?* (back to the built-in layout). Cancel,
-Escape and the action all return the focus to *Layout options*. The status
-line then says *This layout is now the hotspot's default.* or *The default
-is back to the built-in layout.*, and a refusal goes in the alert line: *Only
+and *Reset the hotspot's default?* (back to the one in the hotspot's config
+file when that file is usable, else to the built-in layout). Cancel, Escape
+and the action all return the focus to *Layout options*. The status line
+then says *This layout is now the hotspot's default.* or *The default is
+back to the config file.* / *…the built-in layout.*, and a refusal goes in
+the alert line: *Only
 an admin can set the default layout.* (403), *Sign in again to change the
 default.* (401), or *The hotspot didn't save the default. Try again.*
 Neither change touches the admin's own layout or leaves edit mode. Browsers
 that follow the default pick it up at their next load, never mid-session.
 
 The kiosk view has none of this.
+
+**The default from the config file** (#426 part B6b, `layout/file.rs`):
+`[dashboard] default_layout = "/config/layout.json"` names a file made with
+*Export layout* or *Export the default* (a bare layout document works too),
+so a clean deployment starts with a chosen layout. The precedence is: a
+default set here, then the file, then the built-in layout. Users' own
+layouts are never changed by it. The file is read at startup and after each
+apply, with the import's checks (64 KiB at most, a layout of a version this
+build reads, the server's shape check). A file that is missing, can't be
+read, isn't a layout, is from a newer FerroSpot or is damaged never stops the
+hotspot: it logs the path and the reason, uses the next source down, and
+System health shows a warning row, *Default layout · Not used*, whose detail
+is *{path}: {reason}.* signed in, or *The configured default layout:
+{reason}.* for a viewer. A usable file, or no key, shows no row.
 
 #### The desktop grid
 

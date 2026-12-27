@@ -7,17 +7,39 @@ import { CSRF_HEADER, freshCsrfToken } from '../auth/session.ts'
 import { withBase } from '../base.ts'
 import { DEFAULT_LAYOUT_URL, decodeDoc, type LayoutDoc } from './layoutSync.ts'
 
-/** Where the default comes from: set here, or the built-in layout. (The
- * config file's, `[dashboard] default_layout`, comes with #426 part B6b.) */
-export type DefaultSource = 'here' | 'builtIn'
+/** Where the default comes from: set here, the config file's
+ * (`[dashboard] default_layout`, #426 part B6b), or the built-in layout. */
+export type DefaultSource = 'here' | 'file' | 'builtIn'
 
 /** How a change of the default went (docs/ux.md B6-22). */
 export type DefaultOutcome = 'done' | 'forbidden' | 'signIn' | 'failed'
 
-/** The default now, and where it comes from. */
-export async function readDefault(): Promise<{ doc: LayoutDoc | null; source: DefaultSource }> {
-  const doc = await getJson(DEFAULT_LAYOUT_URL, decodeDoc)
-  return { doc, source: doc ? 'here' : 'builtIn' }
+/** The default now and where it comes from; `path`: the config file's,
+ * when the key is set; `fileUsable`: whether that file is used (or would
+ * be, after a reset). */
+export interface DefaultNow {
+  doc: LayoutDoc | null
+  source: DefaultSource
+  path?: string
+  fileUsable: boolean
+}
+
+export const SOURCE_URL = '/api/v1/layout/default/source'
+
+const SOURCES: Record<string, DefaultSource> = { here: 'here', file: 'file', built_in: 'builtIn' }
+
+function decodeSource(v: unknown): Omit<DefaultNow, 'doc'> {
+  const o = (v ?? {}) as { source?: unknown; path?: unknown; problem?: unknown }
+  const source = typeof o.source === 'string' && Object.hasOwn(SOURCES, o.source) ? SOURCES[o.source] : undefined
+  if (!source) throw new Error('not a layout source')
+  const path = typeof o.path === 'string' ? o.path : undefined
+  return { source, path, fileUsable: path !== undefined && o.problem == null }
+}
+
+/** The default now, and where it comes from (`layout.rs`). */
+export async function readDefault(): Promise<DefaultNow> {
+  const [doc, source] = await Promise.all([getJson(DEFAULT_LAYOUT_URL, decodeDoc), getJson(SOURCE_URL, decodeSource)])
+  return { doc, ...source }
 }
 
 async function change(method: 'PUT' | 'DELETE', doc?: LayoutDoc): Promise<DefaultOutcome> {

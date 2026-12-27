@@ -44,6 +44,7 @@ import {
   modemStatus,
   modeStatus,
   powerRows,
+  defaultLayoutRows,
   summaryStatus,
   type Load,
   type Status,
@@ -1129,6 +1130,7 @@ export function HealthCard({
         ...(config ? [['Configuration', configStatus(config), 'config'] as [string, Status, string]] : []),
         ['Live feed', feedStatus(feed), 'feed'],
         ...powerRows(health),
+        ...defaultLayoutRows(health),
         ...(gps ?? []),
         ...(station ?? []),
       ]}
