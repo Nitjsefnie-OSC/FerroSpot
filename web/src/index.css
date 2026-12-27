@@ -326,6 +326,92 @@
   visibility: hidden;
 }
 
+/* --- A card's size on the pager (#811) ---------------------------------------
+ * A second row on the edit bar: one segment per size, 44 px each way. Too
+ * narrow for one row (large text, a long language), the segments wrap into
+ * full-width rows rather than cut their words. Selected: bold, a 2 px inset
+ * accent border and a check, not colour alone. No transition: a size
+ * applies at once. */
+.pager .edit-bar {
+  flex-wrap: wrap;
+}
+
+.size-control {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  border: 0;
+}
+
+.size-segment {
+  position: relative;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--target-touch);
+  min-height: var(--target-touch);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.size-segment + .size-segment {
+  margin-inline-start: -1px;
+}
+
+.size-segment:has(:checked) {
+  z-index: var(--z-raised);
+  font-weight: var(--weight-strong);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.size-segment:has(:focus-visible) {
+  z-index: var(--z-raised);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Compact cards (#811 part C): the Networks and Services items wrap in a
+ * row; the Now callsign is one type step smaller; Radio leads with its
+ * frequency line. */
+.size-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.size-chips li {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.now-body[data-size='compact'] .now-call {
+  font-size: var(--text-xl);
+}
+
+.dashboard[data-device='phone'] .now .now-body[data-size='compact'] .now-call {
+  margin-top: 0;
+  font-size: var(--text-2xl);
+}
+
+.radio-line {
+  margin: 0 0 var(--space-2);
+}
+
 /* --- Editing the grid without dragging (#426) -------------------------------
  * The handles are the only parts that keep a touch from scrolling the page. */
 .grid-handle {

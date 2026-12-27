@@ -234,6 +234,50 @@ fn card_ids_are_checked_for_shape_and_listed_once() {
 }
 
 #[test]
+fn card_sizes_are_optional_and_checked() {
+    // #811: a pager's card heights; unknown card ids keep theirs.
+    let sized = json!({
+        "version": 1,
+        "phone": {
+            "pages": [["now", "activity"]],
+            "hidden": [],
+            "sizes": { "now": "compact", "satellites": "tall", "future-card": "compact" },
+        },
+        "tablet": { "pages": [], "hidden": [], "sizes": {} },
+    });
+    let doc = serde_json::to_value(parse(sized.clone()).unwrap()).unwrap();
+    assert_eq!(doc["phone"], sized["phone"]);
+    assert_eq!(doc["tablet"], sized["tablet"]);
+    // Left out (every layout from before #811) it stays left out.
+    let phone = parse(full()).unwrap().phone.unwrap();
+    assert_eq!(phone.sizes, None);
+    assert!(!serde_json::to_string(&phone).unwrap().contains("sizes"));
+
+    let bad = |sizes: Value| {
+        err_of(json!({ "version": 1, "phone": { "pages": [], "hidden": [], "sizes": sizes } }))
+    };
+    assert_eq!(
+        bad(json!({ "now": "huge" })),
+        "phone.sizes.now: \"huge\" is not a card size (\"compact\" or \"tall\")."
+    );
+    // Normal is stored as nothing, never by name.
+    assert!(bad(json!({ "now": "normal" })).starts_with("phone.sizes.now: \"normal\""));
+    assert_eq!(
+        bad(json!({ "radio": 2 })),
+        "phone.sizes.radio: 2 is not a card size (\"compact\" or \"tall\")."
+    );
+    assert!(bad(json!({ "Now": "tall" })).starts_with("phone.sizes: \"Now\" is not a card id"));
+    let many: serde_json::Map<String, Value> = (0..=MAX_IDS)
+        .map(|i| (format!("c{i}"), json!("tall")))
+        .collect();
+    assert_eq!(
+        bad(Value::Object(many)),
+        format!("phone.sizes: more than {MAX_IDS} cards.")
+    );
+    assert!(bad(json!(["now"])).starts_with("Not a layout"));
+}
+
+#[test]
 fn lists_and_pages_are_capped() {
     let many: Vec<String> = (0..=MAX_IDS).map(|i| format!("c{i}")).collect();
     let e = err_of(json!({ "version": 1, "desktop": { "order": many, "hidden": [] } }));
