@@ -290,6 +290,10 @@ m17 = [
   "M17-SEC 44.6.128.98 17000",
   "M17-ABC m17.example.org 17000",
 ]
+ysf = [
+  "US-MyRoom ysf.example.org 42000",
+  "32453 192.0.2.20 42000",   # a listed reflector, by its ID
+]
 ```
 
 **Yours win.** An entry adds to the downloaded list, or replaces its entry
@@ -315,6 +319,7 @@ name may be listed once.
 | List | File | A line | Rules | How it reaches the gateway |
 |---|---|---|---|---|
 | `m17` | `M17Hosts.txt` | `NAME ADDRESS PORT` | Name: an upper-case letter and then 5 or 6 upper-case letters, digits or `-` (6 or 7 characters, like `M17-ABC` or `URF987`): the names m17-gateway can link to with a module, since it exits at start on any other (`inet.ValidateReflector`). Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Written as `M17Hosts-own.txt` next to `m17-gateway.ini` in the in-memory rendered directory, and named there as `[Reflector] OverrideHostFile`, which m17-gateway looks a name up in before `HostFile`. A hostname is passed on as it is: m17-gateway resolves it each time it links, and logs a name that doesn't resolve as a failed link |
+| `ysf` | `YSFHosts.json` | `NAME ADDRESS PORT` | Name: the one YSFGateway shows, two letters (a country, or `XX`), `-`, then letters, digits, `-` or `_`, 16 characters at most (`US-MyRoom`, `XX-Test`), compared as YSFGateway compares it, case aside; or a listed reflector's 5-digit ID (`32453`), for a name with a space in it. Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Merged into `YSFHosts-merged.json` in the in-memory rendered directory, which `YSFGateway.ini` names as `[YSF Network] Hosts` only while you have entries (decision 139). A listed reflector keeps its country, description and user count and takes your addresses and port; a new name gets the first free ID counting down from 99999; an ID that isn't listed is left out. A hostname is looked up when the list is built, and the first IPv4 and IPv6 address are kept; one with no address is left out, and the log says so with its line |
 
 M17 link control (`POST /api/v1/links/m17`) and its reflector names
 (`GET /api/v1/links`) take the same merged list and work with your own
@@ -325,10 +330,23 @@ picker's *Yours* tag. `own` is signed in only: an anonymous viewer gets
 `"own": []` (decision 98). The picker's
 detail list (`GET /api/v1/hostfiles/m17-reflectors`) doesn't carry them yet.
 
-**Not yet (later parts of #740):** `YSFHosts.json`, the D-Star host files
+**The YSF list is built by the hotspot**, because YSFGateway reads only one
+host file: at each apply and at start, and again every 10 minutes, so a
+newer downloaded list or a hostname's new address reaches it. A rebuild
+doesn't restart YSFGateway, which reads the file again within the hour
+(`ReloadTime`); a change to your entries does (`YSFHosts-own.txt`, beside
+`YSFGateway.ini`, holds them as given). YSF link control
+(`POST /api/v1/links/ysf`), the startup reflector check and the YSF
+picker's list (`GET /api/v1/hostfiles/ysf-reflectors`) read the merged
+list, so a reflector of yours can be the startup or a link target, also
+with no downloaded list yet. System → Host files counts the downloaded
+list.
+
+**Not yet (later parts of #740):** the YSF box and the *Yours* tag in the
+YSF picker, the D-Star host files
 (until then, your own files in `/config/dstar-hosts/`, see
-[dstar.md](dstar.md)), talkgroup names and DMR IDs; a text box per list in
-Settings → Host files. Until the text boxes exist, the list is edited in
+[dstar.md](dstar.md)), talkgroup names and DMR IDs. Settings → Host files
+has a box for M17 only so far; until a list has its box, it is edited in
 `/config/ferrospot.toml` or sent with `PUT /api/v1/config`.
 
 **Moving a hand-added line over.** Take the line out of
@@ -427,6 +445,36 @@ DMR is on and either `[display]` is a Nextion with `screen_layout = 3` or a
 and only with `[hostfiles.talkgroups] enabled` (the default). Turned off, a
 copy already there is still used, as is a file of your own (JSON, or one
 `91 Worldwide` line each).
+
+**Names on calls (#425).** A DMR group call in the status, the stream and
+the history carries the talkgroup's name as `to_name`, so every viewer's
+Activity can show it without asking for the list. The hotspot reads
+`groups.txt` when it starts, when the config is applied and when the file's
+time stamp changes (looked at once a minute), and names a call when it
+starts. The list is `BrandMeister`'s, so only a slot whose talkgroups reach
+`BrandMeister` under their own number is named:
+
+- DMR is on, and at least one enabled network carries the slot's talkgroups
+  (`pass_all_tg`, or a `tg_dyn_rewrite` rule on it);
+- every network that does is `BrandMeister`;
+- no enabled network renumbers the slot's group calls (`tg_rewrite` or
+  `type_rewrite` from the slot, `src_rewrite` to it);
+- the radio-side talkgroup of a dynamic rule (TG 9 in *Radio and web*) is
+  never named: it carries whichever talkgroup was selected last.
+
+Anything else keeps its number alone (a talkgroup on TGIF or DMR+, a slot
+two networks share, a talkgroup the list doesn't have, such as TG 313136).
+So with `BrandMeister` on one slot and another network on the other, only
+the `BrandMeister` slot is named. A `tg_rewrite`, `type_rewrite` or
+`src_rewrite` rule on a slot turns naming off for that slot, even one that
+maps a talkgroup to itself; a dynamic rule leaves the slot named except
+for its radio-side talkgroup. A file of your own is read like a downloaded
+one, but names only `BrandMeister` slots: with the download off and a
+TGIF-only hotspot, nothing is named.
+A call is named only by the message that starts it: calls already listed
+are not renamed when the list or the config changes.
+The names are held in memory only while a slot qualifies: 24 bytes plus
+the name per talkgroup, under 100 KB for the 1,852 names of 2026.
 
 **Fetch.** `GET https://api.brandmeister.network/v2/talkgroup` (the `url`
 setting) with the same `User-Agent` as the DMR ID download, `Accept:

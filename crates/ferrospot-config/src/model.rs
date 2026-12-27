@@ -193,6 +193,16 @@ pub struct OwnEntries {
     /// 200 lines.
     #[serde(default)]
     pub m17: Vec<String>,
+    /// Your own YSF reflectors, one `NAME ADDRESS PORT` line each, such as
+    /// `US-MyRoom ysf.example.org 42000`. The name is the one YSFGateway
+    /// shows (two letters, `-`, then letters, digits, `-` or `_`, 16
+    /// characters at most), which replaces the listed reflector of that
+    /// name or adds one; or a listed reflector's 5-digit ID, which replaces
+    /// it. The address is an IPv4 or IPv6 address or a hostname, looked up
+    /// when the hotspot builds the list. Blank lines and lines starting
+    /// with `#` are ignored. At most 200 lines.
+    #[serde(default)]
+    pub ysf: Vec<String>,
 }
 
 /// The DMR ID database used to show a caller's callsign, name and location,

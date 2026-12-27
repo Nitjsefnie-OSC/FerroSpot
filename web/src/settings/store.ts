@@ -10,8 +10,8 @@ import { invalidate } from '../query.ts'
 import { CONFIG_STATUS_KEY, SERVICES_KEY } from '../queries.ts'
 import { createStore } from '../store.ts'
 import { apply as applyDraft, ApiError, getConfig, getSchema, preview, validate, type DmrFix, type Preview } from './api.ts'
-import { changedPaths, deepEqual, setIn, withDmrFix } from './model.ts'
-import { floatPaths, pathText, type Path, type Schema } from './schema.ts'
+import { changedPaths, deepEqual, maskSecrets, setIn, withDmrFix } from './model.ts'
+import { floatPaths, pathText, settingAt, type Path, type Schema } from './schema.ts'
 import { parseToml, stringifyToml, type Doc, type Value } from './toml.ts'
 
 export type ApplyState =
@@ -243,12 +243,20 @@ export async function applyEditor(when: 'now' | 'idle'): Promise<void> {
     if (r.applied) {
       invalidate(CONFIG_STATUS_KEY)
       invalidate(SERVICES_KEY)
-      // What was sent is what is saved now, with the fix if it was chosen.
-      const applied = sent.fix ? withDmrFix(sent.draft, sent.fix) : sent.draft
-      const edited = editor.get().draft !== sent.draft
+      // What was sent is what is saved now, with the fix if it was chosen,
+      // and its secrets as placeholders at once: a typed key or password
+      // stays in the page no longer.
+      const secret = (doc: Doc) => (p: Path) => !!e.schema && settingAt(e.schema, p, doc)?.secret === true
+      const fixed = sent.fix ? withDmrFix(sent.draft, sent.fix) : sent.draft
+      const applied = maskSecrets(fixed, secret(fixed))
+      const now = editor.get().draft
+      // Edited during the apply: those edits stay, but what was sent is
+      // masked in them too.
+      const edited = now !== sent.draft
+      const draft = edited ? maskSecrets(now, secret(now), sent.draft) : applied
       update({
         saved: applied,
-        ...(!edited && { draft: applied }),
+        draft,
         missing: false,
         preview: undefined,
         dmrFix: undefined,
@@ -256,7 +264,7 @@ export async function applyEditor(when: 'now' | 'idle'): Promise<void> {
         apply: { state: 'done', restarted: r.restarted, restartFailed: r.restartFailed, ...(sent.fix && { fixed: sent.fix }) },
       })
       if (edited) scheduleCheck()
-      // The hotspot's own copy (secrets as placeholders again), quietly.
+      // The hotspot's own copy, quietly.
       void getConfig(e.base).then(
         (text) => {
           if (text === undefined || editor.get().draft !== applied) return

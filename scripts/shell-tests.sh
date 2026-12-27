@@ -5,7 +5,8 @@
 # scripts/ci-changes.sh, scripts/ci-ok.sh and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
-# this repo's own img/screenshots/captured/ entries).
+# this repo's own img/screenshots/captured/ entries), and runs
+# scripts/decisions.mjs --check on this repo's docs/decisions/ (#814).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
 # /run/ferrospot, /usr/share/ferrospot, /usr/local/lib/ferrospot) point into
@@ -1076,11 +1077,14 @@ expect "says nothing" [ ! -s "$out" ]
 
 prune() {
 	# gh stub: `cache list` prints $CACHES, `pr view <n>` answers OPEN for the
-	# PRs in $OPEN_PRS, `cache delete` logs the id.
+	# PRs in $OPEN_PRS, `cache delete` logs the id, or fails like gh for the
+	# ids in $GONE (already deleted) and $DENIED (any other error).
 	stub gh 'case "$1 $2" in
 "cache list") printf "%s\n" "$CACHES" ;;
 "pr view") echo "$3" >> "$PR_LOG"; case " $OPEN_PRS " in *" $3 "*) echo OPEN ;; *) echo MERGED ;; esac ;;
-"cache delete") echo "$3" >> "$DEL_LOG" ;;
+"cache delete") case " ${GONE:-} " in *" $3 "*) echo "X Could not find a cache matching $3 in $5" >&2; exit 1 ;; esac
+	case " ${DENIED:-} " in *" $3 "*) echo "HTTP 403: Resource not accessible by integration" >&2; exit 1 ;; esac
+	echo "$3" >> "$DEL_LOG" ;;
 *) exit 9 ;;
 esac'
 	echo "$root/scripts/gha-cache-prune.sh"
@@ -1106,6 +1110,32 @@ run env CACHES="$caches" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1
 expect "exits 0" status_is 0
 expect "no delete" [ ! -e "$sb/del" ]
 expect "lists what it would delete" has "$out" "would delete cache 3 (refs/pull/8/merge, 50 bytes)"
+
+begin "gha-cache-prune: a cache listed twice is deleted once"
+# The list is paged; caches created while it is read shift the pages, so one
+# id can come back twice (run 52100434696).
+s=$(prune)
+run env CACHES="2 refs/pull/7/merge 1048576
+3 refs/pull/7/merge 50
+2 refs/pull/7/merge 1048576" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "deleted each id once" [ "$(tr '\n' ' ' < "$sb/del")" = "2 3 " ]
+expect "summary counts it once" has "$out" "closed-PR caches: 2 (1 MiB); kept: 0"
+
+begin "gha-cache-prune: a cache already gone is not an error"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" GONE="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "goes on to the next cache" [ "$(tr '\n' ' ' < "$sb/del")" = "4 " ]
+expect "says it was gone" has "$out" "cache 2 (refs/pull/7/merge) already gone"
+expect "summary counts only what it deleted" has "$out" "closed-PR caches: 1 (1 MiB); kept: 3"
+
+begin "gha-cache-prune: any other delete error fails the run"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" DENIED="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 1" status_is 1
+expect "shows gh's error" has "$out" "HTTP 403"
+expect "stops there" [ ! -e "$sb/del" ]
 
 begin "gha-cache-prune: odd PR ref"
 s=$(prune)
@@ -1598,6 +1628,15 @@ expect "no captured/ folder exits 1" status_is 1
 begin "captured: this repo's entries pass --check"
 run sh "$root/scripts/captured.sh" --check
 expect "exits 0" status_is 0
+
+# --- docs/decisions/ (#814) -------------------------------------------------
+# The Lint job runs this file on every pull request, docs-only ones included,
+# so a decision taken twice is caught before it merges. scripts/decisions.mjs
+# has its own unit tests (node --test scripts/).
+begin "decisions: this repo's decision files pass --check"
+run node "$root/scripts/decisions.mjs" --check
+expect "exits 0" status_is 0
+expect "names the next free number" has "$out" "The next decision number is"
 
 echo "shell-tests: $((checks - failures))/$checks checks passed"
 [ "$failures" -eq 0 ]
