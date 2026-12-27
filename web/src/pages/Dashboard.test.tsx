@@ -1,7 +1,7 @@
 // Dashboard (docs/ux.md, "Dashboard" and "Small screens: curate, then page"):
 // cards, skeletons and error boundaries, the desktop layout manager, and the
 // curated, paged phone and tablet dashboards.
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.tsx'
 import { resetAuth } from '../auth/session.ts'
@@ -1188,6 +1188,312 @@ describe('desktop layout manager', () => {
 
 })
 
+describe('Layout options: export and import (#426 part B6)', () => {
+  const titles = () => [...document.querySelectorAll('.card-slot h2')].map((h) => h.textContent)
+  const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+  const options = () => screen.getByRole('button', { name: 'Layout options' })
+  const open = () => {
+    render(<App />)
+    feed()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(options())
+  }
+  /** Choose `text` in the file picker. */
+  const choose = async (text: string) => {
+    const file = new File([text], 'layout.json', { type: 'application/json' })
+    Object.defineProperty(file, 'text', { value: () => Promise.resolve(text) })
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('layout-import'), { target: { files: [file] } })
+    })
+  }
+  const RADIO_FIRST = JSON.stringify({ version: 2, desktop: { items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] } })
+
+  it('sits between Reset layout and Done, and opens a popover that Escape or a click outside closes', () => {
+    open()
+    const names = [...document.querySelectorAll('.dash-actions > button, .dash-options-wrap > button')].map((b) => b.textContent)
+    expect(names).toEqual(['Reset layout', 'Layout options', 'Done'])
+    expect(options()).toHaveAttribute('aria-expanded', 'true')
+    const box = screen.getByRole('dialog', { name: 'Layout options' })
+    expect(within(box).getByRole('heading', { name: 'Your layout' })).toBeInTheDocument()
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout', 'Import layout…'])
+    expect(within(box).getByRole('button', { name: 'Export layout' })).toHaveFocus()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    fireEvent.click(options())
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Nothing of it outside edit mode.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('button', { name: 'Layout options' })).toBeNull()
+  })
+
+  it('downloads the layout at once and says the file name', async () => {
+    const blobs: Blob[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), 'blob:x'), revokeObjectURL: () => {} }))
+    const names: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    window.localStorage.setItem(layoutKey('phone'), JSON.stringify({ pages: [['now']], hidden: [] }))
+    open()
+    fireEvent.click(screen.getByRole('button', { name: 'Export layout' }))
+    expect(names).toEqual([expect.stringMatching(/^ferrospot-layout-\d{4}-\d{2}-\d{2}\.json$/)])
+    const file = JSON.parse(await blobs[0]!.text())
+    expect(file.kind).toBe('ferrospot-layout')
+    expect(file.layout.phone).toEqual({ pages: [['now']], hidden: [] })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent(`Layout exported as ${names[0]}`)
+  })
+
+  it('imports a file at once, offers Undo import with the focus, and undoes the whole import', async () => {
+    open()
+    const before = titles()
+    fireEvent.click(screen.getByRole('button', { name: 'Import layout…' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await choose(RADIO_FIRST)
+    expect(titles()[0]).toBe('Radio')
+    const undo = screen.getByRole('button', { name: 'Undo import' })
+    expect(undo).toHaveFocus()
+    expect(undo.closest('p')).toHaveTextContent('Layout imported')
+    expect(toolbar().getByRole('status')).toHaveTextContent('Layout imported')
+    fireEvent.click(undo)
+    expect(titles()).toEqual(before)
+    expect(window.localStorage.getItem(layoutKey('desktop'))).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent('Import undone')
+    expect(screen.queryByRole('button', { name: 'Undo import' })).toBeNull()
+    // The next change ends the offer.
+    await choose(RADIO_FIRST)
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Radio' }))
+    expect(screen.queryByRole('button', { name: 'Undo import' })).toBeNull()
+  })
+
+  it('says why a file was not imported, and leaves the layout as it was', async () => {
+    open()
+    const before = titles()
+    const cases = [
+      ['not json', "This file isn't a FerroSpot layout. Choose a file made with Export layout."],
+      [JSON.stringify({ version: 3 }), 'This layout is from a newer FerroSpot. Update this hotspot, then import it again.'],
+      [JSON.stringify({ version: 2, desktop: { items: [{ id: '<b>x</b>', x: 0, y: 0, w: 1, h: 1 }], hidden: [] } }), 'This layout file is damaged, so nothing was imported.'],
+    ]
+    for (const [text, said] of cases) {
+      await choose(text!)
+      expect(toolbar().getByRole('alert')).toHaveTextContent(said!)
+      expect(titles()).toEqual(before)
+      expect(options()).toHaveFocus()
+    }
+    // No text from the file reaches the page.
+    expect(document.body.innerHTML).not.toContain('&lt;b&gt;x')
+    // Done clears it.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    expect(toolbar().queryByRole('alert')).toBeNull()
+  })
+
+  it('opens the bottom sheet on a phone', () => {
+    mockViewport(390)
+    open()
+    const sheet = screen.getByRole('dialog', { name: 'Layout options' })
+    expect(sheet).toHaveAttribute('aria-modal', 'true')
+    expect(within(sheet).getByRole('button', { name: 'Export layout' })).toBeInTheDocument()
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Import layout…' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('Layout options: this hotspot’s default (#426 part B6)', () => {
+  const DEFAULT = { version: 2, desktop: { items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] } }
+  const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+  const options = () => screen.getByRole('button', { name: 'Layout options' })
+  /** The hotspot holds `def` as its default; a change answers `answer`.
+   * `source`: what `/layout/default/source` says (else set here or built in). */
+  function hotspot(def: unknown, answer: number | 'offline' = 204, source?: object) {
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/layout/default/source') {
+        return Promise.resolve(Response.json(source ?? { source: def ? 'here' : 'built_in', path: null, problem: null }))
+      }
+      if (url === '/api/v1/layout/default' && init?.method) {
+        return answer === 'offline' ? Promise.reject(new TypeError('offline')) : Promise.resolve(new Response(null, { status: answer }))
+      }
+      if (url === '/api/v1/me/layout' && init?.method === 'PUT') return Promise.resolve(new Response(null, { status: 204 }))
+      if (url === '/api/v1/me/layout') return Promise.resolve(Response.json(null))
+      if (url === '/api/v1/layout/default') return Promise.resolve(def instanceof Response ? def : Response.json(def))
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+  const changes = (f: ReturnType<typeof hotspot>) => f.mock.calls.filter(([url, init]) => url === '/api/v1/layout/default' && init?.method)
+  async function open(role = 'admin') {
+    resetAuth({ status: 'signed-in', user: { username: 'admin', role }, csrf: 'tok' })
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(options())
+    await act(async () => {})
+    return screen.getByRole('dialog', { name: 'Layout options' })
+  }
+  afterEach(() => {
+    resetLayoutSync()
+    resetAuth()
+  })
+
+  it('is for admins only', async () => {
+    hotspot(null)
+    const box = await open('viewer')
+    expect(within(box).queryByRole('heading', { name: "This hotspot's default" })).toBeNull()
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout', 'Import layout…'])
+  })
+
+  it('shows the heading only while the default can’t be read', async () => {
+    hotspot(new Response('down', { status: 500 }))
+    const box = await open()
+    expect(within(box).getByRole('heading', { name: "This hotspot's default" })).toBeInTheDocument()
+    expect(box).not.toHaveTextContent('Current default')
+    expect(within(box).getAllByRole('button')).toHaveLength(2)
+  })
+
+  it('says the default is built in, and sets this layout as the default after a confirmation', async () => {
+    const f = hotspot(null)
+    const box = await open()
+    expect(within(box).getByRole('heading', { name: "This hotspot's default" })).toBeInTheDocument()
+    expect(box).toHaveTextContent('Current default: Built-in')
+    // No reset while nothing was set here.
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual([
+      'Export layout',
+      'Import layout…',
+      'Export the default',
+      'Use as the default…',
+    ])
+    fireEvent.click(within(box).getByRole('button', { name: 'Use as the default…' }))
+    let ask = screen.getByRole('alertdialog', { name: "Use this layout as the hotspot's default?" })
+    expect(ask).toHaveAttribute('aria-modal', 'true')
+    expect(ask).toHaveAccessibleDescription(/Everyone who hasn't made their own layout will see it/)
+    expect(within(ask).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    // Escape changes nothing, and gives the focus back.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(changes(f)).toEqual([])
+
+    fireEvent.click(options())
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Use as the default…' }))
+    ask = screen.getByRole('alertdialog')
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Use as default' }))
+    })
+    const init = changes(f)[0]![1]
+    expect(init!.method).toBe('PUT')
+    expect((init!.headers as Record<string, string>)['X-CSRF-Token']).toBe('tok')
+    // The whole layout, every device class.
+    expect(Object.keys(JSON.parse(init!.body as string)).sort()).toEqual(['desktop', 'desktop_narrow', 'folded', 'phone', 'tablet', 'version'])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent("This layout is now the hotspot's default.")
+    // Still editing.
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+  })
+
+  it('resets a default set here, after a confirmation', async () => {
+    const f = hotspot(DEFAULT)
+    const box = await open()
+    expect(box).toHaveTextContent('Current default: Set here')
+    fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+    const ask = screen.getByRole('alertdialog', { name: "Reset the hotspot's default?" })
+    expect(ask).toHaveAccessibleDescription(
+      'The default goes back to the built-in layout. Everyone without their own layout sees it the next time they load the page.',
+    )
+    expect(within(ask).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Reset the default' }))
+    })
+    expect(changes(f).map(([, init]) => init!.method)).toEqual(['DELETE'])
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent('The default is back to the built-in layout.')
+  })
+
+  it('names the config file the default comes from, and resets back to it (#426 part B6b)', async () => {
+    const file = { source: 'file', path: '/config/layout.json', problem: null }
+    hotspot(DEFAULT, 204, file)
+    let box = await open()
+    expect(box).toHaveTextContent('Current default: From the config file /config/layout.json')
+    expect(within(box).getByText('/config/layout.json').tagName).toBe('CODE')
+    expect(within(box).getByText('/config/layout.json')).toHaveAttribute('dir', 'ltr')
+    // Only a default set here can be reset.
+    expect(within(box).queryByRole('button', { name: 'Reset the default…' })).toBeNull()
+    cleanup()
+    resetLayoutSync()
+
+    // Set here over a usable file: a reset goes back to the file.
+    const f = hotspot(DEFAULT, 204, { ...file, source: 'here' })
+    box = await open()
+    expect(box).toHaveTextContent('Current default: Set here')
+    fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+    const ask = screen.getByRole('alertdialog', { name: "Reset the hotspot's default?" })
+    expect(ask).toHaveAccessibleDescription(
+      "The default goes back to the one in the hotspot's config file. Everyone without their own layout sees it the next time they load the page.",
+    )
+    await act(async () => {
+      fireEvent.click(within(ask).getByRole('button', { name: 'Reset the default' }))
+    })
+    expect(changes(f).map(([, init]) => init!.method)).toEqual(['DELETE'])
+    expect(toolbar().getByRole('status')).toHaveTextContent('The default is back to the config file.')
+  })
+
+  it('says when the config file isn’t used, with a way to System health', async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    hotspot(null, 204, { source: 'built_in', path: '/config/layout.json', problem: 'damaged' })
+    const box = await open()
+    expect(box).toHaveTextContent("Current default: Built-in. The config file isn't used: see System health.")
+    expect(box).not.toHaveTextContent('/config/layout.json')
+    fireEvent.click(within(box).getByRole('button', { name: 'System health' }))
+    expect(screen.queryByRole('dialog', { name: 'Layout options' })).toBeNull()
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' })
+  })
+
+  it('downloads the default as a file of its own', async () => {
+    const blobs: Blob[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), 'blob:x'), revokeObjectURL: () => {} }))
+    const names: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    hotspot(DEFAULT)
+    const box = await open()
+    fireEvent.click(within(box).getByRole('button', { name: 'Export the default' }))
+    expect(names).toEqual([expect.stringMatching(/^ferrospot-default-layout-\d{4}-\d{2}-\d{2}\.json$/)])
+    const file = JSON.parse(await blobs[0]!.text())
+    expect(file.layout.desktop).toEqual(DEFAULT.desktop)
+    expect(file.layout.phone).toBeNull()
+    expect(options()).toHaveFocus()
+  })
+
+  it('says why the default did not change', async () => {
+    const cases: [number | 'offline', string][] = [
+      [403, 'Only an admin can set the default layout.'],
+      [401, 'Sign in again to change the default.'],
+      [500, "The hotspot didn't save the default. Try again."],
+      ['offline', "The hotspot didn't save the default. Try again."],
+    ]
+    for (const [answer, said] of cases) {
+      hotspot(DEFAULT, answer)
+      const box = await open()
+      fireEvent.click(within(box).getByRole('button', { name: 'Reset the default…' }))
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Reset the default' }))
+      })
+      expect(toolbar().getByRole('alert')).toHaveTextContent(said)
+      expect(options()).toHaveFocus()
+      cleanup()
+      resetLayoutSync()
+    }
+  })
+})
+
 describe('optional cards and Add card (#296 part B)', () => {
   const titles = () => [...document.querySelectorAll('.grid > .card-slot')].map((el) => (el as HTMLElement).dataset.card)
   const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
@@ -1597,6 +1903,9 @@ describe('phone dashboard: focus after Hide (#480)', () => {
 describe('phone dashboard: card sizes (#811)', () => {
   const status = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!).getByRole('status')
   const sizes = () => JSON.parse(window.localStorage.getItem(layoutKey('phone')) ?? '{}').sizes
+  /** Size segment `name` of `card`. */
+  const seg = (name: string, card = 'Activity') =>
+    within(screen.getByRole('group', { name: `Size of ${card}` })).getByRole('radio', { name })
   const edit = (layout?: object) => {
     if (layout) window.localStorage.setItem(layoutKey('phone'), JSON.stringify(layout))
     mockViewport(390)
@@ -1618,9 +1927,14 @@ describe('phone dashboard: card sizes (#811)', () => {
     const bar = group.closest('.edit-bar')!
     expect(bar.lastElementChild).toBe(group)
     // Not on the cards with Normal alone; nothing in view mode.
-    for (const card of ['Now', 'Modes', 'Radio', 'Networks']) {
-      expect(screen.queryByRole('group', { name: `Size of ${card}` })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Size of Modes' })).toBeNull()
+    // Now and Radio offer all three; Networks two (#811 line 8).
+    for (const card of ['Now', 'Radio']) {
+      const segs = within(screen.getByRole('group', { name: `Size of ${card}` })).getAllByRole('radio')
+      expect(segs.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal', 'Tall'])
     }
+    const networks = within(screen.getByRole('group', { name: 'Size of Networks' })).getAllByRole('radio')
+    expect(networks.map((r) => r.closest('label')!.textContent)).toEqual(['Compact', 'Normal'])
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(screen.queryByRole('radio')).toBeNull()
     expect(document.querySelector('[data-card="activity"]')!.textContent).not.toMatch(/Compact|Normal|Tall/)
@@ -1629,7 +1943,7 @@ describe('phone dashboard: card sizes (#811)', () => {
   it('draws Activity Compact and Tall at once, keeping the focus on the chosen segment', () => {
     edit()
     expect(within(activity()).getAllByRole('listitem')).toHaveLength(6)
-    const compact = screen.getByRole('radio', { name: 'Compact' })
+    const compact = seg('Compact')
     compact.focus()
     fireEvent.click(compact)
     expect(sizes()).toEqual({ activity: 'compact' })
@@ -1638,27 +1952,27 @@ describe('phone dashboard: card sizes (#811)', () => {
     expect(within(activity()).queryByTestId('heartbeat')).toBeNull()
     expect(activity().querySelector('.calls-head')).toBeNull()
     expect(within(activity()).getByText('Show all')).toBeInTheDocument()
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Compact' }))
+    expect(document.activeElement).toBe(seg('Compact'))
     // Tall: the heartbeat bar and twice the rows (12 calls in the feed).
-    fireEvent.click(screen.getByRole('radio', { name: 'Tall' }))
+    fireEvent.click(seg('Tall'))
     expect(within(activity()).getAllByRole('listitem')).toHaveLength(12)
     expect(within(activity()).getByTestId('heartbeat')).toBeInTheDocument()
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Tall' }))
+    expect(document.activeElement).toBe(seg('Tall'))
     // Normal is stored as nothing again.
-    fireEvent.click(screen.getByRole('radio', { name: 'Normal' }))
+    fireEvent.click(seg('Normal'))
     expect(window.localStorage.getItem(layoutKey('phone'))).toBeNull()
   })
 
   it('follows a card that a new size moves to the next page, and says the new page count once on Done', () => {
     edit({ pages: [['modes', 'activity'], ['now'], ['radio'], ['networks']], hidden: [], sizes: { activity: 'compact' } })
     expect(screen.getAllByRole('tab')).toHaveLength(4)
-    fireEvent.click(screen.getByRole('radio', { name: 'Tall' }))
+    fireEvent.click(seg('Tall'))
     // Tall takes a page of its own: the next one, shown, with the focus.
     const page = document.querySelector('[data-card="activity"]')!.closest('.pager-page')!
     expect(page).not.toHaveAttribute('inert')
     expect(screen.getAllByRole('tab')).toHaveLength(5)
     expect(screen.getAllByRole('tab')[1]).toHaveAttribute('aria-selected', 'true')
-    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Tall' }))
+    expect(document.activeElement).toBe(seg('Tall'))
     expect(status()).toHaveTextContent('')
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(status()).toHaveTextContent('Dashboard: 5 pages')
@@ -2000,12 +2314,26 @@ describe('pages by height and the tall, wide viewport (decision 81)', () => {
       feed()
       expect(labels()).toHaveLength(3)
       fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
-      fireEvent.click(screen.getByRole('radio', { name: 'Compact' }))
+      fireEvent.click(within(screen.getByRole('group', { name: 'Size of Activity' })).getByRole('radio', { name: 'Compact' }))
       heights.activity = 100
       fireEvent.click(screen.getByRole('button', { name: 'Done' }))
       expect(labels()).toEqual(['Page 1 of 2: Now & Activity', 'Page 2 of 2: Radio & Modes & Networks'])
       const toolbar = within(document.querySelector<HTMLElement>('.dash-toolbar')!)
       expect(toolbar.getByRole('status')).toHaveTextContent('Dashboard: 2 pages')
+    })
+
+    it('drops the Compact Now card’s health line while it says OK, never a problem (#811 line 2)', () => {
+      mockViewport(390)
+      window.localStorage.setItem(
+        layoutKey('phone'),
+        JSON.stringify({ pages: [['now'], ['activity'], ['radio'], ['modes', 'networks']], hidden: [], sizes: { now: 'compact' } }),
+      )
+      render(<App />)
+      feed()
+      expect(screen.getByRole('region', { name: 'Now' })).toBeInTheDocument()
+      expect(screen.queryByTestId('health-line')).toBeNull()
+      act(() => feed({ ...SNAP, modem_open: false }))
+      expect(screen.getByTestId('health-line')).toHaveTextContent('Modem · Closed')
     })
 
     it('measures again when a card is opened from its fold', async () => {

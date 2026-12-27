@@ -2,10 +2,11 @@
 # Unit tests for the repo's shell scripts: the container helpers in
 # rootfs/usr/local/lib/ferrospot/, the mosquitto s6 run script,
 # scripts/upstream-refs.sh, scripts/gha-cache-prune.sh (stub gh),
-# scripts/ci-changes.sh and
+# scripts/ci-changes.sh, scripts/ci-ok.sh and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
-# this repo's own img/screenshots/captured/ entries).
+# this repo's own img/screenshots/captured/ entries), and runs
+# scripts/decisions.mjs --check on this repo's docs/decisions/ (#814).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
 # /run/ferrospot, /usr/share/ferrospot, /usr/local/lib/ferrospot) point into
@@ -1102,11 +1103,14 @@ expect "says nothing" [ ! -s "$out" ]
 
 prune() {
 	# gh stub: `cache list` prints $CACHES, `pr view <n>` answers OPEN for the
-	# PRs in $OPEN_PRS, `cache delete` logs the id.
+	# PRs in $OPEN_PRS, `cache delete` logs the id, or fails like gh for the
+	# ids in $GONE (already deleted) and $DENIED (any other error).
 	stub gh 'case "$1 $2" in
 "cache list") printf "%s\n" "$CACHES" ;;
 "pr view") echo "$3" >> "$PR_LOG"; case " $OPEN_PRS " in *" $3 "*) echo OPEN ;; *) echo MERGED ;; esac ;;
-"cache delete") echo "$3" >> "$DEL_LOG" ;;
+"cache delete") case " ${GONE:-} " in *" $3 "*) echo "X Could not find a cache matching $3 in $5" >&2; exit 1 ;; esac
+	case " ${DENIED:-} " in *" $3 "*) echo "HTTP 403: Resource not accessible by integration" >&2; exit 1 ;; esac
+	echo "$3" >> "$DEL_LOG" ;;
 *) exit 9 ;;
 esac'
 	echo "$root/scripts/gha-cache-prune.sh"
@@ -1132,6 +1136,32 @@ run env CACHES="$caches" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1
 expect "exits 0" status_is 0
 expect "no delete" [ ! -e "$sb/del" ]
 expect "lists what it would delete" has "$out" "would delete cache 3 (refs/pull/8/merge, 50 bytes)"
+
+begin "gha-cache-prune: a cache listed twice is deleted once"
+# The list is paged; caches created while it is read shift the pages, so one
+# id can come back twice (run 52100434696).
+s=$(prune)
+run env CACHES="2 refs/pull/7/merge 1048576
+3 refs/pull/7/merge 50
+2 refs/pull/7/merge 1048576" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "deleted each id once" [ "$(tr '\n' ' ' < "$sb/del")" = "2 3 " ]
+expect "summary counts it once" has "$out" "closed-PR caches: 2 (1 MiB); kept: 0"
+
+begin "gha-cache-prune: a cache already gone is not an error"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" GONE="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "goes on to the next cache" [ "$(tr '\n' ' ' < "$sb/del")" = "4 " ]
+expect "says it was gone" has "$out" "cache 2 (refs/pull/7/merge) already gone"
+expect "summary counts only what it deleted" has "$out" "closed-PR caches: 1 (1 MiB); kept: 3"
+
+begin "gha-cache-prune: any other delete error fails the run"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" DENIED="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 1" status_is 1
+expect "shows gh's error" has "$out" "HTTP 403"
+expect "stops there" [ ! -e "$sb/del" ]
 
 begin "gha-cache-prune: odd PR ref"
 s=$(prune)
@@ -1185,6 +1215,98 @@ changes "nothing to compare" ''
 expect "exits 0" status_is 0
 expect "runs everything" has "$out" "code=true"
 expect "with UX" has "$out" "ux=true"
+
+# --- scripts/ci-ok.sh ----------------------------------------------------
+
+# ciok <name> <event> <code> <ux> <job=result>...
+ciok() {
+	begin "ci-ok: $1"
+	rc=0
+	ev=$2 co=$3 u=$4
+	shift 4
+	EVENT=$ev CODE=$co UX=$u sh "$root/scripts/ci-ok.sh" "$@" >"$out" 2>&1 || rc=$?
+}
+always="changes=success lint-misc=success gitleaks=success"
+built="rust=success cargo-deny=success web=success diff-coverage=success image=success image-smoke=success"
+unbuilt="rust=skipped cargo-deny=skipped web=skipped diff-coverage=skipped image=skipped image-smoke=skipped"
+
+# $always and friends are word lists on purpose.
+# shellcheck disable=SC2086
+{
+	ciok "a pull request with everything green" pull_request true true $always $built ux=success
+	expect "passes" status_is 0
+	expect "says so" has "$out" "CI OK: passed"
+
+	ciok "a failed UX suite fails the pull request" pull_request true true $always $built ux=failure
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: failure -> fail"
+
+	ciok "a cancelled UX suite fails" pull_request true true $always $built ux=cancelled
+	expect "fails" status_is 1
+
+	ciok "UX skipped though its inputs changed (the image job passed)" pull_request true true $always $built ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: skipped -> fail"
+
+	ciok "UX skipped because its inputs didn't change" pull_request true false $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (its inputs didn't change)"
+
+	ciok "docs-only fast path" pull_request false false $always $unbuilt ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "rust: skipped -> ok (docs-only fast path)"
+
+	ciok "a code job skipped on a code change" pull_request true false $always \
+		rust=skipped cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "rust: skipped -> fail"
+
+	ciok "the merge queue runs no UX suite" merge_group true true $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (pull requests only)"
+
+	ciok "a push to main" push true true $always $built ux=skipped
+	expect "passes" status_is 0
+
+	ciok "a failed job in the merge queue" merge_group true true $always \
+		rust=failure cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+
+	ciok "the changes job failed, so nothing ran" pull_request "" "" \
+		changes=failure lint-misc=success gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "the UX skip doesn't pass without the outputs" has "$out" "ux: skipped -> fail"
+	expect "nor does a code job's" has "$out" "rust: skipped -> fail"
+
+	ciok "a job that always runs was skipped" pull_request false false \
+		changes=success lint-misc=skipped gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "lint-misc: skipped -> fail"
+
+	ciok "no event name" "" true true $always $built ux=skipped
+	expect "fails: an unknown event is treated as a pull request" status_is 1
+
+	ciok "a result GitHub doesn't have" pull_request true true $always $built ux=neutral
+	expect "fails" status_is 1
+
+	ciok "an argument without a result" pull_request true true $always ux=
+	expect "exits 2" status_is 2
+	expect "says which" has "$out" "not a job=result argument: ux="
+}
+
+begin "ci-ok: no arguments"
+run sh "$root/scripts/ci-ok.sh"
+expect "exits 2" status_is 2
+expect "prints the usage" has "$out" "Usage:"
+
+# The workflow hands ci-ok.sh every job CI OK waits for: a job added to
+# `needs` without a result argument would never be checked.
+begin "ci-ok: ci.yml passes every needed job"
+needs=$(sed -n '/^  ci-ok:/,$p' "$root/.github/workflows/ci.yml" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n')
+expect "found the needs list" test -n "$needs"
+for job in $needs; do
+	expect "$job" has "$root/.github/workflows/ci.yml" "$job=\${{ needs.$job.result }}"
+done
 
 # --- scripts/upstream-refs.sh -------------------------------------------
 
@@ -1532,6 +1654,15 @@ expect "no captured/ folder exits 1" status_is 1
 begin "captured: this repo's entries pass --check"
 run sh "$root/scripts/captured.sh" --check
 expect "exits 0" status_is 0
+
+# --- docs/decisions/ (#814) -------------------------------------------------
+# The Lint job runs this file on every pull request, docs-only ones included,
+# so a decision taken twice is caught before it merges. scripts/decisions.mjs
+# has its own unit tests (node --test scripts/).
+begin "decisions: this repo's decision files pass --check"
+run node "$root/scripts/decisions.mjs" --check
+expect "exits 0" status_is 0
+expect "names the next free number" has "$out" "The next decision number is"
 
 echo "shell-tests: $((checks - failures))/$checks checks passed"
 [ "$failures" -eq 0 ]

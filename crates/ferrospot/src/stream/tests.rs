@@ -183,6 +183,7 @@ fn calls_that_appear_ended_or_change_later_are_sent_too() {
         rssi_dbm: None,
         state: "end".into(),
         late_entry: false,
+        to_name: None,
         position: None,
     };
     after.last_heard.push_front(call.clone());
@@ -253,6 +254,25 @@ fn under_voltage_is_a_health_event() {
     );
     let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
     assert_eq!(data["health"]["under_voltage"], "seen");
+    assert!(data["health"].get("default_layout").is_none());
+
+    // A default layout file that isn't used (#426 part B6b): one event when
+    // it changes, kept in later ones and in the snapshot, gone once fixed.
+    let bad = json!({ "problem": "damaged", "path": "/config/layout.json" });
+    hub.set_default_layout(Some(bad.clone()));
+    hub.set_default_layout(Some(bad.clone()));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["default_layout"], bad);
+    assert_eq!(events[0].1["under_voltage"], "seen");
+    let (_, data) = hub.snapshot(
+        &Snapshot::default(),
+        Topics::parse(None).expect("default topics"),
+    );
+    let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
+    assert_eq!(data["health"]["default_layout"], bad);
+    hub.set_default_layout(None);
+    assert!(drain(&mut rx)[0].1.get("default_layout").is_none());
 }
 
 #[test]
@@ -425,6 +445,7 @@ fn long_call(i: usize) -> crate::feed::Call {
         rssi_dbm: Some(-50),
         state: "end".into(),
         late_entry: false,
+        to_name: None,
         position: None,
     }
 }

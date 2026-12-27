@@ -119,6 +119,24 @@
       },
       "type": "object"
     },
+    "Dashboard": {
+      "additionalProperties": false,
+      "description": "The web dashboard's settings (`[dashboard]`, #426 part B6).",
+      "properties": {
+        "default_layout": {
+          "description": "The station's default layout: an absolute path to a file made with\n*Export layout* (or a bare layout document), read at startup and\nafter each apply. A default an admin sets in the web app comes first;\na file that can't be used never stops the hotspot: the built-in\nlayout is used instead. Not set: the built-in layout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "disable_user_layouts": {
+          "description": "Enforce the station default (#426 part B6c): everyone sees it, and\nonly an admin may change the layout, which changes the default.\nUsers' own layouts are kept, unused, and come back when this goes\noff. Off when not set: everyone may make their own.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "Display": {
       "description": "A status display (decision 28): MMDVM-Display shows the idle screen and\nevery call, reading MMDVM-Host's events from MQTT.\n\n`none` (the default) leaves the `mmdvm-display` service idle. `oled` drives\na 128x64 I2C OLED on `/dev/i2c-1` in the container, at address 0x3C. The\ncontainer needs that device and the host's `i2c` group (see\ndocs/host-prep.md).",
       "oneOf": [
@@ -733,7 +751,8 @@
         "own": {
           "$ref": "#/$defs/OwnEntries",
           "default": {
-            "m17": []
+            "m17": [],
+            "ysf": []
           }
         },
         "reflectors": {
@@ -1194,6 +1213,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "ysf": {
+          "default": [],
+          "description": "Your own YSF reflectors, one `NAME ADDRESS PORT` line each, such as\n`US-MyRoom ysf.example.org 42000`. The name is the one YSFGateway\nshows (two letters, `-`, then letters, digits, `-` or `_`, 16\ncharacters at most), which replaces the listed reflector of that\nname or adds one; or a listed reflector's 5-digit ID, which replaces\nit. The address is an IPv4 or IPv6 address or a hostname, looked up\nwhen the hotspot builds the list. Blank lines and lines starting\nwith `#` are ignored. At most 200 lines.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1204,7 +1231,7 @@
       "properties": {
         "allow_local": {
           "default": false,
-          "description": "Whether the download may go to an address on your own network, for a\ngenerator or mirror you run yourself. `false` (also when left out):\npublic addresses only. `true`: a private network address is allowed\ntoo (`10.x`, `172.16`-`31.x`, `192.168.x`, `fc00::/7`, and carrier\nNAT's `100.64`-`127.x`). Either way, this machine itself, link-local\nand cloud metadata addresses are refused. It applies to a `url`\nother than the default (`docs/hostfiles.md`, \"A source of your\nown\").",
+          "description": "Whether the download may go to an address on your own network, for a\ngenerator or mirror you run yourself. `false` (also when left out):\npublic addresses only. `true`: a private network address is allowed\ntoo (`10.x`, `172.16`-`31.x`, `192.168.x`, `fc00::/7`, and carrier\nNAT's `100.64`-`127.x`). Either way, this machine itself, link-local\nand cloud metadata addresses are refused. It applies to a `url`\nother than the default (`docs/hostfiles.md`, \"A source of your\nown\"). It also decides whether a reflector in the lists may have an\naddress on your own network: only with `true`.",
           "type": "boolean"
         },
         "enabled": {
@@ -1509,6 +1536,10 @@
       },
       "description": "Sign-in and who may look without it (`[auth]`)."
     },
+    "dashboard": {
+      "$ref": "#/$defs/Dashboard",
+      "description": "The web dashboard (`[dashboard]`, #426)."
+    },
     "display": {
       "$ref": "#/$defs/Display",
       "default": {
@@ -1570,7 +1601,8 @@
           "url": "https://radioid.net/static/user.csv"
         },
         "own": {
-          "m17": []
+          "m17": [],
+          "ysf": []
         },
         "reflectors": {
           "allow_local": false,
