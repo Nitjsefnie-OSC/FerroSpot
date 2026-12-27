@@ -19,6 +19,12 @@ export interface Status {
   tone: Tone
   text: string
   detail?: string
+  /** A settled state in the pending tone (D-Star's *Not linked*, #634): not
+   * busy, and the status bar counts it as normal. */
+  settled?: boolean
+  /** A name off the air in `text` or `detail` (a reflector), kept out of
+   * translation. */
+  name?: string
 }
 
 /** System health's *Power* row (#443): only once the Pi reported
@@ -32,6 +38,25 @@ export function powerRows(health: Load<Health>): [string, Status, string][] {
       'power',
     ],
   ]
+}
+
+const LAYOUT_REASONS = {
+  not_found: 'status.defaultLayout.notFound',
+  unreadable: 'status.defaultLayout.unreadable',
+  not_layout: 'status.defaultLayout.notLayout',
+  newer: 'status.defaultLayout.newer',
+  damaged: 'status.defaultLayout.damaged',
+} as const
+
+/** System health's *Default layout* row (#426 part B6b): only while the
+ * config names a layout file that isn't used; the path for signed-in eyes. */
+export function defaultLayoutRows(health: Load<Health>): [string, Status, string][] {
+  const bad = health.state === 'ok' ? health.data.default_layout : undefined
+  const key = bad && Object.hasOwn(LAYOUT_REASONS, bad.problem) ? LAYOUT_REASONS[bad.problem] : undefined
+  if (!bad || !key) return []
+  const reason = t(key)
+  const detail = bad.path ? t('status.defaultLayout.detail', { path: bad.path, reason }) : t('status.defaultLayout.detailViewer', { reason })
+  return [[t('status.defaultLayout.label'), { tone: 'warn', text: t('status.defaultLayout.notUsed'), detail }, 'default-layout']]
 }
 
 export function healthStatus(health: Load<Health>): Status {

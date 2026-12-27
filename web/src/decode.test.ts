@@ -358,6 +358,12 @@ describe('REST decoders', () => {
       status: 'ok',
       version: '0.1.0',
     })
+    // A configured default layout that isn't used (#426 part B6b); an
+    // unknown reason, or no object, says nothing.
+    const h = (default_layout: unknown) => decodeHealth({ status: 'ok', version: '0.1.0', default_layout })
+    expect(h({ problem: 'newer', path: '/config/layout.json' }).default_layout).toEqual({ problem: 'newer', path: '/config/layout.json' })
+    expect(h({ problem: 'damaged', path: 7 }).default_layout).toEqual({ problem: 'damaged' })
+    for (const bad of [{ problem: 'gone' }, 'damaged', null]) expect(h(bad).default_layout).toBeUndefined()
     expect(() => decodeHealth('ok')).toThrow(DecodeError)
     expect(
       decodeHeartbeat({ interval_ms: 5000, server_ms: 1797654634623, version: '0.1.0' }),
@@ -432,6 +438,25 @@ describe('config status diagnostics (#120)', () => {
     // Text in a mistake is cleaned like any other text from the server.
     const c = decodeConfigStatus(status({ errors: [{ ...DIAG, message: 'bad\u202e\nvalue' }] }))
     expect(c.errors?.[0]?.message).toBe('bad value')
+  })
+
+  it('reads the line of a host-file list of your own next to the message (#740)', () => {
+    const own = { path: 'hostfiles.own.m17', message: 'line 3: M17-SEC is already on line 1', kind: 'invalid_value' }
+    const lines = [
+      { kind: 'repeat', line: 3, value: 'M17-SEC', other_line: 1 },
+      { kind: 'shape', line: 2 },
+      { kind: 'too_many', count: 200 },
+      // A kind from a newer hotspot is kept: the page falls back to the message.
+      { kind: 'number', line: 4, value: 'x' },
+    ]
+    const errors = lines.map((list_line) => ({ ...own, list_line }))
+    expect(decodeConfigStatus(status({ errors })).errors).toEqual(errors)
+    // Text from the list is cleaned and bounded like any other.
+    const odd = decodeConfigStatus(status({ errors: [{ ...own, list_line: { kind: 'name', line: 1, value: 'a\u202eb' } }] }))
+    expect(odd.errors?.[0]?.list_line?.value).toBe('ab')
+    for (const bad of [{ line: 1 }, { kind: 'name', line: -1 }, { kind: 'name', value: 5 }, 'name']) {
+      expect(() => decodeConfigStatus(status({ errors: [{ ...own, list_line: bad }] }))).toThrow()
+    }
   })
 
   it('takes exactly MAX_DIAGNOSTICS mistakes and rejects more', () => {

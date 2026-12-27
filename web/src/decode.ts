@@ -5,6 +5,7 @@
 // Hand-written rather than a schema library to keep the bundle small (NFR-1).
 import type {
   ConfigDiagnostic,
+  ListLine,
   ConfigStatus,
   ConfigWarning,
   Health,
@@ -18,6 +19,8 @@ import type {
   Capability,
   DmrMaster,
   DmrSettings,
+  DstarAttempt,
+  DstarGateway,
   DstarIgnored,
   DstarLink,
   DstarStation,
@@ -267,6 +270,21 @@ const dstarLinkDecoder = object<DstarLink>({
   outgoing: bool,
 })
 
+/** Milliseconds since the epoch that a `Date` can hold (at most 8.64e15),
+ * so `toISOString()` on it can't throw. */
+const epochMs: Decoder<number> = (v, path) => {
+  const ms = count(v, path)
+  if (ms > 8.64e15) throw new DecodeError(path, 'a time a date can hold')
+  return ms
+}
+
+/** `DStarGateway`'s REF state and last link attempt (#634). */
+const dstarGatewayDecoder = object<DstarGateway>({
+  ref_hosts: optional(count),
+  dplus_reply: optional(text(8)),
+  last_attempt: optional(object<DstarAttempt>({ reflector: text(16), result: text(16), at_ms: epochMs })),
+})
+
 /** A D-Star field exactly as the radio sent it (#633): spaces are the
  * point, so not `text()`, which folds and trims them. Printable ASCII, at
  * most 8; anything else is left out rather than shown changed. */
@@ -393,6 +411,7 @@ const snapshotDecoder = object<Snapshot>({
   ysf_gateway: optional(ysfGatewayDecoder),
   m17_gateway: optional(m17GatewayDecoder),
   dstar_links: optional(array(dstarLinkDecoder, MAX_DSTAR_LINKS)),
+  dstar_gateway: optional(dstarGatewayDecoder),
   dstar_ignored: dstarIgnored,
   radio: optional(radioDecoder),
   modes: optional(record(modeStateDecoder, MAX_MODES)),
@@ -412,7 +431,18 @@ const snapshotDecoder = object<Snapshot>({
  * health answer. */
 const underVoltage: Decoder<Health['under_voltage']> = (v) => (v === 'ok' || v === 'seen' ? v : undefined)
 
-const healthDecoder = object<Health>({ status: text(), version: text(), under_voltage: underVoltage })
+const LAYOUT_PROBLEMS: readonly unknown[] = ['not_found', 'unreadable', 'not_layout', 'newer', 'damaged']
+
+/** A configured default layout file that isn't used (#426 part B6b); a
+ * reason this build doesn't know is no row. */
+const defaultLayout: Decoder<Health['default_layout']> = (v) => {
+  const o = (typeof v === 'object' && v) as { problem?: unknown; path?: unknown } | false
+  if (!o || !LAYOUT_PROBLEMS.includes(o.problem)) return undefined
+  const problem = o.problem as NonNullable<Health['default_layout']>['problem']
+  return typeof o.path === 'string' ? { problem, path: o.path } : { problem }
+}
+
+const healthDecoder = object<Health>({ status: text(), version: text(), under_voltage: underVoltage, default_layout: defaultLayout })
 
 const heartbeatDecoder = object<Heartbeat>({ interval_ms: count, server_ms: count, version: text() })
 
@@ -430,6 +460,15 @@ export const diagnosticDecoder = object<ConfigDiagnostic>({
   column: optional(count),
   excerpt: optional(text()),
   hint: optional(text(300)),
+  list_line: optional(
+    object<ListLine>({
+      kind: text(16),
+      line: optional(count),
+      value: optional(text(200)),
+      other_line: optional(count),
+      count: optional(count),
+    }),
+  ),
 })
 
 /** `ValidationError` from `validate::warnings`: a path and a message. */
