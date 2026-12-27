@@ -139,7 +139,14 @@ image_gzip_bytes_armv7 = 48593101
 # never on a page load. No dependency added. Main measured 270938 here (8.4 %
 # over the old value); with the manifest, measured locally with
 # `scripts/size-check.sh web web/dist`: 305384.
-web_gzip_bytes = 305384
+# Raised by #811 part B (PR #831, card sizes on the phone pager): the size
+# control, Activity's and Satellites' Compact and Tall, and five English
+# messages, about 0.8 KB gzip. Main plus part A (#812) measured 327.3 KiB
+# in CI, 9.7 % over the old value (main's growth since the manifest raise,
+# not broken down here); this PR took it to 10.0 %.
+# No dependency added. Measured locally with `scripts/size-check.sh web
+# web/dist` on the PR's head, the same as CI's 328.1 KiB: 335973.
+web_gzip_bytes = 335973
 # Translations (docs/i18n.md, decision 75): each web/src/i18n/<lang>.json is
 # its own chunk, assets/i18n-<lang>-<hash>.js, loaded only when that
 # language is shown. They are left out of web_gzip_bytes, so a new language

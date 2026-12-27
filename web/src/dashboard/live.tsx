@@ -39,23 +39,23 @@ const STATION = feedSlice('station')
  * gone quiet past two heartbeats (#187), once there are values to call stale. */
 const useStale = (hasSnapshot: boolean) => useNotLive() && hasSnapshot
 
-function LiveNow({ variant }: { variant: Variant }) {
+function LiveNow({ variant, size }: { variant: Variant; size?: CardSize }) {
   const feed = useFeedSlice(NOW)
   const stale = useStale(feed.snapshot !== undefined)
   return (
     <TileBoundary title="Now" resetKey={feed.snapshot}>
-      <NowCard feed={feed} variant={variant} stale={stale} />
+      <NowCard feed={feed} variant={variant} size={size} stale={stale} />
     </TileBoundary>
   )
 }
 
-function LiveActivity({ variant }: { variant: Variant }) {
+function LiveActivity({ variant, size }: { variant: Variant; size?: CardSize }) {
   const feed = useFeedSlice(ACTIVITY)
   const { calls: history, knownSince, counts } = useCallHistory()
   const stale = useStale(feed.snapshot !== undefined)
   return (
     <TileBoundary title="Activity" className="activity" resetKey={feed.snapshot}>
-      <ActivityCard feed={feed} variant={variant} stale={stale} history={history} knownSince={knownSince} counts={counts} />
+      <ActivityCard feed={feed} variant={variant} size={size} stale={stale} history={history} knownSince={knownSince} counts={counts} />
     </TileBoundary>
   )
 }
@@ -70,33 +70,33 @@ function LiveModes({ variant }: { variant: Variant }) {
   )
 }
 
-function LiveRadio({ variant }: { variant: Variant }) {
+function LiveRadio({ variant, size }: { variant: Variant; size?: CardSize }) {
   const feed = useFeedSlice(RADIO)
   const stale = useStale(feed.snapshot !== undefined)
   return (
     <TileBoundary title="Radio" resetKey={feed.snapshot}>
-      <RadioCard feed={feed} variant={variant} stale={stale} />
+      <RadioCard feed={feed} variant={variant} size={size} stale={stale} />
     </TileBoundary>
   )
 }
 
-function LiveNetworks({ variant }: { variant: Variant }) {
+function LiveNetworks({ variant, size }: { variant: Variant; size?: CardSize }) {
   const feed = useFeedSlice(NETWORKS)
   const stale = useStale(feed.snapshot !== undefined)
   const noReply = useNoReply()
   return (
     <TileBoundary title="Networks" resetKey={feed.snapshot}>
-      <NetworksCard feed={feed} variant={variant} stale={stale} noReply={noReply} />
+      <NetworksCard feed={feed} variant={variant} size={size} stale={stale} noReply={noReply} />
     </TileBoundary>
   )
 }
 
-function LiveServices() {
+function LiveServices({ size }: { size?: CardSize }) {
   const { snapshot } = useFeedSlice(SERVICES)
   const stale = useStale(snapshot !== undefined)
   return (
     <TileBoundary title="Services" resetKey={snapshot}>
-      <ServicesCard snapshot={snapshot} stale={stale} />
+      <ServicesCard snapshot={snapshot} size={size} stale={stale} />
     </TileBoundary>
   )
 }
@@ -137,28 +137,27 @@ function ViewerHealth() {
 const LiveSatellites = lazyPage(() => import('../gps/SatellitesCard.tsx'))
 
 /** Card `id` in `variant`, with its data. `size` is its height on the pager
- * (#811); every card draws Normal until #811 parts B and C give them their
- * Compact and Tall content. */
-export function LiveCard({ id, variant }: { id: CardId; variant: Variant; size?: CardSize }) {
+ * (#811), drawn by the cards that offer sizes (`CARDS` in layout.ts). */
+export function LiveCard({ id, variant, size }: { id: CardId; variant: Variant; size?: CardSize }) {
   switch (id) {
     case 'now':
-      return <LiveNow variant={variant} />
+      return <LiveNow variant={variant} size={size} />
     case 'activity':
-      return <LiveActivity variant={variant} />
+      return <LiveActivity variant={variant} size={size} />
     case 'modes':
       return <LiveModes variant={variant} />
     case 'radio':
-      return <LiveRadio variant={variant} />
+      return <LiveRadio variant={variant} size={size} />
     case 'networks':
-      return <LiveNetworks variant={variant} />
+      return <LiveNetworks variant={variant} size={size} />
     case 'services':
-      return <LiveServices />
+      return <LiveServices size={size} />
     case 'health':
       return <LiveHealth />
     case 'satellites':
       return (
         <Suspense fallback={null}>
-          <LiveSatellites />
+          <LiveSatellites size={size} />
         </Suspense>
       )
   }

@@ -45,8 +45,9 @@ export interface CardSpec {
   variants: { phone: Variant | null; tablet: Variant | null; desktop: Variant }
   /** Share of a phone page it takes (a page holds PAGE_CAPACITY). */
   phoneSize: number
-  /** The sizes it offers on the pager besides Normal (#811). The cards
-   * still draw Normal at every size until #811 parts B and C. */
+  /** The sizes it offers on the pager besides Normal (#811), each drawn by
+   * the card (dashboard/live.tsx). A card that offers none has no size
+   * control. */
   sizes?: readonly Exclude<CardSize, 'normal'>[]
   /** An optional card: shown only while `needs` holds. While it doesn't,
    * the card isn't drawn or offered and keeps its place in the layout, and
