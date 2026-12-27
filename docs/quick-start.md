@@ -282,6 +282,41 @@ startup = "US-KCWide"       # <country>-<name> from YSFHosts.json, or an FCS roo
 Every setting and its limits: README, *Configuration*, and the JSON Schema
 at `GET /api/v1/config/schema`.
 
+**Optional: a dashboard layout for a new hotspot.** On a hotspot laid out
+the way you like, use *Edit layout* → *Layout options* → *Export the
+default* (or *Export layout*). Put that file next to the config and name
+it in `[dashboard]`, so everyone who hasn't made their own layout starts
+with it (docs/ux.md, *The default from the config file*):
+
+```toml
+[dashboard]
+default_layout = "/config/layout.json"   # ~/ferrospot/config/layout.json on the host
+disable_user_layouts = false              # true: everyone sees this layout
+```
+
+With `disable_user_layouts = true` the default is enforced: nobody but an
+admin can change the layout, and an admin's edits change the default.
+People's own layouts are kept and come back when it's off again (docs/ux.md,
+*Enforced layout*). Off when not set.
+
+With cloud-init, add the file to `write_files` next to `ferrospot.toml`
+(the path is the host's; the container sees `/config/layout.json`). The
+`chown` below then hands it to the container with the config:
+
+```yaml
+write_files:
+  - path: /home/ferrospot/ferrospot/config/layout.json
+    owner: ferrospot:ferrospot
+    permissions: "0644"
+    defer: true
+    content: |
+      {"kind": "ferrospot-layout", "layout": {"version": 2, "phone": null}}
+```
+
+A file the hotspot can't use doesn't stop it: System health shows
+*Default layout · Not used* with the reason, and the built-in layout is
+used.
+
 Then hand the directories to the container's user. After this, edit the file
 with `podman unshare nano ~/ferrospot/config/ferrospot.toml`:
 
@@ -695,6 +730,7 @@ check: keep the `AutoUpdate=registry` in your drop-in until you replace it
 | Path | What | Secret |
 |---|---|---|
 | `ferrospot/config/ferrospot.toml` (mode 600) | Your configuration | yes: the network passwords |
+| `ferrospot/config/layout.json` | The dashboard's default layout, if `[dashboard] default_layout` names it | no |
 | `ferrospot/data/secrets/` (mode 600 files) | Admin accounts (`accounts.json`) and the internal broker passwords | yes |
 | `ferrospot/data/tls/` | The self-signed HTTPS key, if you use one | yes |
 | `.config/containers/systemd/` | The quadlet and your drop-ins | no |

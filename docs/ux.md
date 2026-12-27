@@ -157,7 +157,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
    apply; nothing is half-applied. A page's *Edit* opens its settings
    page. With mistakes, no *Apply*: a list, each with *Fix on <step>* (or
    *Fix in Settings* for a setting no step shows), also after a refused
-   apply.
+   apply. Once the apply succeeds, the end of setup: the result, then
+   [*Program your radio*](#program-your-radio) (the Radio card's button and
+   sheet, once the hotspot has reported its frequencies; #439) and *Done*,
+   which opens the dashboard.
 
 - **Stepper:** a numbered list of the four steps as buttons, any of them
   reachable at any time; the current one is bold with a filled number and
@@ -192,9 +195,10 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
   and column. A viewer is never sent, and sees the first-start card's viewer
   text instead. System's *Station setup* card has *Run setup again*.
 - **Not yet** (#127 parts C to E): probing the modem, network checks and help,
-  *Program your radio*, the parrot test and the verdict.
-- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`
-  and `station-setup-mistake-*` (a mistake sent back to Station).
+  the parrot test and the verdict.
+- Screenshots: `station-setup-<step>-<desktop|mobile>-<light|dark>.png`,
+  `station-setup-mistake-*` (a mistake sent back to Station) and
+  `station-setup-applied-*` (the end, after the apply).
 
 ### System sections
 
@@ -273,7 +277,7 @@ Screenshots: `img/screenshots/logs-desktop.png`, `logs-dark-desktop.png`,
 | Width | Pattern |
 |---|---|
 | ≥ 1024 px | **Left sidebar**, 220 px, icon and label for each section. Collapses to a 64 px icon rail (choice saved per device). Settings sits at the bottom, apart from the operating sections. Under it the foot has three word rows, *Display settings* (sliders icon), *About* (info icon) and *Sign out*, then one row of two icon buttons: *Appearance* at the inline start, *Collapse sidebar* at the inline end (#130; six equal rows gave two rarely used toggles the weight of navigation). The brand row at the top is as tall as the status bar and has its bottom edge, so one line runs the full window width under the bar. |
-| 600–1023 px | **Icon rail** (64 px), labels as tooltips. The Appearance button sits under *Sign out*; the rail has no Collapse button. The collapsed sidebar stacks the two, one per row. |
+| 600–1023 px | **Icon rail** (64 px), labels as tooltips. The Appearance button sits under *Sign out*; the rail has no Collapse button. The collapsed sidebar stacks the two, one per row. When its items are taller than the screen (a phone held sideways), the rail scrolls by itself, still 64 px wide and without a scroll bar, so *Settings*, *Display settings*, *About*, *Sign out* and *Appearance* stay in reach; only then, as a rail that scrolls clips the tooltips beside it (#713). |
 | < 600 px | **Bottom tab bar** with the five sections, icon above a short label, 48 px or more per target. The current tab has the accent colour and a 2 px accent bar, 24 px wide, on its top edge, so the place doesn't rest on colour alone (#130); the bar is a border, which forced colours keep, and it never animates. The sidebar is not shown. |
 
 Bottom tabs switch sections; on the dashboard, a horizontal swipe switches
@@ -332,7 +336,10 @@ start it only from an overscroll of the document at its top.
   edge, the document has nothing to scroll, and a downward pull at its top
   reaches the browser. Sideways
   swipes still turn the pages (`overscroll-behavior-x: contain` on the
-  track only), with the margins kept for the browser's back-swipe.
+  track only), with the margins kept for the browser's back-swipe. Not in
+  the short class (#713, see [Small screens](#small-screens-curate-then-page)):
+  there the document scrolls the page shown, and the pull reaches the
+  browser from the document's top.
 - **Tiles scroll within the tile (decision 90, #459):** on the pager every
   card is bounded (its packed height plus the room free at the foot of its
   column, at most the page), and content that outgrows it (the Satellite
@@ -350,7 +357,9 @@ start it only from an overscroll of the document at its top.
   while it is looked at (`tile-scroll.e2e.ts`).
 - **Nothing between the page and the document** sets
   `overscroll-behavior-y` or a `touch-action` that stops a vertical pan;
-  `touch-action: none` is on the edit mode's drag handles only. The
+  `touch-action: none` is set only on the desktop grid's move and resize
+  handles in edit mode (#426), so a finger on a handle drags the card and
+  anywhere else scrolls the page. The
   exceptions keep a nested scroll that is essential and contain it, so a
   pull inside them never refreshes: sheets and the palette (the backdrop,
   the sheet body and the palette list), the Logs viewer (it follows the
@@ -409,9 +418,9 @@ clock.
   so nothing is cached beyond the usual HTTP rules: the manifest and its
   icons are unhashed `web/public` files, served `no-cache` like the favicon.
   Like every file outside `/api` they load without a session, also with the
-  anonymous view off (a browser fetches the manifest without the cookie). A hotspot that can't be reached shows the
-  browser's own error, not stale data. No `orientation`: both work (WCAG
-  1.3.4).
+  anonymous view off (a browser fetches the manifest without the cookie). A
+  hotspot that can't be reached shows the browser's own error, not stale
+  data. No `orientation`: both work (WCAG 1.3.4).
 - **It works under a base path:** `start_url`, `scope` and the icon paths
   are relative, so they resolve against the manifest's own URL, and the
   server rebases its `<link rel="manifest">` like every root path in
@@ -779,22 +788,30 @@ A grid of **cards** the user can rearrange, hide and restore. The page has
 no visible title (the sidebar already says where you are) but keeps its
 `h1` for screen readers, visually hidden (#130, decision 54). "Edit layout"
 is an icon button (a pencil, not the Dashboard tab's grid; its name and
-tooltip are *Edit layout*, and it reads *Done* while editing) that
-toggles drag handles and keyboard Move up/down, and "Reset layout" (shown
-while editing) restores the
+tooltip are *Edit layout*, and it reads *Done* while editing, with no
+pressed state: a toggle keeps one name, and with both a screen reader says
+"Done, selected") that
+toggles the edit bars (on the desktop grid a card's move handle, *Fit to
+content*, *Position and size* and Hide, with a resize handle in its corner:
+see [the desktop grid](#the-desktop-grid); on the pager Move up/down and
+Hide), and
+"Reset layout" (shown while editing) restores the
 default. While editing, **Add card** lists the hidden cards to show again
 ("Show Radio"; a screen reader hears "Radio added to the dashboard"). *Show X*
 hands its keyboard focus on to the next chip, else the previous one, else
-X's *Hide* button, else *Done*; *Hide X* hands it on (#480) to the next
-card's *Hide* button, else the previous card's, else the new *Show X* chip,
-else *Done*. Neither goes to a phone page that isn't shown (inert), and a
+X's *Hide* button, else *Done*. *Hide X* hands it on: on the desktop grid to
+the card's new *Show X* chip, where Enter undoes the hide (#426); on the
+pager (#480) to the next card's *Hide* button, else the previous card's,
+else the new *Show X* chip, else *Done*. Neither goes to a phone page that isn't shown (inert), and a
 polite status line says what happened (*X hidden. Show it again from Add
 card*), cleared when editing ends. In edit mode,
 *Unavailable on this hotspot* names each optional card the hotspot can't show
 now with what to turn on for it ("Satellites: turn on the Satellites card in
-Settings → GPS"). **Optional cards** (#296 part B, `web/src/dashboard/layout.ts`)
+Settings → GPS"); on the desktop grid that is the hidden ones, since a card
+that keeps its slot is named by the quieter *Not shown while their mode is
+off: Satellites* instead (#426), and comes back by itself. **Optional cards** (#296 part B, `web/src/dashboard/layout.ts`)
 declare what they need (today a hotspot feature; later a mode or radio kind).
-While it is missing, the card isn't drawn or loaded and Move up/down step over
+While it is missing, the card isn't drawn or loaded and moves step over
 it, but it **keeps its place** in the layout: when the hotspot offers it again,
 it comes back where it was. A layout saved before an optional card existed gets
 it last. The layout is kept separately per device class (the phone pages and
@@ -818,18 +835,276 @@ a sign-out, a browser holding the last account's layout goes back to the
 station default (a shared tablet doesn't keep showing it), unless that account
 left a change the hotspot never got. Cards this version doesn't know (a card only some stations have,
 or one a later version adds) keep their place in a saved layout; the dashboard
-leaves them out when it draws. On desktop the grid fills as
-many columns of at least 19rem as fit (two at 1024 px), and Activity spans two
-columns. Cards keep their own height and the grid is **packed** (masonry):
-each card goes, in order, into the column that is free highest up, so a
-folded card frees its space and the cards under it move up, with no row as
-tall as its tallest card (`web/src/dashboard/masonry.ts`). The pack runs in a
-ResizeObserver's reports, the first one included, which comes after the browser
-has laid the cards out and before it paints, so the first frame is already
-packed without a forced layout in React's render (#267). Phones and tablets
+leaves them out when it draws. Phones and tablets
 get curated pages instead of the grid squeezed into one column (below).
 
-Default order:
+**Export and import** (#426 part B6, `web/src/dashboard/LayoutOptions.tsx`,
+`layoutFile.ts`). In edit mode, *Layout options* sits between *Reset layout*
+and *Done*. On the desktop it opens a popover under the button, which Escape
+or a click outside closes, with focus going back to the button. On phones and
+tablets it opens the bottom sheet. Its **Your layout** group has two plain
+buttons, with no helper text:
+
+- *Export layout* downloads `ferrospot-layout-YYYY-MM-DD.json` (the local
+  date) at once, and the status line says *Layout exported as {file}*. The
+  file is pretty-printed JSON: `{"kind": "ferrospot-layout", "exported",
+  "ferrospot": <version>, "layout": {…}}`, where `layout` is exactly the body
+  `PUT /api/v1/me/layout` takes, with every device class written (`null` for
+  the built-in one). Signed in, it holds the account's layout with any change
+  not yet sent; signed out, this browser's. Nothing personal goes in it: no
+  user, hotspot or callsign.
+- *Import layout…* opens the file picker, and the chosen file applies at
+  once. The file is checked first, and the layout stays as it was if a check
+  fails:
+  - over 64 KiB, not JSON, or neither the wrapper nor a bare layout document:
+    *This file isn't a FerroSpot layout. Choose a file made with Export
+    layout.*;
+  - a newer layout version: *This layout is from a newer FerroSpot. Update
+    this hotspot, then import it again.*;
+  - anything the server's checks refuse, unknown fields included: *This
+    layout file is damaged, so nothing was imported.*
+
+  The error goes in an alert line, and no text from the file is ever shown. A
+  version 1 file is laid out like a stored one. Only the parts the file has
+  are replaced: a missing device class stays, and one that is `null` goes back
+  to built-in.
+- After an import, *Layout imported* shows with **Undo import**, which takes
+  the focus. Undo puts back the whole layout from before (every class and the
+  folds), says *Import undone* and returns focus to *Layout options*. It's
+  offered until the next layout change or *Done*.
+- An import counts as an edit: it syncs to the account like any change, and a
+  browser stops following the station default.
+
+**This hotspot's default** (#426 part B6, `DefaultOptions.tsx`,
+`layoutDefault.ts`) is a second group in the same popover or sheet. It's
+rendered only for a signed-in session with the `admin` role, never shown
+disabled. It reads the default when it opens, so viewers pay nothing. It
+holds:
+
+- a quiet source line, *Current default: Set here* (an admin set it), *From
+  the config file* followed by the path in the code font (#426 part B6b,
+  below), or *Built-in* (neither). When the config names a file that can't
+  be used and nothing is set here, it says *Current default: Built-in. The
+  config file isn't used: see System health.*, where *System health* closes
+  the popover and scrolls to that card;
+- *Export the default*, which downloads the station default as it stands
+  (the built-in one as all `null`) in the export format, named
+  `ferrospot-default-layout-YYYY-MM-DD.json`;
+- *Use as the default…*, which sends this account's whole layout (every
+  device class and the folds) to `PUT /api/v1/layout/default`;
+- *Reset the default…*, shown only while the source is *Set here*, which
+  sends `DELETE /api/v1/layout/default`, so the config file's layout, or
+  else the built-in one, is the default again.
+
+Both changes ask first in an alert dialog, with the focus on *Cancel*:
+*Use this layout as the hotspot's default?* (everyone who hasn't made their
+own layout sees it at their next load, and layouts people have made stay),
+and *Reset the hotspot's default?* (back to the one in the hotspot's config
+file when that file is usable, else to the built-in layout). Cancel, Escape
+and the action all return the focus to *Layout options*. The status line
+then says *This layout is now the hotspot's default.* or *The default is
+back to the config file.* / *…the built-in layout.*, and a refusal goes in
+the alert line: *Only
+an admin can set the default layout.* (403), *Sign in again to change the
+default.* (401), or *The hotspot didn't save the default. Try again.*
+Neither change touches the admin's own layout or leaves edit mode. Browsers
+that follow the default pick it up at their next load, never mid-session.
+
+The kiosk view has none of this.
+
+**The default from the config file** (#426 part B6b, `layout/file.rs`):
+`[dashboard] default_layout = "/config/layout.json"` names a file made with
+*Export layout* or *Export the default* (a bare layout document works too),
+so a clean deployment starts with a chosen layout. The precedence is: a
+default set here, then the file, then the built-in layout. Users' own
+layouts are never changed by it. The file is read at startup and after each
+apply, with the import's checks (64 KiB at most, a layout of a version this
+build reads, the server's shape check). A file that is missing, can't be
+read, isn't a layout, is from a newer FerroSpot or is damaged never stops the
+hotspot: it logs the path and the reason, uses the next source down, and
+System health shows a warning row, *Default layout · Not used*, whose detail
+is *{path}: {reason}.* signed in, or *The configured default layout:
+{reason}.* for a viewer. A usable file, or no key, shows no row.
+
+**Enforced layout** (#426 part B6c, `[dashboard] disable_user_layouts =
+true`, off when not set): everyone, signed in or not, sees the station
+default (the precedence above) on every device class, folds and card sizes
+included, read from `GET /api/v1/layout/policy` at each load. People's own
+layouts aren't deleted, just not used: the server refuses
+`PUT /api/v1/me/layout` with `403 user_layouts_disabled`, and a viewer's
+own layout is kept aside in the browser. Both come back unchanged when the
+key goes off. Anyone but an admin gets no *Edit layout*: in its place a
+quiet line with a lock, *This hotspot's layout is set by its owner.*, and
+*Export* (named *Export layout*), which downloads the station default.
+Folding a card still works, but isn't kept past the load. An admin keeps
+*Edit layout*, and the toolbar says *You're editing the hotspot's layout.
+Everyone sees your changes.* (*…for narrow windows…* on the narrow grid, in
+place of the narrow-window note). Each edit is saved to the default after
+the same ~1 s pause, never to the admin's own layout, and a failed save
+shows the default's failure line. *Reset layout* and the *Your layout*
+group go; the default's group has *Export the default*, *Import into the
+default…* (*Layout imported. Everyone sees it.*, with *Undo import*) and,
+while it's set here, *Reset the default…*, which then shows the default it
+went back to. A page that loaded before the key went on stops saving at the
+first refusal, without a message, and shows the enforced state at its next
+load.
+
+#### The desktop grid
+
+On desktop the dashboard is a **grid of placed cards** (#426, decision 132,
+`web/src/dashboard/grid/`): every card has a cell `{ x, y, w, h }` in the
+layout, and the page draws it there with CSS `grid-column` and `grid-row`.
+Nothing is measured or repacked to draw the page, so the first frame is the
+final one, and no card moves when a call starts, data arrives or another
+card's content grows.
+
+- **Columns and rows.** 12 fluid columns from 1200 px wide, 8 on a narrow
+  desktop (1024 to 1199 px, and the tall, wide tablet viewport). Rows are
+  `--grid-row` (1.5rem) with the card gap between them. The arrangement is the
+  same at every width. The narrow grid is the wide layout scaled to 8
+  columns (a 6-wide card takes 4, a 3-wide one 2), and a card whose content
+  wraps onto more rows there is taller by that much (*Tall, narrow* below),
+  so the cards under it start lower.
+- **A card lays out by its own width,** not the window's (a container
+  query on its cell): under 20rem (a quarter of the grid up to about
+  1500 px wide) a status row puts the status under its label. In the
+  Networks card the status pill, the only place the card names the
+  reflector, wraps instead of ending in an ellipsis, so the whole name
+  shows at every width.
+- **Width rule** (the maintainer's): cards stacked in the same columns have
+  the same width, and two cards side by side under a wide card fill its
+  width exactly. The station default keeps it:
+
+  | Card | Column | Row | Wide | Tall | Tall, narrow |
+  |---|---|---|---|---|---|
+  | Activity | 1 | 1 | 6 | 17 | 19 |
+  | Now | 7 | 1 | 6 | 13 | 13 |
+  | Radio | 7 | 14 | 6 | 18 | 19 |
+  | Networks | 1 | 18 | 3 | 8 | 9 |
+  | Modes | 4 | 18 | 3 | 8 | 9 |
+  | Services | 1 | 26 | 6 | 13 | 13 |
+  | System health | 7 | 32 | 6 | 9 | 9 |
+  | Satellites (optional) | 1 | 39 | 6 | 19 | 24 |
+
+  The heights are what each card's content takes on the demo hotspot at its
+  default width (Now with a call on air; Services with room for six
+  services, as the M17 demo hotspot runs): *Tall* from 1200 px, *Tall,
+  narrow* on the 8-column grid at 1024 px, its narrowest, so on a fresh
+  install no card scrolls inside at any desktop width. Modes has Networks'
+  height, so the pair ends on one line. A card the user later sizes grows by
+  the same share on the narrow grid. System health is last in its half, so
+  when it opens for a problem nothing under it has to move; it keeps its
+  warning border and stays in its cell (it used to go to the first place,
+  a card that moved when data arrived).
+- **Reading order.** The cards are in the DOM top to bottom, then from the
+  inline start, so Tab and screen readers follow the grid (WCAG 1.3.2,
+  2.4.3). Columns count from the inline start, so RTL mirrors it.
+- **A card taller than its cell** scrolls inside the card, as on the pager
+  (decision 90): the header and its pills stay, the body is a named,
+  focusable region (*Radio, more to scroll*) only while it overflows,
+  `overscroll-behavior: contain`, with the fade at its foot.
+- **A folded card** keeps its columns and width and takes the rows its
+  header needs (two; more where the pills wrap in a narrow card). Only the
+  cards under it, in its columns, move up; unfolding puts them back, and the
+  card has its old height again. The Activity list shows the target and
+  source columns by the card's own width (38rem of list), not the window's.
+- **What is stored.** The layout is version 2: `{ version: 2, items: [{ id,
+  x, y, w, h }], hidden }`, kept in this browser and, for an account, on the
+  hotspot (layout document version 2, [architecture](architecture.md)), so
+  **the cells follow the account** to every browser, like the rest of the
+  layout. An older `{ order, hidden }` layout, in this browser or on the
+  hotspot, is laid out in that order, each card at its default size in the
+  first free spot, with no step for the user (NFR-12); it goes back as
+  version 2 at the next change. Nothing stored is the station default above.
+- **Editing without dragging** (either grid; `dashboard/GridEdit.tsx`,
+  `dashboard/grid/edit.ts`). Each card's edit bar holds, in Tab order, a
+  **move handle** (*Move Activity*), *Fit Activity to content*, *Position
+  and size: Activity* and *Hide Activity*; a **resize handle** (*Resize
+  Activity*) is last in the card, at its end corner (the left one in RTL).
+  The handles are 44 and 24 px, and the only parts with `touch-action:
+  none`. Every control is an icon button whose name is its tooltip, except
+  the two handles, whose tooltips say what dragging does (*Drag to move*,
+  *Drag to resize*).
+  - **Keys.** On the move handle the arrow keys move the card one cell and
+    Shift with an arrow key resizes it by one; on the resize handle the
+    arrow keys resize. Left and Right are as seen, also in RTL. Both handles
+    are described by *Arrow keys move one cell. Shift and arrow keys change
+    the size.* Up puts a card one row higher, so the card above goes under
+    it; Down puts it under the next card below (cards float up, so one row
+    lower would change nothing). Cards in the way move down and free space
+    closes up, never sideways. A size stops at the card's `minW`, `minH` and
+    `maxW`, at the grid's edge and at 60 rows.
+  - **Position and size** opens a small box under the bar: *Column*, *Row*,
+    *Width* and *Height*, each with its value and a − and a + (*Width,
+    smaller*, *Width, larger*) that take the same step as the keys, so the
+    whole layout can be set by single clicks (WCAG 2.5.7). A button at its
+    limit is marked disabled (`aria-disabled`), keeps the focus, and says
+    the limit when used. Escape or *Done* closes the box and puts the focus
+    back on its button; one box is open at a time.
+  - **Fit to content** makes the card as tall as what it shows now, in
+    whole rows within its limits, once: it doesn't follow later changes. It
+    stays enabled when the card already fits, and is disabled for a folded
+    card, which shows nothing to fit to.
+  - **Said.** The toolbar's polite status line says every step: *Activity:
+    column 1, row 1, 6 wide, 10 tall*, with *; 2 cards moved down* when it
+    pushed others; *Activity is at its smallest size*, *at its largest size*
+    or *at the edge* at a limit; *Activity: 10 tall, fits its content*.
+    Columns and rows count from 1, from the inline start, and are the
+    card's stored cell: a card folded above it changes what is drawn, not
+    the numbers. The focus stays on the control that was used.
+  - While the edit bar shows it takes room from the card's cell, so a card
+    that fits while viewing can scroll inside while editing.
+  - A card shown again from *Add card* goes to the first free spot at its
+    default size.
+- **Dragging** (either grid; `dashboard/useGridDrag.ts`,
+  `dashboard/grid/drag.ts`). While a grid is edited, faint guides
+  show its columns (`--grid-guide`, no meaning of their own). Either
+  handle can be dragged with a mouse, a pen or a finger (pointer events;
+  the handle captures the pointer).
+  - The **move handle** carries the card with the pointer; the **resize
+    handle** sizes it from its end corner, and the card stops at its
+    `minW`, `minH` and `maxW` and the grid's edge instead of shrinking past
+    them and springing back.
+  - A **placeholder** shows the cells where the card will land: a dashed
+    accent outline on the accent tint, never a fault or warning tone. It
+    snaps to the nearest cell (half a cell decides). The cards in its way
+    move down and free space closes up while the pointer moves, never
+    sideways, by the same rules as the keys.
+  - Each pointer move starts again from the layout the drag began on, so a
+    card pushed out of the way comes back when the dragged card moves on.
+    Nothing is stored until the drop. The page order stays as it was until
+    then, and becomes reading order again on the drop.
+  - The drop stores the layout and says it in the status line as a key step
+    does (*Now: column 1, row 1, 6 wide, 13 tall; 1 card moved down*). A
+    drop where it began changes and says nothing.
+  - **Escape** during a drag puts the card and every pushed card back and
+    says *Now: move cancelled, back at column 7, row 1*. Changes made
+    before stay, and editing goes on. A lost pointer (`pointercancel`), a
+    window crossing the narrow breakpoint and a layout from the hotspot end
+    a drag the same way.
+- **The narrow grid's own layout.** Below 1200 px the grid is the wide
+  layout scaled until it is edited there. Editing it works as on the wide
+  grid (the same edit bar, handles, guides, keys and dragging, on its 8
+  columns, with the limits scaled to them), and the toolbar says *You're
+  editing the layout for narrow windows. Wider windows keep their own.*
+  From the first change it is kept apart
+  (`ferrospot.dashboard.layout.desktopNarrow`, and `desktop_narrow` in the
+  account's layout on the hotspot, so it follows the account too): editing
+  either grid never changes the other, Hide and Show there hide and show
+  only there, and *Reset layout* there goes back to the wide layout scaled,
+  leaving the wide one as it is. A layout that arrives from the hotspot
+  brings its own narrow layout, or none (another account, or the default
+  after a sign-out).
+- **Every card hidden:** the page says *All cards are hidden. Choose Edit
+  layout to show them again.* above *Edit layout*. In edit mode the guides
+  show on an empty grid, with the *Show* chips; a card shown goes to the
+  first free spot.
+
+The cards, in the registry's order (`CARD_IDS` in `dashboard/layout.ts`).
+The grid's default places are the table above. The phone and tablet pager
+takes the desktop grid's order as it reads (top to bottom, then from the
+inline start), until that device class has an order of its own (#426).
+
 1. **Now:** the live caller, large (callsign, then the name and location
    from the DMR ID database when it knows them, mode, target, and live only
    what was measured, as in the detail sheet: RSSI and BER for an RF call,
@@ -1050,7 +1325,8 @@ Default order:
    viewer, who has no Settings, sees no link.
 6. **Services:** a compact list with status pills; drill down to System.
 7. **System health:** folded to its header (an *OK* pill) when healthy,
-   opened and moved first when degraded; it folds again by itself once
+   opened when degraded, where it is (no card moves for it,
+   [the desktop grid](#the-desktop-grid)); it folds again by itself once
    healthy (*Open on problems*, below). Signed in, a *DMR ID* row appears
    only while RadioID's database disagrees with the station's IDs (#441):
    *Not in RadioID* or *Other callsign*, a warning, with the plain sentence
@@ -1098,6 +1374,32 @@ reachable from their section page; nothing is lost on desktop.
 | Networks | compact (no reflector switch) | compact | full |
 | Services | left out (System) | compact | full |
 | System health | left out (the status bar's health pill) | full | full |
+
+**Sizes on the pager (#811, decision 136).** On the phone and tablet pages
+each card can also be **Compact**, **Normal** or **Tall**, chosen in edit
+mode (see [Small screens](#small-screens-curate-then-page)). A size is not a
+variant: the variant follows the device class, the size is the user's choice
+per card. Normal is the card as above. The registry (`sizes` in `CARDS`,
+`dashboard/layout.ts`) lists what each card offers; a card that offers only
+Normal has no size control. Compact never hides trouble: a warning or error
+the Normal card shows stays, in the same words. The empty and waiting texts
+and the *Not live* chip are the same at every size, and nothing in view mode
+says which size a card is. The desktop grid, `/simple` and the kiosk routes
+ignore sizes.
+
+| Card | Compact | Tall |
+|---|---|---|
+| Activity | the last 3 calls (a live call first), *Show all*; no heartbeat bar, column headings or short key-up note, whatever the *Rows* setting | the heartbeat bar and twice the Normal rows, at most 20, scrolling in the tile past its bound (decision 90) |
+| Satellites | *Fix*, *Satellites* and *Locator*, plus *Clock offset* while it isn't *In step*; no sky plot, DOP, position or list | Normal with the *Satellite list* open (still a disclosure) |
+| Now | the pill, then the callsign one type step smaller with its ID, the mode line (mode, → destination, source) and, idle, the *Last heard* eyebrow; *Was on air* while not live; no name or location, *On air*/RSSI/BER, *Links*, *Before that*, or the phone's health line while it says OK | Normal with *Before that* at 8 calls |
+| Radio | the frequency line (`438.800/433.800 · duplex`), then *Modem* and *TRX*, plus *Mode* while it is at fault; no *Program your radio* or facts grid | Normal plus what the desktop card adds: the RSSI and BER sparklines and the fact details |
+| Networks | each network on one line, its name and state chip, wrapping; D-Star's REF rows fold into the D-Star item; a problem keeps its words and its fix link (*Check the password for BM*); no *Open Networks* | not offered |
+| Services (tablet) | a chip per service by its short name (`host dmrgw ysfgw mqtt`), wrapping; a problem adds its state in words (`host Stopped`); no details or *Open System* | not offered |
+| Modes, System health | not offered | not offered |
+
+Screenshots: `img/screenshots/dashboard-sizes-*.png` (a phone mix in 2
+pages, a tablet mix in 1), `dashboard-size-now-problem-390x844-dark.png`
+and `dashboard-size-networks-auth-390x844-dark.png` (trouble in Compact).
 
 ### First start
 
@@ -1197,7 +1499,8 @@ The tile kit (#34, `web/src/tiles/Tile.tsx`):
   settings](#display-settings). Now and Activity have no problem state.
 - **Expand all / Collapse all** in Display settings and the command palette
   (*Expand all cards*, *Collapse all cards*).
-- **Layout:** on desktop the packed grid closes up under a folded card; on
+- **Layout:** on desktop the cards under a folded card, in its columns,
+  move up ([the desktop grid](#the-desktop-grid)); on
   phone and tablet pages a folded card is a compact row and the next card
   on the page moves up (pages keep their cards; nothing moves between pages).
 
@@ -1390,7 +1693,8 @@ frequency that doesn't match is the most common reason a radio hears
 nothing, finding 31). It opens from the Radio card's *Program your radio*
 button and from the frequency pill's sheet, which it replaces (two sheets
 never stack); focus returns to the button or pill that opened it. The end of
-first-run setup will link to it too, once #309's new setup screen lands.
+[first-run setup](#first-run-setup) has the same button, by *Done* once the
+apply has succeeded.
 The sheet is its own chunk, loaded when it first opens
 (`web/src/program/`).
 
@@ -1894,10 +2198,11 @@ vertical scroll.
    each fitting the viewport between the status bar and the bottom tab bar
    with no vertical scrolling (the document stays one viewport tall, so
    pull-to-refresh still works: [Scrolling](#scrolling-decision-76-375)). The
-   stored pages give the card order (default: Now with a combined health
-   line, Activity with the last ~6 calls and the heartbeat bar, Radio, then
-   Modes and Networks, then the Satellites card while the hotspot offers it
-   (`[gps] sky_card`, an optional card: #296 part B)). CSS
+   stored pages give the card order; with none saved, the desktop grid's
+   reading order (#426), by default Activity with the last ~6 calls and the
+   heartbeat bar, Now with a combined health line, Radio, then Networks and
+   Modes, then the Satellites card while the hotspot offers it
+   (`[gps] sky_card`, an optional card: #296 part B). CSS
    `scroll-snap-type: x mandatory`, no carousel library.
    - **Pages by height (decision 81).** The pager measures each card's
      own height and packs the pages in card order: one column on a phone,
@@ -1933,10 +2238,54 @@ vertical scroll.
    tall, or a large tablet held upright) gets the desktop grid instead of
    pages, whatever the pointer, with the document scrolling as on any
    tablet (decision 81).
+   - **Short screens (#713).** Below 1024 px wide and at most 500 px tall
+     (`SHORT_QUERY` in `deviceClass.ts`: a phone held sideways, an 800 x 480
+     panel, a desktop zoomed to 400 %) the dashboard is in the short class
+     (`.dashboard[data-short]`), still one page at a time. Its pages are one
+     column on a tablet too, packed in card order by the room under the
+     pager's top, at least one card to a page. Every card has its natural
+     height: none is bounded, none scrolls inside itself, and a table still
+     scrolls sideways in its own region. A page taller than the screen
+     scrolls the document, which is only as tall as the page shown (the
+     pages beside it take no height), and a page turned to while the
+     document is scrolled down starts at its top under the status bar.
+     Swiping, the dots and the remembered page work as above; a vertical
+     scroll never turns a page. The spacing tokens are re-declared there: page
+     padding and the gap between cards 8 px (`--space-2`), card padding
+     12 px (`--space-3`); type sizes stay. Nothing animates as the class
+     comes or goes. Card variants still follow the width, and `/simple` and
+     the other kiosk routes ignore the class. Decisions 81 and 90 are
+     amended for it.
 4. **Layouts per device class.** Phone pages, tablet pages and the desktop
    grid are saved separately. "Edit layout" on a phone or tablet moves cards
    between pages and reorders them within a page; a page that overflows
    pushes its last cards on to the next page.
+   - **Card sizes (#811, decision 136).** A card that offers more than
+     Normal ([the sizes table](#dashboard)) gets a second row on its edit
+     bar, under the move buttons and *Hide*: a segmented control, always
+     *Compact · Normal · Tall*, with no visible label or helper text. It is
+     a `fieldset` with a visually hidden legend (*Size of Activity*) and one
+     native radio per segment, so Tab reaches the checked one and the arrow
+     keys choose; each segment is at least 44 × 44 px. The chosen one is
+     bold with a 2 px inset accent border and a check (a Highlight border in
+     forced colours), never colour alone. A tap applies the size at once,
+     with no transition, and the focus stays on the segment; a card that
+     no longer fits its page (Tall after another card) moves on to the next
+     one, which is shown, with the focus. Too narrow for one row (200 %
+     text, a longer language) the segments wrap into full-width rows. The
+     stored pages count a phone card as Compact one share, Normal its usual
+     share and Tall a page of its own; on *Done* the pages are packed once
+     afresh at the new heights, also on a pager touched before (decision 90
+     amended), and when that changes how many pages there are the toolbar's
+     status line says *Dashboard: 2 pages* once. The sizes are saved with
+     the device class's pages (`sizes`, Normal left out) and follow the
+     account; *Reset layout* sets every card back to Normal. Screenshots:
+     `img/screenshots/dashboard-size-edit-*.png`,
+     `dashboard-activity-tall-390x844-dark.png`,
+     `dashboard-satellites-tall-390x844-dark.png`,
+     `dashboard-short-844x390-compact-dark.png`.
+
+     ![Edit mode on a phone: Activity's edit bar with Compact chosen](../img/screenshots/dashboard-size-edit-activity-390x844-dark.png)
 5. **Long lists are paginated** (pages of about 20 with page controls), end
    in a bounded "Show more", or are a windowed list with a fixed bound. No
    endless infinite scroll: prototype lists are paginated, and the Activity
@@ -1998,6 +2347,7 @@ colour.
 | Line height | `--leading-tight` 1.15, `--leading-snug` 1.3, `--leading-normal` 1.5 | Unitless. *Normal* for anything that wraps. |
 | Tracking | `--tracking-caps` 0.06em, `--tracking-tight` -0.01em | Only on the uppercase label style and on big figures. |
 | Space | `--space-0-5` 0.125rem, `--space-1` 0.25 … `--space-6` 2rem | Every margin, padding and gap is `0`, `auto`, a space token or a component token. Logical properties only (`padding-inline`, `margin-block`, `inset-inline`). |
+| Page and card space (#713) | `--card-pad` (`--space-4`), `--card-gap` (`--space-4`, between cards on a tablet page and in the short class), `--page-pad-top` (`--space-3`) and `--page-pad` (`--space-4`, main's other sides) | Re-declared in the short class (`main:has(.dashboard[data-short])`): `--space-3` card padding, `--space-2` for the rest. |
 | Targets | `--target-touch` 2.75rem, `--target-fine` 2.25rem, `--target-min` 1.5rem | 44 px for anything pressed on touch, 36 px with a mouse, never under 24 px (WCAG 2.5.8). |
 | Radius | `--radius-sm` 0.25rem, `--radius-control` 0.5, `--radius-card` 0.75, `--radius-pill`, `--radius-round` | Shape says role: a pill is a status you read, the control radius is something you press, the card radius is a container, small is a tag or mark. |
 | Layers | `--z-raised` 1, `--z-bar` 5, `--z-banner` 10, `--z-nav` 20, `--z-popover` 30, `--z-overlay` 40, `--z-skip` 50 | No bare `z-index`. |
@@ -2005,7 +2355,9 @@ colour.
 | Shadow | `--shadow`, `--shadow-raised` | On what floats over the page (toggletip, sheet, palette, the settings review bar) and the lone sign-in card. Never on a dashboard tile or a card in a page's flow. |
 
 Breakpoints are 600, 1024, 1280 and 1440 px (custom properties can't be
-used in media queries, so they are written here).
+used in media queries, so they are written here), and the short class's
+500 px height below 1024 px (`SHORT_QUERY`, read in script only: the CSS
+follows `.dashboard[data-short]`).
 
 ### Fonts and other scripts
 
