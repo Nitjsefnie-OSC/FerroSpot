@@ -56,8 +56,9 @@ pub fn routes() -> Router<Arc<State>> {
 
 /// Each `/api` request gets what [`policy::access`] says: public routes pass;
 /// viewer routes pass without a session while [`Auth::anonymous_reads`]; the
-/// rest need a live session, and every request that may change something
-/// (not `GET`, `HEAD` or `OPTIONS`) also its CSRF token. The handlers find
+/// rest need a live session (an admin's for an [`Access::Admin`] row), and
+/// every request that may change something (not `GET`, `HEAD` or
+/// `OPTIONS`) also its CSRF token. The handlers find
 /// the [`Principal`] in the request's extensions. The web app's static files
 /// load without a session: they hold no data, and the app needs them to show
 /// the sign-in page.
@@ -84,6 +85,11 @@ pub async fn require_login(
                     StatusCode::FORBIDDEN,
                     "Missing or wrong CSRF token. Reload the page and try again.",
                 );
+            }
+            if access == Access::Admin && session.identity.role != super::Role::Admin {
+                // coverage: ignore-start every account is an admin until #183
+                return error(StatusCode::FORBIDDEN, "Only an admin can do this.");
+                // coverage: ignore-end
             }
             Principal::User
         }

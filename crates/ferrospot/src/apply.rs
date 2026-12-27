@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use ferrospot_config::hosts::{self, YsfHosts};
+use ferrospot_config::m17;
 use ferrospot_config::render::{self, Runtime};
 use ferrospot_config::{Config, LoadError, ValidationError};
 use serde::Serialize;
@@ -645,7 +646,7 @@ where
     let config = ferrospot_config::load_toml(text)?;
     // Only a config being applied: one already on disk still renders at
     // startup (NFR-12), and the status page warns about it instead.
-    if let Some(e) = check_ysf_startup(&config, paths).error {
+    if let Some(e) = check_startup_links(&config, paths).error {
         return Err(ApplyError::Invalid(vec![e]));
     }
     let refused = refused_dmr_ids(&config, prev_config.as_deref());
@@ -738,6 +739,31 @@ pub fn check_ysf_startup(config: &Config, paths: &Paths) -> hosts::StartupCheck 
     hosts::check_ysf_startup(config, hosts.as_deref())
 }
 
+/// The links a config starts with, checked against the host files in
+/// `paths`: `ysf.startup` ([`check_ysf_startup`]) and `[m17] reflector`
+/// (#742, [`m17::check_reflector`]), the latter against your own reflectors
+/// (`[hostfiles.own] m17`, #740) as well as `M17Hosts.txt`, as m17-gateway
+/// reads them. They never both apply: the SX1255 radio that runs M17 can't
+/// run YSF.
+pub fn check_startup_links(config: &Config, paths: &Paths) -> hosts::StartupCheck {
+    let ysf = check_ysf_startup(config, paths);
+    if ysf != hosts::StartupCheck::default() {
+        return ysf;
+    }
+    let text = std::fs::read_to_string(paths.hostfiles_dir.join(m17::M17_HOSTS_FILE)).ok();
+    // Without a downloaded list the name is unchecked (a warning), unless it
+    // is one of your own.
+    let own = &config.hostfiles.own.m17;
+    let list = match text.as_deref() {
+        Some(text) => ferrospot_config::own_hosts::m17_hosts(own, Some(text)),
+        None => ferrospot_config::own_hosts::m17_hosts(own, None).filter(|list| {
+            list.iter()
+                .any(|r| Some(r.name.as_str()) == config.m17.reflector.as_deref())
+        }),
+    };
+    m17::check_reflector(config, list.as_deref())
+}
+
 /// The DMR IDs in `config`, a config being applied, that break the rules a
 /// config on disk only warns about, unless `stored` (the config file now)
 /// has them too (#490, decision 97).
@@ -818,6 +844,16 @@ pub fn web_settings(paths: &Paths) -> ferrospot_config::model::Web {
         .ok()
         .and_then(|text| ferrospot_config::load_toml(&text).ok())
         .map_or_else(Default::default, |c| c.web)
+}
+
+/// `[dashboard]` of the config on disk (#426 parts B6b, B6c): the defaults
+/// (no layout file, users' own layouts allowed) without a file or with one
+/// that doesn't load.
+pub fn dashboard_settings(paths: &Paths) -> ferrospot_config::model::Dashboard {
+    std::fs::read_to_string(&paths.config)
+        .ok()
+        .and_then(|text| ferrospot_config::load_toml(&text).ok())
+        .map_or_else(Default::default, |c| c.dashboard)
 }
 
 /// Where the DMR ID database comes from, per the config on disk; `None`
