@@ -198,19 +198,29 @@ test.describe('phone 390x844: Satellites in the layout', () => {
         ),
       )
     const tabs = page.getByRole('tablist', { name: 'Dashboard pages' }).getByRole('tab')
+    const shown = () => tabs.evaluateAll((ts) => ts.findIndex((t) => t.getAttribute('aria-selected') === 'true'))
+    // Turn to the page holding `id` (the others are inert), a page at a time
+    // with the arrow keys on the page tabs.
+    const turnTo = async (id: string) => {
+      for (let i = 0; i < 8 && (await tabs.count()) > 0; i++) {
+        const want = (await cards()).findIndex((pg) => pg.includes(id))
+        const at = await shown()
+        if (want === at) return
+        await tabs.nth(at).focus()
+        await page.keyboard.press(want > at ? 'ArrowRight' : 'ArrowLeft')
+        await expect(tabs.nth(at + (want > at ? 1 : -1))).toHaveAttribute('aria-selected', 'true')
+      }
+    }
     await page.getByRole('button', { name: 'Edit layout' }).click()
     for (const id of ['activity', 'now', 'radio', 'satellites']) {
-      // Turn to the card's page (the others are inert), then make it Compact.
-      const p = (await cards()).findIndex((pg) => pg.includes(id))
-      if ((await tabs.count()) > 0) await tabs.nth(p).click()
+      await turnTo(id)
       const control = page.getByTestId(`size-${id}`)
       await control.getByText('Compact', { exact: true }).click()
       const radio = control.getByRole('radio', { name: 'Compact' })
       await expect(radio).toBeChecked()
       // Line 2: the size control keeps focus, and its page is the one shown.
       await expect(radio).toBeFocused()
-      const at = (await cards()).findIndex((pg) => pg.includes(id))
-      if ((await tabs.count()) > 0) await expect(tabs.nth(at)).toHaveAttribute('aria-selected', 'true')
+      if ((await tabs.count()) > 0) expect(await shown()).toBe((await cards()).findIndex((pg) => pg.includes(id)))
     }
     // Line 1: three pages, not one per Compact card, and the ones Done gives.
     const preview = await cards()
@@ -221,7 +231,7 @@ test.describe('phone 390x844: Satellites in the layout', () => {
 
     // Line 3: a move arrow keeps the stored pages: no repack.
     await page.getByRole('button', { name: 'Edit layout' }).click()
-    await tabs.first().click()
+    await turnTo('now')
     await page.getByRole('button', { name: 'Move Now to the next page' }).click()
     const moved = await cards()
     expect(moved[1]?.[0]).toBe('now')
