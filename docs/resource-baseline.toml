@@ -139,15 +139,20 @@ image_gzip_bytes_armv7 = 48593101
 # never on a page load. No dependency added. Main measured 270938 here (8.4 %
 # over the old value); with the manifest, measured locally with
 # `scripts/size-check.sh web web/dist`: 305384.
-# Raised by #426 part B6a-1b (import a dashboard layout). Measured locally
-# with `scripts/size-check.sh web web/dist` on 2026-12-26: main 334350
-# (9.5 % over the old value: the merges since #713, the desktop grid of #426
-# parts B1 to B4 among them; not broken down per merge here),
-# #813 (part B5) +205, #822 (B6a-1a, Layout options and export) +760, this
-# PR (the import checks, Undo import) +1130: 336445, 10.2 % over. No
-# dependency added. Intended growth: the dashboard's grid and its layout
-# files; the Pi serves them from the binary.
-web_gzip_bytes = 336445
+# Raised by #811 part B (PR #831, card sizes on the phone pager): the size
+# control, Activity's and Satellites' Compact and Tall, and five English
+# messages, about 0.8 KB gzip. Main plus part A (#812) measured 327.3 KiB
+# in CI, 9.7 % over the old value (main's growth since the manifest raise,
+# not broken down here); this PR took it to 10.0 %.
+# No dependency added. Measured locally with `scripts/size-check.sh web
+# web/dist` on the PR's head, the same as CI's 328.1 KiB: 335973.
+# Raised by #426 part B6a-1b (import a dashboard layout): the import checks
+# and Undo import, about 1.1 KB gzip. No dependency added. Measured locally
+# with `scripts/size-check.sh web web/dist` on 2026-12-26, on the merge of
+# main (with #811 parts B and C) and #822 (B6a-1a, Layout options and
+# export) into this branch: 338246. Intended growth: the dashboard's grid
+# and its layout files; the Pi serves them from the binary.
+web_gzip_bytes = 338246
 # Translations (docs/i18n.md, decision 75): each web/src/i18n/<lang>.json is
 # its own chunk, assets/i18n-<lang>-<hash>.js, loaded only when that
 # language is shown. They are left out of web_gzip_bytes, so a new language
