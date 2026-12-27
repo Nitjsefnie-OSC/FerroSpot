@@ -163,7 +163,7 @@ reflectors (`"own": []`, #740); their names stay in the reflector list.
 
 ### Format and storage
 
-- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys: `.gitleaks.toml` adds a rule for the key's shape to the default rules, so CI's secret scan refuses a real key in this repository (tests make theirs at run time).
+- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys: `.gitleaks.toml` adds a rule for the key's shape to the default rules, so CI's secret scan refuses a real key in this repository (tests make theirs at run time). `scripts/gitleaks-rule-test.sh` checks the rule in CI's secret-scan job: it finds a key made at run time, also right after a letter or an escaped `\n`, and nothing that only starts with `fsp_`.
 - The secret is **shown once** when the key is created. FerroSpot stores only `HMAC-SHA256(server_pepper, secret)`. The secret is random and high-entropy, so a fast keyed hash is enough. The pepper lives in `/data`, outside the config file. Comparisons are constant-time.
 - Each key records its name, creator, creation time, **expiry** (default 90 days; "never" must be chosen explicitly and is flagged), scopes, radios (on a hub), optional allowed source addresses (CIDR), and last-used time and address. A revoked key is removed.
 - Keys are excluded from backups (#12); after a restore you create them again. Revoking a key takes effect immediately.
