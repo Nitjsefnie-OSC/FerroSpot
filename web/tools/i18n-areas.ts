@@ -56,6 +56,7 @@ export const AREAS: Readonly<Record<string, string>> = {
   about: 'system',
   logs: 'system',
   system: 'system',
+  version: 'system',
 }
 
 /** The area file (`en/<area>.json`) a message key or its `@key` note
@@ -89,7 +90,8 @@ const value = (v: unknown) =>
  * top-level prefixes. A note without its message sorts as its message. */
 export function renderArb(arb: Arb): string {
   const meta = Object.keys(arb).filter((k) => k.startsWith('@@'))
-  const keys = [...new Set(Object.keys(arb).filter((k) => !k.startsWith('@@')).map((k) => k.replace(/^@/, '')))].sort(byCodeUnit)
+  const names = Object.keys(arb).filter((k) => !k.startsWith('@@'))
+  const keys = [...new Set(names.map((k) => k.replace(/^@/, '')))].sort(byCodeUnit)
   const lines: string[] = meta.map((k) => `  ${str(k)}: ${value(arb[k])}`)
   let group: string | undefined = meta.length > 0 ? '' : undefined
   for (const k of keys) {
@@ -166,8 +168,11 @@ export function buildFromAreas(files: Readonly<Record<string, string>>): Built {
       if (`en/${area}.json` !== name) layout.push(`${name}: ${k} belongs in en/${area}.json`)
       const before = from.get(k)
       if (before !== undefined) {
-        if (JSON.stringify(merged[k]) !== JSON.stringify(v)) errors.push(`${k} is in ${before} and ${name} with different text; keep one`)
-        else layout.push(`${k} is in ${before} and ${name}; it belongs only in en/${area}.json`)
+        if (JSON.stringify(merged[k]) !== JSON.stringify(v)) {
+          errors.push(`${k} is in ${before} and ${name} with different text; keep one`)
+        } else {
+          layout.push(`${k} is in ${before} and ${name}; it belongs only in en/${area}.json`)
+        }
         continue
       }
       from.set(k, name)
@@ -207,22 +212,28 @@ export function splitByArea(arb: Arb): { areas: Record<string, string>; homeless
  * own): `ours` is the en.json with this branch's edits, `base` the en.json
  * they started from, `theirs` the area files' merged catalogue. An entry
  * only one side changed takes that side; both changing it differently is a
- * conflict. With no base, `ours` wins everywhere (a whole catalogue moved
- * into the area files). `@@` metadata is ignored. */
+ * conflict. A note is kept only with its message. With no base, `ours`
+ * wins everywhere (a whole catalogue moved into the area files). `@@`
+ * metadata is ignored. */
 export function threeWay(ours: Arb, base: Arb | undefined, theirs: Arb): { merged: Arb; conflicts: string[] } {
   const merged: Arb = {}
   const conflicts: string[] = []
-  const keys = base ? new Set([...Object.keys(ours), ...Object.keys(base), ...Object.keys(theirs)]) : Object.keys(ours)
+  const all = base ? new Set([...Object.keys(ours), ...Object.keys(base), ...Object.keys(theirs)]) : Object.keys(ours)
+  // Messages first: a note goes only with its message, so a note one side
+  // edited for a message the other removed goes too.
+  const isNote = (k: string) => Number(k.startsWith('@'))
+  const keys = [...all].filter((k) => !k.startsWith('@@')).sort((a, b) => isNote(a) - isNote(b))
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   for (const k of keys) {
-    if (k.startsWith('@@')) continue
+    if (k.startsWith('@') && !(k.slice(1) in merged)) continue
     const o = ours[k]
     const t = base ? theirs[k] : o
     let v: unknown
     if (same(o, t) || same(t, base?.[k])) v = o
     else if (same(o, base?.[k])) v = t
     else {
-      conflicts.push(`${k}: this branch has ${o === undefined ? 'removed it' : str(o)}, the area files have ${t === undefined ? 'removed it' : str(t)}`)
+      const say = (x: unknown) => (x === undefined ? 'removed it' : str(x))
+      conflicts.push(`${k}: this branch has ${say(o)}, the area files have ${say(t)}`)
       continue
     }
     if (v !== undefined) merged[k] = v
@@ -280,7 +291,7 @@ const readAreas = (io: Io) => Object.fromEntries(io.areaFiles().map((n) => [n, i
  * and en.json and keys.gen.ts from them. `--check` (`npm run lint`): the
  * problems instead. Either way the problems, and en.json's text as built,
  * for checking the translations against. */
-export function runI18n(io: Io, check: boolean): { problems: string[]; enText: string } {
+export function runI18n(io: Io, check: boolean, fromSplit = false): { problems: string[]; enText: string } {
   const built = buildFromAreas(readAreas(io))
   const problems = built.errors.map((p) => `src/i18n/${p}`)
   if (io.areaFiles().length === 0) problems.push('src/i18n/en/ has no area files (docs/i18n.md)')
@@ -297,7 +308,7 @@ export function runI18n(io: Io, check: boolean): { problems: string[]; enText: s
     return result(more)
   }
   if (problems.length > 0) return result([])
-  if (en !== undefined && en !== built.enText) {
+  if (!fromSplit && en !== undefined && en !== built.enText) {
     if (!objectOf(en)) {
       return result([
         "src/i18n/en.json has a merge conflict or isn't JSON. It is generated: run `npm run i18n:split`, which keeps this branch's edits",
@@ -317,12 +328,24 @@ export function runI18n(io: Io, check: boolean): { problems: string[]; enText: s
   return result([])
 }
 
+/** The English catalogue at a commit: what its area files make, or its
+ * en.json when it has none (before #815). */
+function catalogueAt(io: Io, ref: string): Arb | undefined {
+  const listed = io.git(['ls-tree', '--name-only', ref, '--', 'en/']) ?? ''
+  const names = listed.split('\n').filter((n) => n.endsWith('.json'))
+  if (names.length === 0) return objectOf(io.git(['show', `${ref}:./en.json`]))
+  const built = buildFromAreas(Object.fromEntries(names.map((n) => [n, io.git(['show', `${ref}:./${n}`]) ?? ''])))
+  return built.errors.length === 0 ? built.en : undefined
+}
+
 /** `npm run i18n:split`: moves the edits in en.json into the area files, then
- * runs `npm run i18n`. The edits are what en.json has that the en.json it
- * started from (HEAD's; in a merge, the merge base's) doesn't, so the area
- * files keep everything else, including what the merged branch added. In a
- * merge whose en.json conflicts, this branch's en.json (HEAD's) is used.
- * `--replace`: en.json becomes the whole catalogue (no git needed). */
+ * runs `npm run i18n`. The edits are what en.json has that the catalogue it
+ * started from doesn't: HEAD's (made from HEAD's area files, so an en.json
+ * edit already committed still counts); in a merge, in progress or just
+ * committed, the merge base's. The area files keep everything else, including what the
+ * merged branch added. In a merge whose en.json conflicts, this branch's
+ * en.json (HEAD's) is used. `--replace`: en.json becomes the whole
+ * catalogue (no git needed). */
 export function runSplit(io: Io, args: readonly string[]): string[] {
   const replace = args.includes('--replace')
   const merging = io.git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']) !== undefined
@@ -331,11 +354,21 @@ export function runSplit(io: Io, args: readonly string[]): string[] {
   let base: Arb | undefined
   let theirs: Arb = {}
   if (!replace) {
-    const ref = merging ? io.git(['merge-base', 'HEAD', 'MERGE_HEAD'])?.trim() : 'HEAD'
-    base = objectOf(ref ? io.git(['show', `${ref}:./en.json`]) : undefined)
+    // A merge in progress or just committed: the base the two sides share.
+    const merged = io.git(['rev-parse', '-q', '--verify', 'HEAD^2']) !== undefined
+    const ref = merging
+      ? io.git(['merge-base', 'HEAD', 'MERGE_HEAD'])?.trim()
+      : merged
+        ? io.git(['merge-base', 'HEAD^1', 'HEAD^2'])?.trim()
+        : 'HEAD'
+    base = ref ? catalogueAt(io, ref) : undefined
     if (!base) {
-      return [`no en.json at ${ref ?? 'the merge base'} to compare with; \`npm run i18n:split -- --replace\` makes en.json the whole catalogue`]
+      return [
+        `no catalogue at ${ref ?? 'the merge base'} to compare with; ` +
+          '`npm run i18n:split -- --replace` makes en.json the whole catalogue',
+      ]
     }
+    if (io.areaFiles().length === 0) return ['src/i18n/en/ has no area files: merge main first, or use `--replace`']
     const built = buildFromAreas(readAreas(io))
     if (built.errors.length > 0) return built.errors.map((p) => `src/i18n/${p}`)
     theirs = built.en
@@ -344,14 +377,15 @@ export function runSplit(io: Io, args: readonly string[]): string[] {
   if (conflicts.length > 0) {
     return [
       ...conflicts,
-      'Both sides changed these. Make each the same in en.json and in its area file (or remove it from both), then run `npm run i18n:split` again.',
+      'Both sides changed these. Make each the same in en.json and in its area file (or remove it from both), then run `npm run i18n:split` again. In a merge where en.json conflicts, `git checkout --ours src/i18n/en.json` first.',
     ]
   }
   const { areas, homeless } = splitByArea(merged)
-  if (homeless.length > 0) return homeless.map((k) => `${k} has no area: add its prefix to AREAS in web/tools/i18n-areas.ts`)
+  if (homeless.length > 0) {
+    return homeless.map((k) => `${k} has no area: add its prefix to AREAS in web/tools/i18n-areas.ts`)
+  }
   for (const name of io.areaFiles()) if (!(name in areas)) io.remove(name)
   for (const [name, text] of Object.entries(areas)) if (io.read(name) !== text) io.write(name, text)
-  // The area files are now the source: regenerate en.json from them.
-  io.remove('en.json')
-  return runI18n(io, false).problems
+  // The area files now hold en.json's edits: regenerate en.json from them.
+  return runI18n(io, false, true).problems
 }

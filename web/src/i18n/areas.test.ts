@@ -45,6 +45,7 @@ describe('areaOf', () => {
     expect(areaOf('settings.networksX')).toBe('settings')
     expect(areaOf('settings')).toBe('settings')
     expect(areaOf('networks.ysfTitle')).toBe('links')
+    expect(areaOf('version.named')).toBe('system')
     expect(areaOf('nope.key')).toBeUndefined()
   })
 })
@@ -145,6 +146,11 @@ describe('threeWay', () => {
     ])
   })
 
+  it("drops a note one side edited when the other removed its message", () => {
+    const b = { a: 'A', '@a': { description: 'd' }, k: 'K' }
+    expect(threeWay({ ...b, '@a': { description: 'd2' } }, b, { k: 'K' })).toEqual({ merged: { k: 'K' }, conflicts: [] })
+  })
+
   it('with no base, takes ours', () => {
     expect(threeWay({ a: 'A', '@@locale': 'en' }, undefined, { b: 'B' })).toEqual({ merged: { a: 'A' }, conflicts: [] })
   })
@@ -218,6 +224,32 @@ describe('runSplit', () => {
     expect(files['en/gps.json']).toBe(renderArb({ 'gps.a': 'A2', 'gps.b': 'B', 'gps.c': 'C' }))
   })
 
+  it("keeps an en.json edit already committed (a merge of main), against HEAD's area files", () => {
+    const head = renderArb({ 'gps.a': 'A' })
+    const files: Record<string, string> = { 'en.json': '{ "gps.a": "A", "gps.p": "P" }', 'en/gps.json': head }
+    const git = { 'ls-tree --name-only HEAD -- en/': 'en/gps.json\n', 'show HEAD:./en/gps.json': head }
+    expect(runSplit(memIo(files, git), [])).toEqual([])
+    expect(files['en/gps.json']).toBe(renderArb({ 'gps.a': 'A', 'gps.p': 'P' }))
+    // An area file git can't show at HEAD.
+    const broken = { 'ls-tree --name-only HEAD -- en/': 'en/gps.json\n' }
+    expect(runSplit(memIo({ 'en.json': '{}', 'en/gps.json': head }, broken), [])[0]).toMatch(/^no catalogue at HEAD/)
+  })
+
+  it('after a merge commit, compares with the merge base, so what main added stays', () => {
+    const files: Record<string, string> = {
+      // The branch's own en.json, kept in the merge: no gps.m, which main added.
+      'en.json': '{ "gps.a": "A", "gps.p": "P" }',
+      'en/gps.json': renderArb({ 'gps.a': 'A', 'gps.m': 'M' }),
+    }
+    const git = {
+      'rev-parse -q --verify HEAD^2': 'def\n',
+      'merge-base HEAD^1 HEAD^2': 'base\n',
+      'show base:./en.json': '{ "gps.a": "A" }',
+    }
+    expect(runSplit(memIo(files, git), [])).toEqual([])
+    expect(files['en/gps.json']).toBe(renderArb({ 'gps.a': 'A', 'gps.m': 'M', 'gps.p': 'P' }))
+  })
+
   it("in a merge, takes this branch's en.json when it conflicts and the merge base's as the base", () => {
     const files: Record<string, string> = { 'en.json': '<<<<<<<', 'en/gps.json': renderArb({ 'gps.a': 'A', 'gps.m': 'M' }) }
     const git = {
@@ -236,7 +268,7 @@ describe('runSplit', () => {
     const both: Record<string, string> = { 'en.json': '{ "gps.a": "A2" }', ...area }
     expect(runSplit(memIo(both, git), [])).toEqual([
       'gps.a: this branch has "A2", the area files have "A3"',
-      'Both sides changed these. Make each the same in en.json and in its area file (or remove it from both), then run `npm run i18n:split` again.',
+      'Both sides changed these. Make each the same in en.json and in its area file (or remove it from both), then run `npm run i18n:split` again. In a merge where en.json conflicts, `git checkout --ours src/i18n/en.json` first.',
     ])
     expect(both['en/gps.json']).toBe(area['en/gps.json'])
     expect(runSplit(memIo({ 'en.json': '{ "nope.a": "A" }' }), ['--replace'])).toEqual([
@@ -245,9 +277,12 @@ describe('runSplit', () => {
     expect(runSplit(memIo({ 'en.json': '{}', 'en/gps.json': '{' }, git), [])).toEqual([
       'src/i18n/en/gps.json is not a JSON object (a merge conflict left in it?)',
     ])
-    expect(runSplit(memIo({ 'en.json': '{}' }), [])[0]).toMatch(/^no en.json at HEAD to compare with/)
-    expect(runSplit(memIo({ 'en.json': '{}' }, { 'rev-parse -q --verify MERGE_HEAD': 'x' }), [])[0]).toMatch(
-      /^no en.json at the merge base/,
+    const noAreas: Record<string, string> = { 'en.json': '{ "gps.a": "A" }' }
+    expect(runSplit(memIo(noAreas, git), [])).toEqual(['src/i18n/en/ has no area files: merge main first, or use `--replace`'])
+    expect(noAreas['en.json']).toBe('{ "gps.a": "A" }')
+    expect(runSplit(memIo({ 'en.json': '{}', ...area }), [])[0]).toMatch(/^no catalogue at HEAD to compare with/)
+    expect(runSplit(memIo({ 'en.json': '{}', ...area }, { 'rev-parse -q --verify MERGE_HEAD': 'x' }), [])[0]).toMatch(
+      /^no catalogue at the merge base/,
     )
     for (const text of ['null', '[]', undefined]) {
       expect(runSplit(memIo(text === undefined ? {} : { 'en.json': text }), [])).toHaveLength(1)
@@ -280,7 +315,10 @@ describe('a branch that edited en.json before the split (git)', () => {
       writeFileSync(join(dir, 'en.json'), '{\n  "@@locale": "en",\n  "settings.title": "Settings",\n  "dashboard.a": "A",\n  "dashboard.b": "B"\n}\n')
       git('commit', '-qam', 'pr edits en.json')
       git('checkout', '-q', 'main')
+      expect(io.areaFiles()).toEqual([])
+      io.write('en/stray.json', '{}\n')
       expect(runSplit(io, ['--replace'])).toEqual([])
+      expect(io.areaFiles()).toEqual(['en/dashboard.json', 'en/settings.json'])
       io.write('en/links.json', renderArb({ 'links.c': 'C' }))
       expect(runI18n(io, false).problems).toEqual([])
       git('add', '.')
