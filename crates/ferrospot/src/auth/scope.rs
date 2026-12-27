@@ -88,6 +88,9 @@ impl Scope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ScopeSet(u32);
 
+// One bit per scope in a u32: a 33rd scope would wrap `Scope::bit`.
+const _: () = assert!(Scope::ALL.len() <= 32);
+
 impl ScopeSet {
     pub const EMPTY: Self = Self(0);
 
@@ -284,5 +287,15 @@ mod tests {
                 "{name}"
             );
         }
+        // And the other way: the node table has no scope the code lacks.
+        let node = docs
+            .split_once("### Scopes on a radio (node)")
+            .and_then(|(_, rest)| rest.split("\n### ").next())
+            .expect("docs/auth.md has the node scope section");
+        let rows = node
+            .lines()
+            .filter(|l| l.starts_with("| `") || l.starts_with("| ⚠ `"))
+            .count();
+        assert_eq!(rows, Scope::ALL.len(), "node scope table rows");
     }
 }
