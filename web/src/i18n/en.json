@@ -686,6 +686,8 @@
   "@links.m17.stillBusy": { "description": "Link control, M17: the hotspot gave up holding the change for a call. M17 is a mode name (never translated)." },
   "links.m17.linkedNow": "Linked to {target}.",
   "@links.m17.linkedNow": { "description": "Link control, M17: m17-gateway reported the new link; target is the reflector and module, like M17-XOR C (never translated)." },
+  "links.m17.notKept": "It couldn't be saved, so a restart goes back to the link in Settings.",
+  "@links.m17.notKept": { "description": "Link control, M17, after Linked or Unlinked on a hotspot that changes links live: the change works now but couldn't be saved as the startup link, so when the hotspot restarts it links as Settings say again." },
   "links.m17.unlinkedNow": "Unlinked. The hotspot no longer relays a reflector.",
   "@links.m17.unlinkedNow": { "description": "Link control, M17: m17-gateway reported that it has no link." },
   "links.m17.restartFailed": "Saved, but m17-gateway didn't restart. Open {system} to check it.",

@@ -111,7 +111,9 @@ impl Provider for M17 {
             Action::Link => Some(target(ctx, request.target.as_deref().unwrap_or(""))?),
         };
         // The startup link with the change in it: the restart path applies
-        // it, the live path saves it once m17-gateway has taken the change.
+        // it. The live path saves it once m17-gateway has taken the change,
+        // made again then from the config on disk (`keep`); this one checks
+        // that the file can be changed at all.
         let toml = m17::with_link(
             ctx.config_text,
             link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),
@@ -123,6 +125,10 @@ impl Provider for M17 {
             )
         })?;
         if let Some(socket) = live(ctx) {
+            let saved = link.clone();
+            let keep: super::Keep = std::sync::Arc::new(move |text: &str| {
+                m17::with_link(text, saved.as_ref().map(|(r, m)| (r.as_str(), m.as_str())))
+            });
             let what = link.as_ref().map_or_else(
                 || "unlink, live when idle".to_owned(),
                 |(r, m)| format!("link to {r} {m}, live when idle"),
@@ -138,7 +144,7 @@ impl Provider for M17 {
                     let then: Then = Box::new(|_| {});
                     Ok(then)
                 }),
-                keep: Some(toml),
+                keep: Some(keep),
             });
         }
         Ok(Plan::Config { toml })

@@ -677,6 +677,32 @@ fn only_m17_link_differs(previous: &[u8], desired: &str) -> bool {
     std::str::from_utf8(previous).is_ok_and(|p| rest(p) == rest(desired))
 }
 
+/// Whether `planned` changes m17-gateway's file only in its startup link.
+fn m17_link_only(planned: &[PlannedFile]) -> bool {
+    planned.iter().any(|f| {
+        f.name == ferrospot_config::m17::M17_GATEWAY_INI
+            && matches!(
+                (f.previous.as_deref(), f.desired.as_deref()),
+                (Some(p), Some(d)) if only_m17_link_differs(p, d)
+            )
+    })
+}
+
+/// The services [`apply_m17_live_link`] of `text` would restart, in restart
+/// order; writes and restarts nothing. The save waits for idle first when
+/// this isn't empty (#179), as any apply "when idle" does.
+pub fn m17_live_link_restarts(text: &str, paths: &Paths) -> Result<Vec<&'static str>, ApplyError> {
+    let stored = read_existing(&paths.config)?;
+    let text = &*keep_stored_secrets(text, stored.as_deref())?;
+    let config = ferrospot_config::load_toml(text)?;
+    let planned = snapshot_rendered(plan(&config, paths)?, paths)?;
+    let mut changed = impact::changed_files(&planned);
+    if m17_link_only(&planned) {
+        changed.remove(ferrospot_config::m17::M17_GATEWAY_INI);
+    }
+    Ok(impact::restart_order(&changed))
+}
+
 /// [`apply_with`]; with `m17_live`, a change that only moves m17-gateway's
 /// startup link doesn't restart it, because its control service already
 /// carried the same change out live.
@@ -707,14 +733,7 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
-    let m17_held = m17_live
-        && planned.iter().any(|f| {
-            f.name == ferrospot_config::m17::M17_GATEWAY_INI
-                && matches!(
-                    (f.previous.as_deref(), f.desired.as_deref()),
-                    (Some(p), Some(d)) if only_m17_link_differs(p, d)
-                )
-        });
+    let m17_held = m17_live && m17_link_only(&planned);
     ensure_private_dir(&paths.rendered_dir)?;
     // The values of `text`, the comments and layout of the file (#320):
     // filling in the secrets wrote the document out again, so first put back

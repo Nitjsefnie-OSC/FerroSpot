@@ -518,6 +518,42 @@ describe('live link control (#819)', () => {
     expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
   })
 
+  it("says a live link that couldn't be saved holds only until a restart", async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [{ ...live, body: { ...live.body, kept: false } }]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'done'))
+    expect(progress()).toHaveTextContent("Linked to M17-XOR A. It couldn't be saved, so a restart goes back to the link in Settings.")
+  })
+
+  it('says nothing more when the live link was saved', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [{ ...live, body: { ...live.body, kept: true } }]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'done'))
+    expect(progress()).toHaveTextContent(/^Linked to M17-XOR A\.$/)
+  })
+
+  it('offers no Stop waiting while the hotspot saves a live link after a call', async () => {
+    providers = [provider({ how: 'live' })]
+    holding = true
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(hold).toBeDefined())
+    feed(rerender, { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [onAir] })
+    expect(progress()).toHaveTextContent('Waiting for the call on M17 to end.')
+    expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
+  })
+
   /** Link to M17-XOR A live; m17-gateway starts it (`remote`) and the
    * reflector doesn't answer for longer than the settle time. */
   const stuck = async () => {

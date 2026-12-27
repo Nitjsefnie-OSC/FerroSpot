@@ -46,12 +46,21 @@ struct Bed {
     key_reports: watch::Receiver<Option<crate::bm_api::Report>>,
     /// The router's services: which ones it restarted.
     services: Arc<Recorder>,
+    /// Held, so waits for idle in the router don't end as a shutdown.
+    _shutdown: watch::Sender<bool>,
+    /// The router's limit on waits for idle.
+    idle_waits: Arc<tokio::sync::Semaphore>,
 }
 
 impl Bed {
     /// A signed-in admin, `config` on disk, the host files in place, and the
     /// feed not connected.
     async fn new(tag: &str, config: &str) -> Self {
+        Self::with_idle(tag, config, crate::apply::idle::Policy::default()).await
+    }
+
+    /// [`Bed::new`], with the router waiting for idle by `idle`.
+    async fn with_idle(tag: &str, config: &str, idle: crate::apply::idle::Policy) -> Self {
         // Never `BrandMeister`'s real API: a closed local port unless the
         // test serves one.
         let config = &if config.contains("brandmeister_api") {
@@ -73,14 +82,16 @@ impl Bed {
             PasswordParams::TEST,
         ))));
         auth.ensure_setup_code();
-        let (_tx, rx) = watch::channel(false);
+        let (shutdown, rx) = watch::channel(false);
         let services = Arc::new(Recorder::default());
-        let state = crate::app::State::with_shutdown(
+        let mut state = crate::app::State::with_shutdown(
             t.paths.clone(),
             Arc::clone(&services) as Arc<dyn crate::apply::Services>,
             rx,
             Arc::clone(&auth),
         );
+        state.idle = idle;
+        let idle_waits = Arc::clone(&state.idle_waits);
         let feed = Arc::clone(&state.feed);
         let key_reports = state.bm_key.report.subscribe();
         if config.contains("api_key") {
@@ -127,6 +138,8 @@ impl Bed {
             csrf: body["csrf_token"].as_str().unwrap().to_owned(),
             key_reports,
             services,
+            _shutdown: shutdown,
+            idle_waits,
         }
     }
 
@@ -1774,6 +1787,123 @@ async fn m17_live_link_restarts_when_more_than_the_link_differs() {
     assert_eq!(body["kept"], true, "{body}");
     assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
     assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+}
+
+/// An M17 call on m17-gateway's feed.
+fn m17_call(bed: &Bed, action: &str, ts: &str) {
+    let msg = format!(
+        r#"{{"M17":{{"timestamp":"{ts}","src_callsign":"N0CALL","dst_callsign":"M17-M17 C","source":"rf","action":"{action}","traffic_type":"audio","can":0}}}}"#
+    );
+    bed.feed.apply("m17-gateway", msg.as_bytes(), ts);
+}
+
+/// The drift case with a short wait for idle: a call on air, and m17-gateway's
+/// file differing in more than the link.
+async fn m17_drift_bed(tag: &str, bound: std::time::Duration) -> (Bed, m17::control::fake::Fake) {
+    let idle = crate::apply::idle::Policy {
+        hang: std::time::Duration::from_millis(50),
+        bound,
+        poll: std::time::Duration::from_millis(10),
+    };
+    let bed = Bed::with_idle(tag, &sx1255_linked(), idle).await;
+    std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
+    let socket = m17_control_ini(&bed);
+    let path = bed.t.paths.rendered_dir.join("m17-gateway.ini");
+    let ini = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, ini.replacen("Keepalive=60", "Keepalive=30", 1)).unwrap();
+    let fake = m17::control::fake::serve(&socket, 202, "{}");
+    m17_call(&bed, "start", "t1");
+    (bed, fake)
+}
+
+/// A save that restarts m17-gateway waits for the call on air (#179): the
+/// live change goes out at once, but nothing is saved or restarted until
+/// the call has ended.
+#[tokio::test]
+async fn m17_live_link_save_waits_for_the_call_before_restarting() {
+    let (bed, fake) =
+        m17_drift_bed("links-m17-live-busy", std::time::Duration::from_secs(30)).await;
+    let mut post =
+        std::pin::pin!(bed.post("m17", json!({"action": "link", "target": "M17-XOR A"})));
+    tokio::select! {
+        r = &mut post => panic!("answered while the call was on air: {r:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+    }
+    assert_eq!(fake.got.lock().unwrap().len(), 1);
+    assert!(bed.services.restarted.lock().unwrap().is_empty());
+    assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
+    // `GET /api/v1/services` lists the wait.
+    let waits = bed.feed.waits().list();
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(
+        (waits[0].job, waits[0].modes.as_slice()),
+        ("link", ["M17".to_owned()].as_slice())
+    );
+
+    m17_call(&bed, "end", "t2");
+    let (status, body) = post.await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], true, "{body}");
+    assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
+    assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+}
+
+/// Still on air when the wait gives up: the live change stands, but it
+/// isn't saved, and nothing is restarted.
+#[tokio::test]
+async fn m17_live_link_still_busy_is_not_saved() {
+    let (bed, fake) = m17_drift_bed(
+        "links-m17-live-busy2",
+        std::time::Duration::from_millis(200),
+    )
+    .await;
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], false, "{body}");
+    assert_eq!(fake.got.lock().unwrap().len(), 1);
+    assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
+    assert!(bed.services.restarted.lock().unwrap().is_empty());
+}
+
+/// With as many changes waiting for a call as the hotspot allows, the save
+/// doesn't wait in line: not saved, nothing restarted.
+#[tokio::test]
+async fn m17_live_link_save_with_the_waits_full_is_not_saved() {
+    let (bed, _fake) =
+        m17_drift_bed("links-m17-live-full", std::time::Duration::from_secs(30)).await;
+    let all = u32::try_from(bed.idle_waits.available_permits()).unwrap();
+    let _held = bed.idle_waits.try_acquire_many(all).unwrap();
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], false, "{body}");
+    assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
+    assert!(bed.services.restarted.lock().unwrap().is_empty());
+}
+
+/// A config saved between the request and the save is kept: the startup
+/// link is put into the config on disk then, not the one read before.
+#[tokio::test]
+async fn m17_live_link_save_keeps_a_config_saved_meanwhile() {
+    let (bed, _fake) =
+        m17_drift_bed("links-m17-live-reread", std::time::Duration::from_secs(30)).await;
+    let mut post =
+        std::pin::pin!(bed.post("m17", json!({"action": "link", "target": "M17-XOR A"})));
+    tokio::select! {
+        r = &mut post => panic!("answered while the call was on air: {r:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+    }
+    let text = std::fs::read_to_string(&bed.t.paths.config).unwrap();
+    std::fs::write(&bed.t.paths.config, format!("# saved meanwhile\n{text}")).unwrap();
+    m17_call(&bed, "end", "t2");
+    let (_, body) = post.await;
+    assert_eq!(body["kept"], true, "{body}");
+    let text = std::fs::read_to_string(&bed.t.paths.config).unwrap();
+    assert!(text.starts_with("# saved meanwhile\n"), "{text}");
+    assert_eq!(m17_startup(&bed).0.as_deref(), Some("M17-XOR"));
 }
 
 /// A live change whose save fails still stands: the answer says it wasn't

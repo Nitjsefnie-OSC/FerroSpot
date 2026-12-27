@@ -160,7 +160,15 @@ export default function M17Control({ provider }: { provider: Provider }) {
       setPhase({ kind: 'failed', text: tRich('links.m17.restartFailed', { system: <Link to="/system">{t('links.m17.system')}</Link> }) })
       return
     }
-    setPhase({ kind: 'settling', ...what, started: Date.now() })
+    // Live, but not saved: it holds until the hotspot restarts (#819).
+    const done = r.notKept ? (
+      <>
+        {what.done} {t('links.m17.notKept')}
+      </>
+    ) : (
+      what.done
+    )
+    setPhase({ kind: 'settling', ...what, done, started: Date.now() })
   }
 
   // A *Link failed* from before this request (`before`, its `since`), or
@@ -389,7 +397,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
         )}
         {/* A held restart-based request can be dropped; a live one is
             already with m17-gateway. */}
-        {waitingForCall && phase.kind === 'sending' && (
+        {waitingForCall && phase.kind === 'sending' && !live && (
           <button type="button" className="button" onClick={stopWaiting}>
             {t('links.m17.stopWaiting')}
           </button>
