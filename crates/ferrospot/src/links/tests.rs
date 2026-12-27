@@ -1440,6 +1440,51 @@ async fn m17_refuses_targets_it_does_not_know() {
     );
 }
 
+/// A module the reflector doesn't list is refused before anything is sent
+/// (#819: m17-gateway would drop the link and stay unlinked); a reflector
+/// with no module list, or one of your own, isn't checked.
+#[tokio::test]
+async fn m17_refuses_a_module_the_reflector_does_not_list() {
+    let own = sx1255_linked() + "\n[hostfiles.own]\nm17 = [\"M17-OWN 192.0.2.30 17000\"]\n";
+    let bed = Bed::new("links-m17-module", &own).await;
+    let dir = &bed.t.paths.hostfiles_dir;
+    std::fs::write(
+        dir.join("M17Hosts.txt"),
+        format!("{M17_HOSTS}M17-OWN 192.0.2.12 17000\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("reflectors.json"),
+        r#"{"lists": {"m17": {"entries": [
+            {"designator": "XOR", "modules": [{"module": "A"}, {"module": "C"}]},
+            {"designator": "M17"},
+            {"designator": "OWN", "modules": [{"module": "A"}]}]}}}"#,
+    )
+    .unwrap();
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": "M17-XOR B"}))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["error"],
+        "M17-XOR has no module B; it lists A, C. Nothing was changed: choose one of its modules."
+    );
+    let config =
+        ferrospot_config::load_toml(&std::fs::read_to_string(&bed.t.paths.config).unwrap())
+            .unwrap();
+    assert_eq!(
+        config.m17.reflector.as_deref(),
+        Some("M17-M17"),
+        "the link stays"
+    );
+    for target in ["M17-XOR C", "M17-M17 Q", "M17-OWN Z"] {
+        let (status, body) = bed
+            .post("m17", json!({"action": "link", "target": target}))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{target}: {body}");
+    }
+}
+
 /// The M17 feed's link (#275) is what M17 link control reports.
 #[test]
 fn m17_state_is_m17_gateways_link_from_the_feed() {

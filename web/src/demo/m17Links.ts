@@ -11,7 +11,8 @@
 // `?demo-m17=live` is a hotspot whose m17-gateway changes links live
 // through its control service (#819): the request is taken at once, held
 // inside m17-gateway while M17 is busy, then made without a restart, and
-// the config (the startup link) stays as it is.
+// the config (the startup link) stays as it is. There, M17-EUR never answers
+// a link: m17-gateway stays linking to it.
 import type { M17GatewayLink, Snapshot } from '../feed.ts'
 import { checkLines } from '../settings/hostfiles/own.ts'
 import { demoOwnM17 } from './config.ts'
@@ -60,6 +61,9 @@ export function setDemoM17Variant(value: string | null | undefined): void {
 
 /** How long the simulated reflector takes to accept a live link. */
 export const DEMO_M17_LIVE_MS = 1500
+/** On the live hotspot, the reflector that never accepts a link, so the
+ * panel's *Still linking* can be seen (#819). */
+export const DEMO_M17_SILENT = 'M17-EUR'
 
 interface Change {
   /** What the config links to now; `null` once unlinked. */
@@ -267,7 +271,8 @@ export function demoM17Live(
   void demoM17Hold(now, undefined, sleep).then((held) => {
     if (held instanceof Response) return
     const at = now()
-    change = { link: plan.link, saved: at, ready: at + DEMO_M17_LIVE_MS, live: true }
+    const silent = plan.link?.reflector === DEMO_M17_SILENT
+    change = { link: plan.link, saved: at, ready: silent ? Infinity : at + DEMO_M17_LIVE_MS, live: true }
   })
   const what = plan.link ? `link to ${plan.link.reflector} ${plan.link.module}, live when idle` : 'unlink, live when idle'
   return json({ mode: 'm17', action: plan.link ? 'link' : 'unlink', how: 'live', sent: [what] }, 202)

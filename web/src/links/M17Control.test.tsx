@@ -517,4 +517,86 @@ describe('live link control (#819)', () => {
     feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
     expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
   })
+
+  /** Link to M17-XOR A live; m17-gateway starts it (`remote`) and the
+   * reflector doesn't answer for longer than the settle time. */
+  const stuck = async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const view = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(view.rerender, { m17_gateway: { ...linked('M17-XOR', 'A', '2026-12-20T20:00:00Z'), reason: 'remote' }, last_heard: [] })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS + 10)
+    })
+    return view
+  }
+
+  it("says it is still linking, rather than that nothing changed, while the reflector doesn't answer (#819)", async () => {
+    const { rerender } = await stuck()
+    expect(progress()).toHaveTextContent("Still linking to M17-XOR A… the reflector hasn't answered yet.")
+    expect(progress()).toHaveAttribute('data-phase', 'still-linking')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    expect(screen.queryByTestId('link-m17-link')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
+    // It keeps following m17-gateway, with no second time limit.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS * 5)
+    })
+    expect(progress()).toHaveAttribute('data-phase', 'still-linking')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:01:30Z'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+  })
+
+  it('reports a failure that arrives while still linking', async () => {
+    const { rerender } = await stuck()
+    feed(rerender, { m17_gateway: { action: 'failed', reason: 'timer', reflector: 'M17-XOR', module: 'A', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
+    expect(progress()).toHaveAttribute('data-phase', 'failed')
+  })
+
+  const unlinkTaken = { ...live, body: { ...live.body, action: 'unlink' } }
+
+  it('Cancel unlinks', async () => {
+    const { rerender } = await stuck()
+    replies = [unlinkTaken]
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-XOR A' }, { action: 'unlink' }]))
+    feed(rerender, { m17_gateway: { action: 'unlinked', reason: 'remote', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
+    expect(progress()).toHaveTextContent('Unlinked.')
+  })
+
+  it('Try again drops the attempt and links again, since m17-gateway ignores a repeat', async () => {
+    await stuck()
+    replies = [unlinkTaken, live]
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(posts.slice(1)).toEqual([{ action: 'unlink' }, { action: 'link', target: 'M17-XOR A' }]))
+    expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
+  })
+
+  it('stops after a refused unlink on Try again', async () => {
+    await stuck()
+    replies = [{ status: 503, body: { error: "m17-gateway didn't answer, so nothing was changed." } }]
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'failed'))
+    expect(posts).toHaveLength(2)
+  })
+
+  it('still gives up when m17-gateway never started the link', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS + 10)
+    })
+    expect(progress()).toHaveTextContent(/hasn't reported a new link yet/)
+  })
 })

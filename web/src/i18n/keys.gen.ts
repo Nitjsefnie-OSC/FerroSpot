@@ -425,6 +425,7 @@ export interface Messages {
   'links.loading': Record<never, never>
   'links.m17.already': { target: string | number }
   'links.m17.badModule': Record<never, never>
+  'links.m17.cancel': Record<never, never>
   'links.m17.find': Record<never, never>
   'links.m17.how': Record<never, never>
   'links.m17.howLive': Record<never, never>
@@ -443,8 +444,10 @@ export interface Messages {
   'links.m17.restarts': Record<never, never>
   'links.m17.results': Record<never, never>
   'links.m17.stillBusy': Record<never, never>
+  'links.m17.stillLinking': { target: string | number }
   'links.m17.stopWaiting': Record<never, never>
   'links.m17.system': Record<never, never>
+  'links.m17.tryAgain': Record<never, never>
   'links.m17.typeToFind': Record<never, never>
   'links.m17.unlink': Record<never, never>
   'links.m17.unlinkedNow': Record<never, never>

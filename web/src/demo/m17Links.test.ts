@@ -11,6 +11,7 @@ import {
   DEMO_M17_HANG_MS,
   DEMO_M17_HOLD_MS,
   DEMO_M17_LIVE_MS,
+  DEMO_M17_SILENT,
   DEMO_M17_POLL_MS,
   DEMO_M17_REFLECTORS,
   DEMO_M17_RESTART_MS,
@@ -321,5 +322,14 @@ describe('the live M17 hotspot (#819, ?demo-m17=live)', () => {
     // A bad request is still refused at once.
     const bad = await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: 'M17-NOPE A' }), undefined, u.now, u.sleep)
     expect(bad?.status).toBe(422)
+  })
+
+  it("never gets an answer from M17-EUR, so the panel's Still linking can be seen", async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const c = clock(QUIET)
+    await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: `${DEMO_M17_SILENT} B` }), undefined, c.now, c.sleep)
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: DEMO_M17_SILENT }))
+    expect(link(c.now() + 3_600_000)).toMatchObject({ action: 'linking', reason: 'remote' })
   })
 })

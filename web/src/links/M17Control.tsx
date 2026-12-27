@@ -20,7 +20,7 @@ import Link from '../Link.tsx'
 import ProblemText from '../ProblemText.tsx'
 import { postLink, type LinkRequest, type Provider } from './api.ts'
 import { m17Target } from '../status.ts'
-import { alreadyLinked, checkTarget, failedFor, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, splitTarget } from './m17.ts'
+import { alreadyLinked, checkTarget, failedFor, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, splitTarget, stillLinking } from './m17.ts'
 import './m17-control.css'
 import { refreshLinks } from './store.ts'
 
@@ -33,12 +33,17 @@ export const M17_OWN_ENTRIES = '/settings/hostfiles#m17'
 
 const FEED = feedSlice('m17_gateway', 'last_heard')
 
+/** A checked reflector and module, and the two written as one target. */
+type Target = { reflector: string; module: string; target: string }
+
 type Phase =
   | { kind: 'idle' }
   /** The request is out: held by the hotspot while a call is on air. */
   | { kind: 'sending'; text: ReactNode }
-  /** Saved and restarted: the stream says when the link is there. */
-  | { kind: 'settling'; text: ReactNode; done: ReactNode; until: (link: M17GatewayLink | undefined) => boolean; failed?: (link: M17GatewayLink | undefined) => boolean; started: number }
+  /** Saved and restarted: the stream says when the link is there. `to` is
+   * the link asked for; `late` once m17-gateway has been linking to it for
+   * longer than the settle time (live only, #819): still followed. */
+  | { kind: 'settling'; text: ReactNode; done: ReactNode; until: (link: M17GatewayLink | undefined) => boolean; failed?: (link: M17GatewayLink | undefined) => boolean; started: number; to?: Target; late?: boolean }
   | { kind: 'done'; text: ReactNode }
   | { kind: 'failed'; text: ReactNode }
 
@@ -95,12 +100,27 @@ export default function M17Control({ provider }: { provider: Provider }) {
       setPhase((p) => (p.kind === 'settling' ? { ...p, started: Date.now() } : p))
     }
   }, [heldLive])
+  // The link as the stream says it now, for the settle timer.
+  const linkNow = useRef(link)
   useEffect(() => {
-    if (!settling || heldLive) return
+    linkNow.current = link
+  })
+  useEffect(() => {
+    if (!settling || heldLive || settling.late) return
     const left = Math.max(0, settling.started + M17_SETTLE_MS - Date.now())
-    const timer = setTimeout(() => setPhase({ kind: 'failed', text: <ProblemText text={t('links.noChange', { logs: logsPlace() })} /> }), left)
+    const timer = setTimeout(
+      () =>
+        setPhase((p) =>
+          // m17-gateway took a live link and is still linking (the reflector
+          // hasn't answered, #819): not a failure; keep following it.
+          p.kind === 'settling' && live && p.to && stillLinking(linkNow.current, p.to.reflector, p.to.module)
+            ? { ...p, late: true }
+            : { kind: 'failed', text: <ProblemText text={t('links.noChange', { logs: logsPlace() })} /> },
+        ),
+      left,
+    )
     return () => clearTimeout(timer)
-  }, [settling, heldLive])
+  }, [settling, heldLive, live])
   // A request still held when the panel goes away is ended: nothing changes.
   useEffect(() => () => request.current?.abort(), [])
   // *Stop waiting* leaves with the button that had focus: hand it to Link.
@@ -112,24 +132,29 @@ export default function M17Control({ provider }: { provider: Provider }) {
   }, [phase.kind])
 
   const busy = phase.kind === 'sending' || phase.kind === 'settling'
+  // m17-gateway is still linking past the settle time: the link asked for.
+  const late = settling?.late ? settling.to : undefined
   const waitingForCall = (phase.kind === 'sending' && callOnAir) || heldLive
   const noList = list.length === 0
   const matches = matchReflectors(list, reflector, M17_MAX_RESULTS, own)
   const selected = listedReflector(list, reflector)
   const check = checkTarget(list, reflector, module)
 
-  const run = async (body: LinkRequest, what: Pick<Extract<Phase, { kind: 'settling' }>, 'text' | 'done' | 'until' | 'failed'>) => {
+  /** Send one request; whether it was taken (a refusal is shown). */
+  const send = async (body: LinkRequest, text: ReactNode) => {
     const controller = new AbortController()
     request.current = controller
-    setPhase({ kind: 'sending', text: what.text })
+    setPhase({ kind: 'sending', text })
     const r = await postLink('m17', body, controller.signal)
     if (request.current === controller) request.current = undefined
     // Stopped from here: the panel is already back to idle.
-    if (!r.ok && r.stopped) return
-    if (!r.ok) {
-      setPhase({ kind: 'failed', text: r.busy ? t('links.m17.stillBusy') : <ProblemText text={r.message} /> })
-      return
-    }
+    if (!r.ok && !r.stopped) setPhase({ kind: 'failed', text: r.busy ? t('links.m17.stillBusy') : <ProblemText text={r.message} /> })
+    return r
+  }
+
+  const run = async (body: LinkRequest, what: Pick<Extract<Phase, { kind: 'settling' }>, 'text' | 'done' | 'until' | 'failed' | 'to'>) => {
+    const r = await send(body, what.text)
+    if (!r.ok) return
     void refreshLinks()
     if (r.restartFailed) {
       setPhase({ kind: 'failed', text: tRich('links.m17.restartFailed', { system: <Link to="/system">{t('links.m17.system')}</Link> }) })
@@ -137,6 +162,20 @@ export default function M17Control({ provider }: { provider: Provider }) {
     }
     setPhase({ kind: 'settling', ...what, started: Date.now() })
   }
+
+  // A *Link failed* from before this request (`before`, its `since`), or
+  // about another link, isn't its result.
+  const linkTo = (to: Target, before: string | undefined) =>
+    run(
+      { action: 'link', target: to.target },
+      {
+        text: tRich('links.m17.linking', { target: name(to.target) }),
+        done: tRich('links.m17.linkedNow', { target: name(to.target) }),
+        until: (l) => linkedTo(l, to.reflector, to.module),
+        failed: (l) => failedFor(l, to.reflector, to.module, before),
+        to,
+      },
+    )
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
@@ -166,22 +205,18 @@ export default function M17Control({ provider }: { provider: Provider }) {
       setPhase({ kind: 'done', text: tRich('links.m17.already', { target: name(target) }) })
       return
     }
-    // A *Link failed* from before this request, or about another link, isn't
-    // its result.
-    const before = link?.since
-    void run(
-      { action: 'link', target },
-      {
-        text: tRich('links.m17.linking', { target: name(target) }),
-        done: tRich('links.m17.linkedNow', { target: name(target) }),
-        until: (l) => linkedTo(l, check.reflector, check.module),
-        failed: (l) => failedFor(l, check.reflector, check.module, before),
-      },
-    )
+    void linkTo(check, link?.since)
   }
 
   const unlink = () =>
     void run({ action: 'unlink' }, { text: t('links.m17.unlinking'), done: t('links.m17.unlinkedNow'), until: notLinked })
+
+  // m17-gateway ignores a link to the one it is already linking to, so
+  // *Try again* drops that attempt first, then links afresh.
+  const tryAgain = async (to: Target) => {
+    const r = await send({ action: 'unlink' }, tRich('links.m17.linking', { target: name(to.target) }))
+    if (r.ok) await linkTo(to, linkNow.current?.since)
+  }
 
   const stopWaiting = () => {
     request.current?.abort()
@@ -315,11 +350,24 @@ export default function M17Control({ provider }: { provider: Provider }) {
         </p>
       )}
       <div className="link-actions">
-        <button type="submit" ref={linkButton} className="button primary" disabled={busy || noList} aria-describedby={describedBy} data-testid="link-m17-link">
-          {/* One piece of text, so the button's gap doesn't split the sentence. */}
-          <span>{check.ok ? tRich('links.m17.linkTo', { target: name(check.target) }) : t('links.m17.link')}</span>
-        </button>
-        {(live ? !notLinked(link) : current) && (
+        {/* Still linking (#819): the two ways on, in place of Link and Unlink. */}
+        {late && (
+          <>
+            <button type="button" className="button primary" onClick={() => void tryAgain(late)}>
+              {t('links.m17.tryAgain')}
+            </button>
+            <button type="button" className="button" onClick={unlink}>
+              {t('links.m17.cancel')}
+            </button>
+          </>
+        )}
+        {!late && (
+          <button type="submit" ref={linkButton} className="button primary" disabled={busy || noList} aria-describedby={describedBy} data-testid="link-m17-link">
+            {/* One piece of text, so the button's gap doesn't split the sentence. */}
+            <span>{check.ok ? tRich('links.m17.linkTo', { target: name(check.target) }) : t('links.m17.link')}</span>
+          </button>
+        )}
+        {!late && (live ? !notLinked(link) : current) && (
           <button type="button" className="button" disabled={busy} aria-describedby={describedBy} onClick={unlink}>
             {t('links.m17.unlink')}
           </button>
@@ -333,8 +381,12 @@ export default function M17Control({ provider }: { provider: Provider }) {
         )}
       </div>
       {/* Always in the page, so a change of its text is announced. */}
-      <p className="link-progress" role="status" data-phase={waitingForCall ? 'waiting' : phase.kind} data-testid="link-progress-m17">
-        {waitingForCall ? t('links.m17.waitingCall') : phase.kind !== 'idle' && phase.text}
+      <p className="link-progress" role="status" data-phase={waitingForCall ? 'waiting' : late ? 'still-linking' : phase.kind} data-testid="link-progress-m17">
+        {waitingForCall
+          ? t('links.m17.waitingCall')
+          : late
+            ? tRich('links.m17.stillLinking', { target: name(late.target) })
+            : phase.kind !== 'idle' && phase.text}
       </p>
       <HelpDetails testId="link-help-m17">
         <p>{live ? t('links.m17.howLive') : t('links.m17.how')}</p>

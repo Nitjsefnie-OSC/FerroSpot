@@ -17,9 +17,11 @@
 use std::path::PathBuf;
 
 use axum::http::StatusCode;
+use ferrospot_config::dstar_hosts::REFLECTORS_FILE;
 use ferrospot_config::m17::{self, M17_GATEWAY_INI, M17_HOSTS_FILE, M17Reflector};
 use ferrospot_config::model::Config;
 use ferrospot_config::own_hosts::{m17_hosts, parse_m17};
+use ferrospot_config::targets;
 use serde_json::{Value, json};
 
 use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then};
@@ -203,5 +205,36 @@ fn target(ctx: &Context<'_>, target: &str) -> Result<(String, String), Refusal> 
             "{reflector} isn't in the M17 reflector list. Choose a reflector from the list."
         )));
     }
+    // A module the reflector doesn't have would drop the link and leave the
+    // hotspot unlinked (#819): refused before anything is sent.
+    if let Some(letters) = listed_modules(ctx, &reflector)
+        && !letters.contains(&module)
+    {
+        return Err(Refusal::target(format!(
+            "{reflector} has no module {module}; it lists {}. Nothing was changed: choose one of its modules.",
+            letters.join(", ")
+        )));
+    }
     Ok((reflector, module))
+}
+
+/// The modules `reflectors.json` lists for `reflector`, if it lists any.
+/// `None` (nothing to check against) without the file, for a reflector it
+/// doesn't have or names no modules for, and for one of your own entries,
+/// which may point somewhere else.
+fn listed_modules(ctx: &Context<'_>, reflector: &str) -> Option<Vec<String>> {
+    let own = parse_m17(&ctx.config.hostfiles.own.m17).unwrap_or_default();
+    if own.iter().any(|r| r.name == reflector) {
+        return None;
+    }
+    let text = std::fs::read_to_string(ctx.paths.hostfiles_dir.join(REFLECTORS_FILE)).ok()?;
+    let listed = targets::m17(&text).ok()?;
+    let letters: Vec<String> = listed
+        .into_iter()
+        .find(|t| t.name == reflector)?
+        .modules
+        .iter()
+        .map(|m| m.letter.to_string())
+        .collect();
+    (!letters.is_empty()).then_some(letters)
 }
