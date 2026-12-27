@@ -32,6 +32,12 @@ function memIo(files: Record<string, string>, git: Record<string, string> = {}):
   }
 }
 
+describe('the real catalogue (CI)', () => {
+  it('has every key in its area file, sorted, and en.json and keys.gen.ts made from them', () => {
+    expect(runI18n(nodeIo(join(web, 'src/i18n')), true).problems).toEqual([])
+  })
+})
+
 describe('areaOf', () => {
   it('takes the longest whole-segment prefix, for a key and its note', () => {
     expect(areaOf('settings.networks.dmr.title')).toBe('settings-network')

@@ -1,30 +1,21 @@
-// `npm run i18n`: check the catalogues and write src/i18n/keys.gen.ts from
-// en.json. `--check` (run before typecheck): fail instead of writing when the
-// file is out of date. Node runs this TypeScript directly (type stripping).
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+// `npm run i18n`: check the catalogues, rewrite the English area files
+// (src/i18n/en/<area>.json, tools/i18n-areas.ts) in their layout, and write
+// src/i18n/en.json and src/i18n/keys.gen.ts from them. `--check` (`npm run
+// lint`): fail instead of writing when a file is out of date. Node runs this
+// TypeScript directly (type stripping).
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkCatalogueFiles, generateKeys, type Arb } from './i18n.ts'
+import { nodeIo, runI18n } from './i18n-areas.ts'
+import { checkCatalogueFiles } from './i18n.ts'
 
 const dir = join(import.meta.dirname, '../src/i18n')
-const files = Object.fromEntries(
+const { problems, enText } = runI18n(nodeIo(dir), process.argv.includes('--check'))
+const translations = Object.fromEntries(
   readdirSync(dir)
-    .filter((f) => f.endsWith('.json'))
+    .filter((f) => f.endsWith('.json') && f !== 'en.json')
     .map((f) => [f, readFileSync(join(dir, f), 'utf8')]),
 )
-const problems = checkCatalogueFiles(files)
-const source = JSON.parse(files['en.json']!) as Arb
-const out = join(dir, 'keys.gen.ts')
-const want = generateKeys(source)
-let have = ''
-try {
-  have = readFileSync(out, 'utf8')
-} catch {
-  // Not generated yet.
-}
-if (have !== want) {
-  if (process.argv.includes('--check')) problems.push('src/i18n/keys.gen.ts is out of date: run `npm run i18n`')
-  else writeFileSync(out, want)
-}
+problems.push(...checkCatalogueFiles({ ...translations, 'en.json': enText }))
 if (problems.length > 0) {
   console.error(problems.join('\n'))
   process.exit(1)
