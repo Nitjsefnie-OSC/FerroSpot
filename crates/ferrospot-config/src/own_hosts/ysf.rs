@@ -186,12 +186,11 @@ pub fn merged_hosts(
     resolve: &mut dyn FnMut(&str) -> Vec<IpAddr>,
 ) -> Merged {
     let parsed = downloaded.and_then(|text| {
-        let mut doc: Value = serde_json::from_str(text).ok()?;
+        // A file YsfHosts reads has `reflectors` as an array.
         let hosts = YsfHosts::parse(text).ok()?;
-        match doc["reflectors"].take() {
-            Value::Array(list) => Some((doc, list, hosts)),
-            _ => None,
-        }
+        let mut doc: Value = serde_json::from_str(text).ok()?;
+        let list = std::mem::take(doc.get_mut("reflectors")?.as_array_mut()?);
+        Some((doc, list, hosts))
     });
     let (mut doc, mut list, hosts) =
         parsed.unwrap_or_else(|| (json!({}), Vec::new(), YsfHosts::default()));
