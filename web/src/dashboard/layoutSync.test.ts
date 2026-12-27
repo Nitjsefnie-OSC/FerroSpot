@@ -20,6 +20,7 @@ import {
   isEmpty,
   keepUnknown,
   keepUnknownPages,
+  keepUnknownSizes,
   layoutChanged,
   layoutEdits,
   layoutRevision,
@@ -290,6 +291,40 @@ describe('the layout document', () => {
     // Reset to the default: no unknown ids to keep.
     expect(withUnknown(SERVER, EMPTY)).toEqual(EMPTY)
   })
+
+  it('decodes card sizes (#811) like the server, and keeps those of unknown cards', () => {
+    const phone = (sizes: unknown) => decodeDoc({ version: 1, phone: { pages: [], hidden: [], sizes } })?.phone
+    // Sorted by id, so layouts compare by content; bad ids and values go.
+    expect(phone({ radio: 'tall', aprs: 'compact', Now: 'tall', modes: 'normal', now: 3 })).toEqual({
+      pages: [],
+      hidden: [],
+      sizes: { aprs: 'compact', radio: 'tall' },
+    })
+    // None, or none left: no `sizes` at all.
+    expect(phone({})).toEqual({ pages: [], hidden: [] })
+    expect(phone(['now'])).toEqual({ pages: [], hidden: [] })
+    const many = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`c${i}`, 'tall']))
+    expect(Object.keys(phone(many)?.sizes ?? {})).toHaveLength(64)
+
+    expect(keepUnknownSizes(undefined, undefined)).toBeUndefined()
+    expect(keepUnknownSizes({ aprs: 'tall', now: 'compact' }, { radio: 'compact' })).toEqual({
+      aprs: 'tall',
+      radio: 'compact',
+    })
+    // The dashboard's own choice wins.
+    expect(keepUnknownSizes({ aprs: 'tall' }, { aprs: 'compact' })).toEqual({ aprs: 'compact' })
+    const sized: LayoutDoc = { ...SERVER, phone: { ...SERVER.phone!, sizes: { aprs: 'tall', now: 'compact' } } }
+    expect(withUnknown(sized, { ...EMPTY, phone: { pages: [['now']], hidden: [] } }).phone).toEqual({
+      pages: [['now', 'aprs']],
+      hidden: [],
+      sizes: { aprs: 'tall' },
+    })
+    // Reset: every card Normal again, unknown ones too.
+    expect(withUnknown(sized, EMPTY).phone).toBeNull()
+    // A stored layout round-trips through the dashboard's keys.
+    writeLocal(store, sized)
+    expect(localDoc(store)).toEqual(sized)
+  })
 })
 
 describe('signed in', () => {
@@ -309,6 +344,55 @@ describe('signed in', () => {
     expect(layoutRevision.get()).toBe(0)
     await flushLayout()
     expect(puts()).toHaveLength(0)
+  })
+
+  describe('the upgrade from a version 1 layout on the hotspot (#426, NFR-12)', () => {
+    // As B1–B4 stored it: sized cells, and the order the hotspot got beside them.
+    const items: CellDoc[] = [
+      { id: 'now', x: 0, y: 0, w: 6, h: 3 },
+      { id: 'activity', x: 6, y: 0, w: 6, h: 4 },
+      { id: 'radio', x: 0, y: 4, w: 4, h: 2 },
+    ]
+    const desktop = JSON.stringify({ version: 2, items, hidden: ['health'], order: ['now', 'activity', 'radio', 'health'] })
+    const narrow = stored(['radio', 'now', 'activity'], ['health'])
+    const v1 = (order: string[]) => ({ version: 1, desktop: { order, hidden: ['health'] }, tablet: null, phone: null, folded: null })
+
+    beforeEach(() => {
+      store.setItem(DESKTOP, desktop)
+      store.setItem(NARROW_KEY, narrow)
+      store.setItem(OWNER_KEY, 'admin')
+    })
+
+    it('keeps the cells and the narrow layout set here, and sends them as version 2', async () => {
+      server.me = v1(['now', 'activity', 'radio', 'health'])
+      await startLayoutSync('user:admin')
+      expect(store.getItem(DESKTOP)).toBe(desktop)
+      expect(store.getItem(NARROW_KEY)).toBe(narrow)
+      expect(layoutRevision.get()).toBe(0)
+      expect(puts()).toHaveLength(1)
+      expect(puts()[0]!.body).toEqual({
+        ...EMPTY,
+        desktop: { items, hidden: ['health'] },
+        desktop_narrow: grid(['radio', 'now', 'activity'], ['health']),
+      })
+      // From then on the hotspot has them, and nothing changes.
+      resetLayoutSync()
+      await startLayoutSync('user:admin')
+      expect(puts()).toHaveLength(1)
+      expect(store.getItem(DESKTOP)).toBe(desktop)
+      expect(store.getItem(NARROW_KEY)).toBe(narrow)
+    })
+
+    it('takes the hotspot’s layout when it reads in another order', async () => {
+      server.me = v1(['activity', 'now', 'radio', 'health'])
+      await startLayoutSync('user:admin')
+      expect(puts()).toHaveLength(0)
+      expect(layoutRevision.get()).toBe(1)
+      // Laid out from the order (the cards it doesn't name follow).
+      expect(idsOf(localDoc(store).desktop)?.slice(0, 3)).toEqual(['activity', 'now', 'radio'])
+      expect(store.getItem(DESKTOP)).not.toBe(desktop)
+      expect(store.getItem(NARROW_KEY)).toBeNull()
+    })
   })
 
   it('sends changes, debounced, with the CSRF token and the unknown cards', async () => {

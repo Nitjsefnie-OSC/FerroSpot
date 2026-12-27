@@ -74,7 +74,7 @@ yet; see [requirements](requirements.md) for status and the
 | GET | `/api/v1/hostfiles/m17-reflectors` | The M17 reflectors for the reflector picker (#603, `app/targets.rs`): an entry for each name in `M17Hosts.txt`, which is what M17 link control accepts, with details from `reflectors.json` (`lists.m17`): `{"state": "ok"\|"missing", "generated_at": ..., "modified": <`M17Hosts.txt`'s modification time, Unix seconds, or null>, "entries": [[name, listed name, country, description, modules, encrypted modules], ...]}`, e.g. `["M17-002", "CumbriaCQ.com M17", "GB", "…", "AC", "D"]`: the modules as letters, the encrypted ones apart. Without `reflectors.json`, or for a name it doesn't have, the details are empty strings and the name still lists. Plain text, country, `ETag` and caching as the D-Star list. Signed in |
 | GET | `/api/v1/about` | The About page (#259, decision 49): `build` (version, commit, ref, build time, image tag, architecture and the pinned upstream commits, from the image's `FSP_BUILD_*` variables; anything missing is left out) and, signed in only (decision 53), `updates` (`check_daily`, `url`, and the `last` check if one ran since the start) |
 | GET, PUT | `/api/v1/auth/settings` | Settings → Security (decision 53): `{"anonymous_view": bool}` as the config file says; `PUT` sets `[auth] anonymous_view` in the file in place and applies it (`409` without a config file or with one that isn't TOML). Signed in; `PUT` needs the CSRF token |
-| GET, PUT | `/api/v1/me/layout` | The signed-in account's dashboard layout (#296, `layout.rs`): `{"version": 2, "desktop": {"items", "hidden"} \| null, "desktop_narrow": {"items", "hidden"} \| null, "tablet": {"pages", "hidden"} \| null, "phone": {"pages", "hidden"} \| null, "folded": {"collapsed"?, "open_on_problems"?} \| null}`. `items` are the desktop grids' cells (#426), `[{"id", "x", "y", "w", "h"}]` in cells from the top and the inline start, `desktop_narrow` the narrow grid's own once edited there; the other lists are card ids (`open_on_problems` too: the cards that open when they have a problem, not a flag); `null` (or left out) is the built-in default. `GET` answers `null` while the account has none, and a file saved before #426 as it is: version 1, with `desktop: {"order", "hidden"}` and no `desktop_narrow`, which the web app lays out in that order. `PUT` (JSON, max 16 KiB, CSRF token) answers `204`; `422` with a reason for another `version` (version 1 too, so a page still on an older dashboard can't write an order over the cells), an unknown field, an id that isn't 1 to 32 of `a-z`, `0-9` and `-`, an id listed twice (in a list, or across a device class's pages), more than 64 ids or 32 pages, a cell value that isn't a whole number from 0 to 500 or a `w`/`h` of 0; `413` too big, `415` not JSON. Overlapping cells and sizes past a card's limits are kept, and the web app settles them when it draws. Ids the server doesn't know are kept. Signed in only: never a viewer (`401`). While `[dashboard] disable_user_layouts` is on (#426 part B6c), `PUT` answers `403` `{"error", "code": "user_layouts_disabled"}` for every account, and `GET` still answers the saved layout, which is kept for when the key goes off |
+| GET, PUT | `/api/v1/me/layout` | The signed-in account's dashboard layout (#296, `layout.rs`): `{"version": 2, "desktop": {"items", "hidden"} \| null, "desktop_narrow": {"items", "hidden"} \| null, "tablet": {"pages", "hidden"} \| null, "phone": {"pages", "hidden"} \| null, "folded": {"collapsed"?, "open_on_problems"?} \| null}`. `items` are the desktop grids' cells (#426), `[{"id", "x", "y", "w", "h"}]` in cells from the top and the inline start, `desktop_narrow` the narrow grid's own once edited there; the other lists are card ids (`open_on_problems` too: the cards that open when they have a problem, not a flag); a `tablet` or `phone` may also carry `sizes`, card ids mapped to `compact` or `tall` (the card heights on the pager, #811; a card left out is Normal); `null` (or left out) is the built-in default. `GET` answers `null` while the account has none, and a file saved before #426 as it is: version 1, with `desktop: {"order", "hidden"}` and no `desktop_narrow`, which the web app lays out in that order. `PUT` (JSON, max 16 KiB, CSRF token) answers `204`; `422` with a reason for another `version` (version 1 too, so a page still on an older dashboard can't write an order over the cells), an unknown field, an id that isn't 1 to 32 of `a-z`, `0-9` and `-`, an id listed twice (in a list, or across a device class's pages), more than 64 ids or 32 pages, a cell value that isn't a whole number from 0 to 500 or a `w`/`h` of 0, a size other than `compact` or `tall`; `413` too big, `415` not JSON. Overlapping cells and sizes past a card's limits are kept, and the web app settles them when it draws. Ids the server doesn't know are kept. Signed in only: never a viewer (`401`). While `[dashboard] disable_user_layouts` is on (#426 part B6c), `PUT` answers `403` `{"error", "code": "user_layouts_disabled"}` for every account, and `GET` still answers the saved layout, which is kept for when the key goes off |
 | GET | `/api/v1/layout/policy` | `{"user_layouts_disabled": bool}`: `[dashboard] disable_user_layouts` as last read (at startup and after each apply, #426 part B6c). While `true`, everyone sees the station default and only an admin changes it, through `PUT /api/v1/layout/default`. Open to viewers like the default (`Access::Viewer`) |
 | GET, PUT, DELETE | `/api/v1/layout/default` | The station default layout, same body: `default.json` when an admin set one, else the layout in the file `[dashboard] default_layout` names (#426 part B6b, read at startup and after each apply), else `null`. `GET` is open to anonymous viewers (decision 53); `PUT` and `DELETE` need an admin's session and the CSRF token (the policy table's `Access::Admin` rows, #426). `DELETE` (*Reset the default*) removes `default.json` and answers `204`, also when none was set, so the config file's or the built-in layout is the default again. The web app's *Export layout* file (`web/src/dashboard/layoutFile.ts`) wraps this body as `{"kind": "ferrospot-layout", "exported", "ferrospot", "layout"}` |
 | GET | `/api/v1/layout/default/source` | Where the station default comes from, for the admin's *This hotspot's default* group (#426 part B6b): `{"source": "here" \| "file" \| "built_in", "path": string \| null, "problem": "not_found" \| "unreadable" \| "not_layout" \| "newer" \| "damaged" \| null}`. `path` is `[dashboard] default_layout` when set, `problem` why its file isn't used. An admin's session only (`Access::Admin`), since it names a path in the config. A file that can't be used also shows on `GET /api/v1/health` as `default_layout: {"problem", "path"?}` (the path for a signed-in session only) |
@@ -1089,6 +1089,43 @@ Planned: host-file and backup endpoints.
    one record with `pread`; a lookup by callsign binary-searches the key
    table on disk. `ferrospot --lookup-dmr-id <ID|CALLSIGN|bench>` looks
    entries up and times them, for troubleshooting and for measuring a board.
+
+## Backup import
+
+A Pi-Star or WPSD Classic backup (FR-12a) is read file by file by the
+tolerant INI reader (`ferrospot-config/src/import/reader.rs`, #493), and each
+file's mapping fills a draft config and the report: every source key is
+mapped (with its config field), ignored (with a reason code and the reason)
+or unknown, and the report holds no values (NFR-4). `mmdvmhost` makes the
+draft (#494); the gateways add to it (#495):
+
+- **`dmrgateway`:** each `[DMR Network N]` becomes one `[[dmr.networks]]`
+  entry in file order, disabled ones included as `enabled = false`: `Name`,
+  `Enabled`, `Address`, `Port`, `Password`, `Options`, `Location`, `Id`, and
+  each `TGRewrite*`, `PCRewrite*`, `TypeRewrite*`, `SrcRewrite*`,
+  `TGDynRewrite*`, `IdRewrite*`, `PassAllTG*` and `PassAllPC*` key as one
+  entry of its list, in file order. A key the network lacks gets
+  DMRGateway's default where it differs from FerroSpot's (`Enabled` off,
+  `Location` on); flags are on only at `1`, as DMRGateway reads them; a rule
+  that can't be read is left out with `invalid_rule`. **Login ID**
+  (decision 39): the station ID plus a suffix from 01 to 99 becomes `essid`
+  (decision 112), a network without `Id` takes the `mmdvmhost` suffix, and
+  one #490's rules refuse (decision 97) is left out and its network is
+  imported disabled, so nothing logs in with an identity the backup didn't
+  have: the report gives `login_id_refused` on the network's `Id` and
+  `Enabled` rows, the import's notes name the field, the value and the
+  reason, and the user sets the ID and enables the network. **Names** FerroSpot refuses, or that an earlier network has,
+  get a proposed name (allowed characters kept, else the section name; a
+  number added to a duplicate), and the notes give the original and the
+  proposed one. `[XLX Network]` is ignored ("XLX not supported yet");
+  `[General]`, `[Info]`, `[Log]`, `[Voice]`, `[APRS]`, `[GPSD]`, `[MQTT]`,
+  `[Dynamic TG Control]`, `[Remote Control]` and `[Remote Commands]` are
+  ignored ("FerroSpot renders its own").
+
+Passwords and options go into the draft only: the report lists the fields a
+secret filled, never a value. Golden files under
+`crates/ferrospot-config/tests/golden/import/` pin each mapping, from
+synthetic fixtures (fake values only).
 
 ## Radio id
 
