@@ -134,7 +134,10 @@ router answers has a row.
 | `GET /api/v1/status`, `/status/stream`, `/stream`, `/services` | Viewers (see below) and signed-in users |
 | `GET /api/v1/about` | Viewers get the build facts only; signed-in users also the update settings and the last check |
 | `GET /api/v1/layout/default` (#296) | Viewers and signed-in users: the station's default dashboard layout |
-| `GET`/`PUT /api/v1/me/layout`, `PUT /api/v1/layout/default` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's); the default needs an admin |
+| `GET`/`PUT /api/v1/me/layout` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's). While `[dashboard] disable_user_layouts` is on (#426 part B6c), `PUT` answers `403` with `"code": "user_layouts_disabled"` for every account, admins included (an admin's edits go to the default); the saved files stay |
+| `GET /api/v1/layout/policy` (#426 part B6c) | Viewers and signed-in users: `{"user_layouts_disabled": bool}`, so the web app knows which layout to draw |
+| `PUT`/`DELETE /api/v1/layout/default` (#296, #426) | An admin (`Access::Admin`, the only such rows with the one below; tested): set the layout everyone without their own sees, or remove it (*Reset the default*), so the config file's or the built-in layout is the default again. Another role's session gets `403` from the route check and from the handler |
+| `GET /api/v1/layout/default/source` (#426 part B6b) | An admin (`Access::Admin`): where the default comes from and the `[dashboard] default_layout` path, which names a file inside the container, so no viewer gets it |
 | `GET`/`PUT /api/v1/config`, `GET /api/v1/config/status`, `/config/schema`, `POST /config/validate`, `/config/preview` | Signed in |
 | `GET /api/v1/hostfiles/ysf-reflectors` (the YSF startup picker's list, #353) | Signed in |
 | `GET /api/v1/hostfiles/dmr-talkgroups` (BrandMeister talkgroup names, #603) | Signed in |

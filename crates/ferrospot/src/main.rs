@@ -33,6 +33,7 @@ mod layout;
 mod links;
 mod metrics;
 mod modem_probe;
+mod own_ysf;
 mod power;
 mod proxy;
 mod radio;
@@ -357,6 +358,13 @@ fn start_followers(state: &app::State) {
     // Talkgroup names for a layout-3 Nextion (#219).
     let talkgroups = talkgroups::Updater::new(state.paths.hostfiles_dir.clone());
     tokio::spawn(talkgroups.run(state.talkgroups.subscribe()));
+    // Their names on DMR group calls (#425).
+    tokio::spawn(talkgroups::names::follow(
+        Arc::clone(&state.feed),
+        state.paths.hostfiles_dir.clone(),
+        state.talkgroups.subscribe(),
+        talkgroups::names::POLL,
+    ));
     // The gpsd client (#284): idle unless `[gps] enabled`.
     gps::start(state);
     // The CW ID timer (decision 92): idle unless `[station.cw_id] enabled`.
@@ -365,6 +373,8 @@ fn start_followers(state: &app::State) {
     aprs_is::start(state);
     // The BrandMeister API key check (#508): idle without a key.
     bm_api::start(state);
+    // The YSF list with your own reflectors (#740): idle without any.
+    tokio::spawn(own_ysf::run(state.paths.clone(), own_ysf::REFRESH));
 }
 
 /// The modes that do one thing and exit instead of serving:

@@ -62,11 +62,18 @@ pub(crate) const MANAGED: &[(&str, &str)] = &[
 
 /// Rendered files a service reads besides its [`MANAGED`] file, each with
 /// that file's name: a change to one restarts the same service. Your own
-/// M17 reflectors (#740) are m17-gateway's `OverrideHostFile`.
-pub(crate) const SIDECARS: &[(&str, &str)] = &[(
-    ferrospot_config::own_hosts::M17_OWN_HOSTS_FILE,
-    ferrospot_config::m17::M17_GATEWAY_INI,
-)];
+/// M17 reflectors (#740) are m17-gateway's `OverrideHostFile`; your own YSF
+/// reflectors are merged into the list YSFGateway reads ([`crate::own_ysf`]).
+pub(crate) const SIDECARS: &[(&str, &str)] = &[
+    (
+        ferrospot_config::own_hosts::M17_OWN_HOSTS_FILE,
+        ferrospot_config::m17::M17_GATEWAY_INI,
+    ),
+    (
+        ferrospot_config::own_hosts::ysf::YSF_OWN_HOSTS_FILE,
+        "YSFGateway.ini",
+    ),
+];
 
 /// Where versions before decision 16 kept the rendered files, on disk.
 pub const LEGACY_RENDERED_DIR: &str = "/data/rendered";
@@ -717,6 +724,7 @@ where
             report.config_changed = true;
         }
         apply_rendered_with(planned, &mut rollback, &mut report, write_fn, remove_fn)
+            .map(|set| build_ysf_list(&config, paths, set))
     })();
 
     let to_restart = match to_restart {
@@ -743,16 +751,28 @@ pub(crate) fn keep_stored_secrets<'a>(
     ferrospot_config::secrets::restore(text, stored)
 }
 
-/// The parsed `YSFHosts.json` in `dir`, `None` when it is missing or can't
-/// be parsed. Parsed again only when its size or modification time changes:
+/// The YSF list with your own reflectors, built once the rendered files
+/// are written and before the services in `to_restart` (YSFGateway among
+/// them) restart on it. A failure is logged: the files are applied by then.
+fn build_ysf_list<T>(config: &Config, paths: &Paths, to_restart: T) -> T {
+    if let Err(e) = crate::own_ysf::refresh(config, paths) {
+        let msg = format!("the YSF list with your own reflectors wasn't written: {e}");
+        tracing::error!("{msg}");
+    }
+    to_restart
+}
+
+/// The parsed YSF host file at `path` (a `YSFHosts.json`, or the merged
+/// list of [`crate::own_ysf`]), `None` when it is missing or can't be
+/// parsed. Parsed again only when its size or modification time changes:
 /// the status page asks every 30 s, and the file is about 0.5 MB (NFR-1).
-pub fn ysf_hosts(dir: &Path) -> Option<Arc<YsfHosts>> {
+pub fn ysf_hosts(path: &Path) -> Option<Arc<YsfHosts>> {
     /// The file's path, modification time and size, and what it parsed to
     /// (`None`: it didn't, which is logged once per version of the file).
-    /// Keyed by path: the server has one, tests one each.
+    /// Keyed by path: the server has two, tests one each.
     type Cached = (SystemTime, u64, Option<Arc<YsfHosts>>);
     static CACHE: Mutex<BTreeMap<PathBuf, Cached>> = Mutex::new(BTreeMap::new());
-    let path = dir.join(hosts::YSF_HOSTS_FILE);
+    let path = path.to_owned();
     let meta = std::fs::metadata(&path).ok()?;
     let modified = meta.modified().ok()?;
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -775,10 +795,12 @@ pub fn ysf_hosts(dir: &Path) -> Option<Arc<YsfHosts>> {
     parsed
 }
 
-/// `ysf.startup` checked against the host files in `paths`.
+/// `ysf.startup` checked against the host files in `paths` and the config's
+/// own YSF reflectors (#740), as YSFGateway will read them.
 pub fn check_ysf_startup(config: &Config, paths: &Paths) -> hosts::StartupCheck {
-    let hosts = ysf_hosts(&paths.hostfiles_dir);
-    hosts::check_ysf_startup(config, hosts.as_deref())
+    let downloaded = paths.hostfiles_dir.join(hosts::YSF_HOSTS_FILE);
+    crate::own_ysf::check_startup(config, &downloaded)
+        .unwrap_or_else(|| hosts::check_ysf_startup(config, ysf_hosts(&downloaded).as_deref()))
 }
 
 /// The links a config starts with, checked against the host files in
@@ -888,6 +910,16 @@ pub fn web_settings(paths: &Paths) -> ferrospot_config::model::Web {
         .map_or_else(Default::default, |c| c.web)
 }
 
+/// `[dashboard]` of the config on disk (#426 parts B6b, B6c): the defaults
+/// (no layout file, users' own layouts allowed) without a file or with one
+/// that doesn't load.
+pub fn dashboard_settings(paths: &Paths) -> ferrospot_config::model::Dashboard {
+    std::fs::read_to_string(&paths.config)
+        .ok()
+        .and_then(|text| ferrospot_config::load_toml(&text).ok())
+        .map_or_else(Default::default, |c| c.dashboard)
+}
+
 /// Where the DMR ID database comes from, per the config on disk; `None`
 /// without a valid config.
 pub fn dmr_id_source(paths: &Paths) -> Option<crate::dmrid::Source> {
@@ -987,7 +1019,7 @@ where
 
     let to_restart =
         match apply_rendered_with(planned, &mut rollback, &mut report, write_fn, remove_fn) {
-            Ok(set) => set,
+            Ok(set) => build_ysf_list(&config, paths, set),
             Err(e) => {
                 rollback.restore();
                 return Err(e);

@@ -714,7 +714,7 @@ fn is_hostname(s: &str) -> bool {
 }
 
 /// 1-32 characters: letters, digits, space, `-`, `_`, `+` and `.`.
-fn is_network_name(s: &str) -> bool {
+pub(crate) fn is_network_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
         && s.chars()
@@ -1335,6 +1335,7 @@ mod tests {
             gps: crate::model::Gps::default(),
             metrics: crate::model::Metrics::default(),
             aprs: crate::model::Aprs::default(),
+            dashboard: crate::model::Dashboard::default(),
         }
     }
 

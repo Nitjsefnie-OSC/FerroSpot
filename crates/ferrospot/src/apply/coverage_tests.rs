@@ -309,7 +309,7 @@ fn reconcile_renders_a_stored_unknown_startup() {
 #[test]
 fn the_host_file_is_parsed_once_per_version() {
     let t = TempLayout::new("ysf-cache");
-    let dir = &t.paths.hostfiles_dir;
+    let dir = &t.paths.hostfiles_dir.join("YSFHosts.json");
     assert!(ysf_hosts(dir).is_none(), "missing");
     write_hosts(&t, HOSTS);
     let first = ysf_hosts(dir).unwrap();
@@ -327,7 +327,7 @@ fn the_host_file_is_parsed_once_per_version() {
     // A directory in its place can't be read.
     let blocked = TempLayout::new("ysf-cache-dir");
     std::fs::create_dir_all(blocked.paths.hostfiles_dir.join("YSFHosts.json")).unwrap();
-    assert!(ysf_hosts(&blocked.paths.hostfiles_dir).is_none());
+    assert!(ysf_hosts(&blocked.paths.hostfiles_dir.join("YSFHosts.json")).is_none());
 }
 
 /// A config with the band check overridden applies, and the override shows
