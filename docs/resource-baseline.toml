@@ -146,7 +146,13 @@ image_gzip_bytes_armv7 = 48593101
 # not broken down here); this PR took it to 10.0 %.
 # No dependency added. Measured locally with `scripts/size-check.sh web
 # web/dist` on the PR's head, the same as CI's 328.1 KiB: 335973.
-web_gzip_bytes = 335973
+# Raised by #426 part B6a-1b (import a dashboard layout): the import checks
+# and Undo import, about 1.1 KB gzip. No dependency added. Measured locally
+# with `scripts/size-check.sh web web/dist` on 2026-12-26, on the merge of
+# main (with #811 parts B and C) and #822 (B6a-1a, Layout options and
+# export) into this branch: 338246. Intended growth: the dashboard's grid
+# and its layout files; the Pi serves them from the binary.
+web_gzip_bytes = 338246
 # Translations (docs/i18n.md, decision 75): each web/src/i18n/<lang>.json is
 # its own chunk, assets/i18n-<lang>-<hash>.js, loaded only when that
 # language is shown. They are left out of web_gzip_bytes, so a new language

@@ -137,6 +137,12 @@ export interface Messages {
   'dashboard.heartbeat.modeCount': { count: string | number; mode: string | number }
   'dashboard.heartbeat.partial': { summary: string | number }
   'dashboard.heartbeat.summary': { total: number; minutes: number; modes: string | number; short: number }
+  'dashboard.import.damaged': Record<never, never>
+  'dashboard.import.done': Record<never, never>
+  'dashboard.import.newer': Record<never, never>
+  'dashboard.import.notLayout': Record<never, never>
+  'dashboard.import.undo': Record<never, never>
+  'dashboard.import.undone': Record<never, never>
   'dashboard.lastHeard.kerchunksHidden': { hidden: number; threshold: string | number }
   'dashboard.m17.failed': Record<never, never>
   'dashboard.m17.failedDetail': { reflector: string | number; reason: string | number }
@@ -167,6 +173,7 @@ export interface Messages {
   'dashboard.options.button': Record<never, never>
   'dashboard.options.export': Record<never, never>
   'dashboard.options.exported': { file: string | number }
+  'dashboard.options.import': Record<never, never>
   'dashboard.options.yours': Record<never, never>
   'dashboard.radio.berHigh': { limit: string | number }
   'dashboard.radio.essid': { id: string | number; network: string | number }

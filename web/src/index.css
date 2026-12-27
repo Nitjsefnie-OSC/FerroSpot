@@ -503,6 +503,10 @@
   font-weight: var(--weight-strong);
 }
 
+.dash-toolbar .dash-alert {
+  color: var(--fg);
+}
+
 .grid-place-row {
   display: grid;
   grid-template-columns: minmax(4rem, 1fr) auto 2rem auto;

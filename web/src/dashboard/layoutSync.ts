@@ -443,9 +443,14 @@ export async function flushLayout(storage = pageStorage(), keepalive = false): P
   }
 }
 
+/** Counts the edits made on this page (`layoutChanged`): an *Undo import*
+ * is offered until the next one (#426 part B6). */
+export const layoutEdits = createStore(0)
+
 /** The dashboard's layout or folds changed on this page. */
 export function layoutChanged(storage = pageStorage()): void {
   if (sync.applying) return
+  layoutEdits.set(layoutEdits.get() + 1)
   sync.dirty = true
   // An edit of its own: the layout stops following the station default. A
   // viewer's is this browser's; an account's goes to the hotspot.
@@ -461,6 +466,22 @@ export function layoutChanged(storage = pageStorage()): void {
  * writes (#426 part B6). */
 export function currentLayout(storage = pageStorage()): LayoutDoc {
   return sync.user === null ? localDoc(storage) : withUnknown(sync.last, localDoc(storage))
+}
+
+/** Put `doc` in place of this browser's layout as an edit of its own: the
+ * dashboard draws it, it stops following the station default, and an
+ * account sends it to the hotspot (an import, or its undo). */
+export function replaceLayout(doc: LayoutDoc, storage = pageStorage()): void {
+  apply(storage, doc)
+  layoutChanged(storage)
+}
+
+/** Replace only the parts an import has; returns the whole layout from
+ * before, for *Undo import*. */
+export function importLayout(part: Partial<LayoutDoc>, storage = pageStorage()): LayoutDoc {
+  const before = localDoc(storage)
+  replaceLayout({ ...before, ...part, version: 2 }, storage)
+  return before
 }
 
 /** Show the station default (the built-in layout while none is set),
@@ -584,4 +605,5 @@ export function resetLayoutSync(): void {
   clearTimeout(sync.timer)
   sync = fresh()
   layoutRevision.set(0)
+  layoutEdits.set(0)
 }
