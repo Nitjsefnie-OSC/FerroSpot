@@ -51,6 +51,12 @@
     background: HighlightText;
   }
 
+  /* The chosen card size (#811): its inset border is a shadow, which forced
+   * colours drop; a Highlight border instead, with the check in text. */
+  .size-segment:has(:checked) {
+    border: 0.125rem solid Highlight;
+  }
+
   /* The phone tab bar's marker (#130), drawn over the current tab's
    * selection colour. */
   .site-nav a[aria-current='page']::before,

@@ -1,49 +1,5 @@
 Captured 2026-12-19T12:58Z from image `localhost/ferrospot:login` at commit `1826697`.
 
-Taken for #426 part B6b-2 (the default from the config file) on 2026-12-26,
-from `npm run build:demo` the same way as part B6a-1a's below, 1440×900, 2×,
-dark, all new: `dashboard-edit-options-file-desktop` (`?demo-layout-file`: the
-admin's group reads *Current default: From the config file*
-`/config/layout.json`), `dashboard-edit-options-file-bad-desktop`
-(`?demo-layout-file=damaged`: *Built-in. The config file isn't used: see System
-health.*) and `system-health-default-layout-desktop` (the same demo, System
-health opened by its problem and scrolled to: *Default layout · Not used*,
-`/config/layout.json: damaged.`). axe found nothing in any of them.
-
-Taken for #426 part B6a-2 (this hotspot's default) on 2026-12-26, the same way
-as part B6a-1a's below. Retaken as the demo's admin after *Use as default*, so
-the group *This hotspot's default* shows *Current default: Set here* and every
-button: `dashboard-edit-options-desktop-{dark,light}`. New:
-`dashboard-default-confirm-desktop` (1440×900, 2×, light: the *Use this layout
-as the hotspot's default?* dialog). `dashboard-edit-options-mobile` (a viewer,
-with no default group) came out the same, so it wasn't replaced. axe found
-nothing in any of them.
-
-Taken for #426 part B6a-1b (Import layout) on 2026-12-26, the same way as part
-B6a-1a's below. Retaken with *Import layout…* under *Export layout*:
-`dashboard-edit-options-desktop-{dark,light}` and
-`dashboard-edit-options-mobile`. New: `dashboard-import-undo-desktop`
-(1440×900, 2×, dark: a file with Radio and Now swapped, imported, then *Layout
-imported* with *Undo import*) and `dashboard-import-error-desktop` (the same
-size, light: a version 3 file, *This layout is from a newer FerroSpot. Update
-this hotspot, then import it again.*). axe found nothing in any of them.
-
-Taken for #426 part B6a-1a (Layout options and Export layout) on 2026-12-26 from
-`vite build --mode demo` of the branch, the same way as parts B2 to B4's below
-(Playwright 1.66, Chromium, the pinned image, reduced motion, UTC, demo notice
-dismissed). The edit toolbar now has *Layout options* between *Reset layout*
-and *Done*, so every image in edit mode was taken again under its own entry's
-conditions: `dashboard-edit-desktop`, `dashboard-edit-place-desktop`,
-`dashboard-edit-drag-desktop`, `dashboard-narrow-edit-desktop`,
-`dashboard-modeoff-edit-desktop`, `dashboard-empty-edit-desktop`,
-`dashboard-edit-unavailable-desktop-{dark,light}` and
-`dashboard-edit-add-card-{desktop,mobile}-{dark,light}` (the phone toolbar
-fits on one row). New: `dashboard-edit-options-desktop-{dark,light}`
-(1440×900, 2×: the popover open with *Your layout* and *Export layout*) and
-`dashboard-edit-options-mobile` (390×844, 3×, dark, the demo's viewer: the
-bottom sheet). axe (WCAG 2.x A/AA plus `target-size`) found nothing in any of
-them.
-
 Taken for #426 part B4 (the remaining grid states) on 2026-12-26 from
 `vite build --mode demo` of the branch, the same way as part B3's below
 (Playwright 1.66, Chromium, the pinned image, reduced motion, signed in, UTC,
