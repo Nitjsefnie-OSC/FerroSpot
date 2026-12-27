@@ -8,9 +8,10 @@ import { demoLinksResponse, withDemoLinks } from './links.ts'
 import { STREAM_URL, type Call, type Snapshot } from '../feed.ts'
 import { DASHBOARD_HISTORY_CALLS } from '../decode.ts'
 import { demoGps, demoGpsProbe, demoGpsSettings, GPS_EVERY_MS } from './gps.ts'
-import { demoConfigResponse, demoDropSecrets } from './config.ts'
+import { demoConfigResponse, demoDropSecrets, setDemoM17Config } from './config.ts'
 import { demoLogHistory, demoLogsBetween } from './logs.ts'
 import { demoModemPorts, demoModemProbe } from './modem.ts'
+import { setDemoParrot, withDemoParrot } from './parrot.ts'
 import { demoReflectors } from './reflectors.ts'
 import { demoDstarList, setDemoDstarVariant } from './dstarLinks.ts'
 import { demoRestartResponse, demoRestartWaits } from './restart.ts'
@@ -19,6 +20,7 @@ import { demoM17Request, setDemoM17Variant, withDemoM17Link } from './m17Links.t
 import { DEMO_RADIO_ID, hourAt, snapshotAt, waitsAt } from './scenario.ts'
 import { demoSystem } from './system.ts'
 import { decodeSetupDraft, type SetupDraft } from '../setup/api.ts'
+import { PASSWORD_PATH, ruleBreak, type RuleBreak } from '../auth/password.ts'
 import './demo.css'
 
 /** The setup's draft (`setupDraftPath` in setup/api.ts). */
@@ -59,12 +61,44 @@ export function setDemoAuth(state: DemoAuth, anonymousView = true): void {
   demoAnonymous = anonymousView
 }
 
-/** The demo account's dashboard layout (#296), kept in this tab only; the
- * demo has no station default. */
+/** The demo account's dashboard layout (#296) and the station default an
+ * admin sets (#426 part B6), kept in this tab only. */
 let demoLayout: unknown = null
+let demoDefaultLayout: unknown = null
 
 export function resetDemoLayout(): void {
   demoLayout = null
+  demoDefaultLayout = null
+  demoLayoutFile = null
+  demoEnforced = false
+}
+
+/** `?demo-layout-file` (#426 part B6b): the config names a default layout
+ * file, `[dashboard] default_layout`; `=damaged` for one that isn't used. */
+let demoLayoutFile: 'ok' | 'damaged' | null = null
+const DEMO_LAYOUT_PATH = '/config/layout.json'
+
+/** `?demo-enforced` (#426 part B6c): `[dashboard] disable_user_layouts`. */
+let demoEnforced = false
+
+export function setDemoEnforced(on: boolean): void {
+  demoEnforced = on
+}
+
+export function setDemoLayoutFile(value: string | null): void {
+  demoLayoutFile = value === null ? null : value === 'damaged' ? 'damaged' : 'ok'
+}
+
+/** Where the demo's default comes from, as `layout.rs` says it. */
+function demoLayoutSource() {
+  const source = demoDefaultLayout ? 'here' : demoLayoutFile === 'ok' ? 'file' : 'built_in'
+  return { source, path: demoLayoutFile && DEMO_LAYOUT_PATH, problem: demoLayoutFile === 'damaged' ? 'damaged' : null }
+}
+
+/** `/api/v1/health`, with the row for a damaged layout file. */
+function demoHealth(): Health {
+  if (demoLayoutFile !== 'damaged') return health
+  return { ...health, default_layout: { problem: 'damaged', ...(demoAuth === 'signed-in' && { path: DEMO_LAYOUT_PATH }) } }
 }
 
 /** The first-run setup's progress (#127), kept in this tab only. */
@@ -72,6 +106,29 @@ let demoSetupDraft: unknown = null
 
 export function resetDemoSetupDraft(): void {
   demoSetupDraft = null
+}
+
+/** The server's words for a new password it refuses (`check_new_password`). */
+const RULE_REPLY: Record<RuleBreak, string> = {
+  short: 'The password must be at least 12 characters long.',
+  long: 'The password must be at most 256 bytes long.',
+  control: 'The password must not contain control characters.',
+}
+
+/** Settings → Account (#701): the new password is checked as the hotspot
+ * checks it, then taken; nothing is stored, since any password signs in to
+ * the demo, and this tab stays signed in. */
+function demoPasswordChange(body: string | undefined): Response {
+  if (demoAuth !== 'signed-in') return json({ error: 'Sign in first.' }, 401)
+  let next: unknown
+  try {
+    next = (JSON.parse(body ?? '') as { new_password?: unknown }).new_password
+  } catch {
+    // Not JSON: refused below.
+  }
+  if (typeof next !== 'string') return json({ error: 'Send the current and the new password.' }, 400)
+  const broken = ruleBreak(next)
+  return broken ? json({ error: RULE_REPLY[broken] }, 422) : new Response(null, { status: 204 })
 }
 
 function demoSession(): Response {
@@ -134,7 +191,9 @@ function withDemoOff(s: Snapshot): Snapshot {
  * without the config's station facts on first start. */
 export function demoSnapshot(now: number): Snapshot {
   const scripted = withDemoOff(
-    demoHotspot === 'm17' ? withDemoM17Link(m17SnapshotAt(now), now) : withDemoLinks(snapshotAt(now), now),
+    demoHotspot === 'm17'
+      ? withDemoM17Link(m17SnapshotAt(now), now)
+      : withDemoParrot(withDemoLinks(snapshotAt(now), now), now),
   )
   const { station: _station, ...unconfigured } = scripted
   const s: Snapshot = demoFresh ? unconfigured : scripted
@@ -238,7 +297,7 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
   if (m === 'GET') {
     switch (path) {
       case '/api/v1/health':
-        return json(health)
+        return json(demoHealth())
       case '/api/v1/config/status':
         return json(demoConfig())
       case '/api/v1/status':
@@ -254,7 +313,11 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
       case '/api/v1/me/layout':
         return demoAuth === 'signed-in' ? json(demoLayout) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/layout/default':
-        return json(null)
+        return json(demoDefaultLayout ?? (demoLayoutFile === 'ok' ? { version: 2 } : null))
+      case '/api/v1/layout/policy':
+        return json({ user_layouts_disabled: demoEnforced })
+      case '/api/v1/layout/default/source':
+        return demoAuth === 'signed-in' ? json(demoLayoutSource()) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/gps':
         return json(demoGps(now, demoAuth !== 'signed-in'))
       case '/api/v1/gps/settings':
@@ -298,12 +361,20 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
     demoSetupDraft = { ...draft, config: demoDropSecrets(draft.config) }
     return new Response(null, { status: 204 })
   }
-  if (m === 'PUT' && path === '/api/v1/me/layout' && demoAuth === 'signed-in') {
+  if (m === 'PUT' && (path === '/api/v1/me/layout' || path === '/api/v1/layout/default') && demoAuth === 'signed-in') {
+    let doc: unknown
     try {
-      demoLayout = JSON.parse(body ?? '')
+      doc = JSON.parse(body ?? '')
     } catch {
       return json({ error: 'Not a layout.' }, 400)
     }
+    if (path === '/api/v1/me/layout' && demoEnforced) return json({ error: "This hotspot's layout is set by its owner.", code: 'user_layouts_disabled' }, 403)
+    if (path === '/api/v1/me/layout') demoLayout = doc
+    else demoDefaultLayout = doc
+    return new Response(null, { status: 204 })
+  }
+  if (m === 'DELETE' && path === '/api/v1/layout/default' && demoAuth === 'signed-in') {
+    demoDefaultLayout = null
     return new Response(null, { status: 204 })
   }
   if (m === 'PUT' && path === '/api/v1/auth/settings') {
@@ -322,6 +393,7 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
     demoAuth = 'signed-in'
     return demoSession()
   }
+  if (m === 'POST' && path === PASSWORD_PATH) return demoPasswordChange(body)
   if (m === 'POST' && path === '/api/v1/auth/logout') {
     demoAuth = 'signed-out'
     return new Response(null, { status: 204 })
@@ -416,7 +488,7 @@ export function demoEvents(prev: Snapshot, next: Snapshot): DemoEvent[] {
   if (!same(modemPart(prev), modemPart(next))) out.push({ name: 'modem', data: modemPart(next) })
   if (!same(linkPart(prev), linkPart(next))) out.push({ name: 'link', data: linkPart(next) })
   if (prev.connected !== next.connected) {
-    out.push({ name: 'health', data: { ...health, broker_connected: next.connected } })
+    out.push({ name: 'health', data: { ...demoHealth(), broker_connected: next.connected } })
   }
   return out
 }
@@ -448,7 +520,7 @@ export function demoStreamSnapshot(status: Snapshot, logsAt?: number, now = Date
   return {
     status,
     history: { calls, minutes: demoMinutes(hour(now)), samples: [], radio_id: DEMO_RADIO_ID },
-    health: { ...health, broker_connected: status.connected },
+    health: { ...demoHealth(), broker_connected: status.connected },
     ...(demoAuth === 'signed-in' && { config: demoConfig() }),
     // The run state and the restarts waiting for a call (#179).
     services: { run: demoRun(now), waiting: demoWaitsAt(now) },
@@ -630,9 +702,13 @@ export function installDemo() {
   if (params.has('demo-m17')) {
     setDemoHotspot('m17')
     setDemoM17Variant(params.get('demo-m17'))
+    setDemoM17Config(params.get('demo-m17') === 'old-config')
   }
   if (params.has('demo-dstar')) setDemoDstarVariant(params.get('demo-dstar'))
   if (params.has('demo-fresh')) setDemoFresh(true)
+  if (params.has('demo-parrot')) setDemoParrot(params.get('demo-parrot'))
+  if (params.has('demo-layout-file')) setDemoLayoutFile(params.get('demo-layout-file'))
+  if (params.has('demo-enforced')) setDemoEnforced(true)
   if (params.has('demo-off')) setDemoOff((params.get('demo-off') ?? '').split(',').filter(Boolean))
   const realFetch = window.fetch.bind(window)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {

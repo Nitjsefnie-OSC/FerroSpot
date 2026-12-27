@@ -307,6 +307,12 @@ pub fn render_all(config: &Config, rt: &Runtime) -> Result<Vec<RenderedFile>, In
             contents,
         });
     }
+    if let Some(contents) = crate::own_hosts::ysf::ysf_own_hosts_file(config) {
+        files.push(RenderedFile {
+            name: crate::own_hosts::ysf::YSF_OWN_HOSTS_FILE,
+            contents,
+        });
+    }
     if config.dmr.enabled {
         files.push(RenderedFile {
             name: "DMRGateway.ini",
@@ -542,6 +548,18 @@ pub fn dmr_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.render()
 }
 
+/// The host file YSFGateway reads: the downloaded `YSFHosts.json`, or with
+/// reflectors of your own (#740) the merged list the hotspot builds in the
+/// rendered directory.
+fn ysf_hosts_path(config: &Config, rt: &Runtime) -> String {
+    use crate::own_hosts::ysf::{YSF_MERGED_HOSTS_FILE, ysf_own_hosts_file};
+    if ysf_own_hosts_file(config).is_some() {
+        format!("{}/{YSF_MERGED_HOSTS_FILE}", rt.rendered_dir)
+    } else {
+        format!("{}/{}", rt.hostfiles_dir, crate::hosts::YSF_HOSTS_FILE)
+    }
+}
+
 /// Render `YSFGateway.ini`. The config must already be validated.
 /// Reflector lists come from the host-file directory.
 pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError> {
@@ -593,7 +611,7 @@ pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.section("YSF Network")
         .set("Enable", 1)
         .set("Port", 42000)
-        .set("Hosts", format!("{}/YSFHosts.json", rt.hostfiles_dir))
+        .set("Hosts", ysf_hosts_path(config, rt))
         .set("ReloadTime", 60);
 
     ini.section("FCS Network")
@@ -928,13 +946,7 @@ mod tests {
     fn example_config_renders_expected_ini() {
         let config = crate::load_toml(EXAMPLE).expect("example config is valid");
         let ini = mmdvm_host_ini(&config, &rt()).unwrap();
-        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/MMDVM-Host.ini");
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(golden, &ini).unwrap();
-        }
-        let expected = std::fs::read_to_string(golden).unwrap();
-        assert_eq!(ini, expected);
+        golden("MMDVM-Host.ini", &ini);
     }
 
     /// The calibration offsets (#438) go into `[Modem]` as signed hertz, and
@@ -947,18 +959,7 @@ mod tests {
         );
         let config = crate::load_toml(&text).expect("example config with offsets is valid");
         let ini = mmdvm_host_ini(&config, &rt()).expect("renders");
-        let path = format!(
-            "{}/tests/golden/MMDVM-Host-offsets.ini",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, &ini).expect("writes the golden file"); // coverage: ignore runs only with UPDATE_GOLDEN=1
-        }
-        assert_eq!(
-            ini,
-            std::fs::read_to_string(&path).expect("golden file exists")
-        );
+        golden("MMDVM-Host-offsets.ini", &ini);
         let plain = mmdvm_host_ini(
             &crate::load_toml(EXAMPLE).expect("example config is valid"),
             &rt(),
@@ -1048,13 +1049,9 @@ mod tests {
 
     const FULL: &str = include_str!("../tests/fixtures/full.toml");
 
+    /// `tests/golden/<name>` is a golden file ([`crate::golden`]).
     fn golden(name: &str, actual: &str) {
-        let path = format!("{}/tests/golden/{name}", env!("CARGO_MANIFEST_DIR"));
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, actual).unwrap();
-        }
-        assert_eq!(actual, std::fs::read_to_string(&path).unwrap(), "{name}");
+        crate::golden::check(crate::golden::file("tests/golden").join(name), actual);
     }
 
     #[test]

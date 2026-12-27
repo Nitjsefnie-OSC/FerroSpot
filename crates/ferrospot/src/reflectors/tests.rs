@@ -13,21 +13,21 @@ use crate::dmrid::fetch::{AddressPolicy, Timeouts};
 use crate::dmrid::tests::fetch_tests::{Reply, Server, ok, status};
 
 /// A fresh directory, removed on drop.
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub PathBuf);
 
 impl TempDir {
-    fn new(tag: &str) -> Self {
+    pub fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("fsp-refl-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
 
-    fn file(&self) -> Option<String> {
+    pub fn file(&self) -> Option<String> {
         std::fs::read_to_string(self.0.join(REFLECTORS_FILE)).ok()
     }
 
-    fn status(&self) -> Status {
+    pub fn status(&self) -> Status {
         read_status(&self.0).unwrap_or_default()
     }
 }
@@ -54,7 +54,7 @@ fn doc(ysf: usize, m17: usize) -> String {
     };
     format!(
         r#"{{"format": 1, "generated_at": "2026-12-24T12:00:00Z", "content_hash": "x",
-        "source": {{"name": "DVRef", "license": "CC-BY-4.0"}},
+        "source": {{"name": "DVRef", "license": "CC-BY-4.0", "attribution": "DVRef"}},
         "lists": {{"ysf": {{"count": {ysf}, "entries": [{}]}},
                    "m17": {{"count": {m17}, "entries": [{}]}},
                    "dmr_networks": {{"entries": [{{"network": "BM"}}]}},
@@ -153,6 +153,13 @@ fn what_is_not_a_reflectors_json_is_refused() {
     );
     // DMR networks alone are not reflector lists.
     assert_eq!(refused(&doc(0, 0)), "the file lists no reflectors");
+    // 20,000 entries with its one DMR network, and one more: what renders
+    // them takes memory for each (decision 124).
+    assert!(check(doc(19_000, 999).as_bytes(), None).is_ok());
+    assert_eq!(
+        refused(&doc(19_000, 1000)),
+        "the file has more than 20000 entries"
+    );
 }
 
 #[test]
@@ -239,7 +246,7 @@ fn the_source_takes_its_address_policy_from_the_config() {
     };
     // No table (every config before the setting): the default source.
     let src = Source::from_config(&config(""));
-    assert!(src.enabled);
+    assert!(src.enabled && !src.own_network);
     assert_eq!(src.url, "https://hostfiles.nz0p.com/reflectors.json");
     assert_eq!(src.addresses, AddressPolicy::Any);
     assert!(src.user_agent().ends_with("; N0CALL)"));
@@ -250,21 +257,23 @@ fn the_source_takes_its_address_policy_from_the_config() {
         "{own}allow_local = true\nenabled = false\n"
     )));
     assert_eq!(src.addresses, AddressPolicy::OwnNetwork);
+    assert!(src.own_network);
     assert!(!src.enabled);
 }
 
 // --- one download -----------------------------------------------------------
 
-fn source(url: &str) -> Source {
+pub(super) fn source(url: &str) -> Source {
     Source {
         enabled: true,
         url: url.into(),
         callsign: "N0CALL".into(),
         addresses: AddressPolicy::PublicOrLoopback,
+        own_network: false,
     }
 }
 
-fn downloader(dir: &TempDir) -> Downloader {
+pub(super) fn downloader(dir: &TempDir) -> Downloader {
     let quick = Timeouts {
         connect: Duration::from_secs(5),
         response: Duration::from_millis(300),
@@ -275,7 +284,7 @@ fn downloader(dir: &TempDir) -> Downloader {
 }
 
 /// The copy that came with the image: a file, and no status.
-fn snapshot(dir: &TempDir) {
+pub(super) fn snapshot(dir: &TempDir) {
     std::fs::write(dir.0.join(REFLECTORS_FILE), "the last good copy").unwrap();
 }
 
@@ -333,9 +342,10 @@ async fn a_good_file_replaces_the_copy_and_is_then_checked_conditionally() {
         !head.contains("if-none-match"),
         "the image's copy has no validators"
     );
-    // No temporary file is left behind.
+    // No temporary file is left behind: the file, its status, and the
+    // credit and time of the render (these entries make no gateway file).
     let names: Vec<_> = std::fs::read_dir(&dir.0).unwrap().flatten().collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.len(), 4, "{names:?}");
 
     // Again: the validators go out, and a 304 keeps the file.
     assert_eq!(
@@ -496,12 +506,16 @@ async fn an_unusable_url_or_directory_is_a_reason_not_a_panic() {
     std::fs::remove_dir(dir.0.join(REFLECTORS_FILE)).unwrap();
     std::fs::remove_file(dir.0.join(STATUS_FILE)).unwrap();
     std::fs::create_dir(dir.0.join(STATUS_FILE)).unwrap();
+    let asked = server.count();
     let got = downloader(&dir).download(&src).await.unwrap_err();
     assert!(
         got.reason.starts_with("writing reflectors-status.json: "),
         "{}",
         got.reason
     );
+    // The time of a request is kept before it is sent, or it isn't sent:
+    // a restart could ask again within the hour.
+    assert_eq!(server.count(), asked);
 }
 
 /// A 304 after a failure clears the failure.
@@ -554,6 +568,83 @@ async fn a_304_without_validators_is_not_current() {
     let kept = dir.status();
     assert_eq!((&kept.url, kept.checked), (&src.url, first.checked));
     assert_eq!(kept.rejected, Some(got));
+
+    // Nor is it when the copy is from this URL and its validators are gone
+    // (dropped after a failed write): what counts is what was sent.
+    let mut bare = first;
+    (bare.etag, bare.last_modified) = (None, None);
+    super::write_status(&dir.0, &bare).unwrap();
+    let got = downloader(&dir).download(&src).await.unwrap_err();
+    assert_eq!((got.why, got.reason.as_str()), (Why::Status, no_validators));
+    assert_eq!(dir.status().checked, bare.checked);
+}
+
+/// What a schedule needs to keep to one request an hour across restarts is
+/// in the status file: when and where the last request went, and the
+/// server's `Retry-After`.
+#[tokio::test]
+async fn the_time_of_a_request_and_a_retry_after_are_kept() {
+    let dir = TempDir::new("tried");
+    let server = Server::start(|n, _| match n {
+        0 => status(429, "Retry-After: 120\r\n"),
+        1 => status(503, ""),
+        _ => ok(&doc(8, 4), "\"v1\""),
+    })
+    .await;
+    let src = source(&server.url("/reflectors.json"));
+    let got = downloader(&dir).download(&src).await.unwrap_err();
+    assert_eq!((got.why, got.retry_at), (Why::Status, Some(got.at + 120)));
+    let kept = dir.status();
+    assert_eq!(kept.tried_url, src.url);
+    assert!(kept.tried > 0 && kept.tried <= got.at);
+    assert_eq!(kept.rejected, Some(got));
+    // No wait named: none kept.
+    let got = downloader(&dir).download(&src).await.unwrap_err();
+    assert_eq!((got.why, got.retry_at), (Why::Status, None));
+    let text = std::fs::read_to_string(dir.0.join(STATUS_FILE)).unwrap();
+    assert!(!text.contains("retry_at"), "{text}");
+    // A success keeps the request's time.
+    downloader(&dir).download(&src).await.unwrap();
+    let kept = dir.status();
+    assert_eq!((kept.rejected, kept.tried_url), (None, src.url));
+    assert!(kept.tried > 0 && kept.tried <= kept.checked);
+}
+
+/// `seed-hostfiles` put a newer image's snapshot over a downloaded copy, so
+/// `GENERATED_AT` is no longer the status': the files are the image's copy
+/// again, fetched whole and compared with no earlier counts.
+#[tokio::test]
+async fn a_copy_that_is_not_the_one_downloaded_is_fetched_whole() {
+    use super::render::GENERATED_AT_FILE;
+    let dir = TempDir::new("seeded");
+    let server = Server::start(|n, _| match n {
+        0 => ok(&doc(8, 4), "\"v1\""),
+        _ => ok(&doc(2, 4), "\"v2\""),
+    })
+    .await;
+    let src = source(&server.url("/reflectors.json"));
+    downloader(&dir).download(&src).await.unwrap();
+    let mut status = dir.status();
+    assert!(!status.forget_a_replaced_copy(&dir.0), "its own files");
+    std::fs::write(dir.0.join(GENERATED_AT_FILE), "2026-12-25T00:00:00Z\n").unwrap();
+    // Two YSF reflectors after eight would be a drop from the same source.
+    let got = downloader(&dir).download(&src).await.unwrap();
+    assert!(matches!(got, Download::Updated(_)), "{got:?}");
+    assert!(!server.request(1).contains("if-none-match"));
+    assert_eq!(dir.status().counts["ysf"], 2);
+
+    // What is forgotten is the copy, not the last request or failure.
+    std::fs::remove_file(dir.0.join(GENERATED_AT_FILE)).unwrap();
+    assert!(status.forget_a_replaced_copy(&dir.0));
+    let copy = (status.url.as_str(), status.etag.as_deref(), status.fetched);
+    assert_eq!(copy, ("", None, 0));
+    assert!(status.counts.is_empty() && status.generated_at.is_none());
+    assert_eq!(
+        (status.tried_url.as_str(), status.tried > 0),
+        (src.url.as_str(), true)
+    );
+    // The image's copy has nothing to forget.
+    assert!(!status.forget_a_replaced_copy(&dir.0));
 }
 
 /// A lost `reflectors.json` is fetched whole again: no validators, and no

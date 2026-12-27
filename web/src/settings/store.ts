@@ -9,8 +9,8 @@ import { t } from '../i18n/index.ts'
 import { invalidate } from '../query.ts'
 import { CONFIG_STATUS_KEY, SERVICES_KEY } from '../queries.ts'
 import { createStore } from '../store.ts'
-import { apply as applyDraft, ApiError, getConfig, getSchema, preview, validate, type Preview } from './api.ts'
-import { changedPaths, deepEqual, maskSecrets, setIn } from './model.ts'
+import { apply as applyDraft, ApiError, getConfig, getSchema, preview, validate, type DmrFix, type Preview } from './api.ts'
+import { changedPaths, deepEqual, maskSecrets, setIn, withDmrFix } from './model.ts'
 import { floatPaths, pathText, settingAt, type Path, type Schema } from './schema.ts'
 import { parseToml, stringifyToml, type Doc, type Value } from './toml.ts'
 
@@ -18,7 +18,7 @@ export type ApplyState =
   | { state: 'idle' }
   | { state: 'applying' }
   | { state: 'waiting'; busy: string[] }
-  | { state: 'done'; restarted: string[]; restartFailed: number }
+  | { state: 'done'; restarted: string[]; restartFailed: number; fixed?: DmrFix }
   | { state: 'busy'; busy: string[] }
   | { state: 'error'; message: string }
 
@@ -48,6 +48,10 @@ export interface Editor {
   preview?: Preview
   previewError?: string
   apply: ApplyState
+  /** The DMR ID fix the hotspot proposes for the draft (#490), and whether
+   * the user chose it: only then is the draft checked and applied with it. */
+  dmrFix?: DmrFix
+  useFix?: boolean
   /** The draft *Discard changes* dropped, for *Undo*, and how many changes
    * it had: kept until the next edit or until Settings is left (#337). */
   discarded?: { draft: Doc; count: number }
@@ -77,7 +81,17 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let inFlight: AbortController | undefined
 let applying: AbortController | undefined
 /** What the apply that waits for a call was sent. */
-let pending: { draft: Doc; toml: string } | undefined
+let pending: { draft: Doc; toml: string; fix?: DmrFix } | undefined
+
+const sameFix = (a: DmrFix, b: DmrFix | undefined) => deepEqual(a, b)
+
+/** Choose the hotspot's DMR ID fix (`true`) or keep the IDs as they are:
+ * the draft is checked again, with the fix or without it. */
+export function chooseFix(use: boolean): void {
+  inFlight?.abort()
+  update({ useFix: use })
+  scheduleCheck()
+}
 
 export const isDirty = (e: Editor) => !deepEqual(e.saved, e.draft)
 
@@ -150,7 +164,7 @@ export function discard(): void {
   clearTimeout(timer)
   inFlight?.abort()
   const discarded = isDirty(e) ? { draft: e.draft, count: changeCount(e) } : undefined
-  editor.set({ ...e, draft: e.saved, local: {}, localCount: {}, errors: [], more: 0, warnings: [], checking: false, preview: undefined, previewError: undefined, apply: { state: 'idle' }, discarded })
+  editor.set({ ...e, draft: e.saved, local: {}, localCount: {}, errors: [], more: 0, warnings: [], checking: false, preview: undefined, previewError: undefined, dmrFix: undefined, useFix: false, apply: { state: 'idle' }, discarded })
 }
 
 /** Bring the discarded draft back, whole. */
@@ -187,14 +201,20 @@ export async function check(): Promise<void> {
   const toml = draftToml(e)
   const stale = () => ctrl.signal.aborted || editor.get().draft !== e.draft
   try {
-    const verdict = await validate(e.base, toml, ctrl.signal)
+    let verdict = await validate(e.base, toml, ctrl.signal)
     if (stale()) return
-    update({ errors: verdict.errors, more: verdict.more, warnings: verdict.warnings })
+    // The fix is proposed for the draft as it is; once chosen, the draft is
+    // checked again with it, as long as the fix is still the one chosen.
+    const dmrFix = verdict.fix
+    const useFix = !!dmrFix && editor.get().useFix === true && (!e.dmrFix || sameFix(dmrFix, e.dmrFix))
+    if (useFix) verdict = await validate(e.base, toml, ctrl.signal, true)
+    if (stale()) return
+    update({ errors: verdict.errors, more: verdict.more, warnings: verdict.warnings, dmrFix, useFix })
     if (verdict.errors.length > 0 || !isDirty(e)) {
       update({ checking: false, preview: undefined, previewError: undefined })
       return
     }
-    const p = await preview(e.base, toml, ctrl.signal)
+    const p = await preview(e.base, toml, ctrl.signal, useFix)
     if (stale()) return
     if ('changes' in p) update({ checking: false, preview: p, previewError: undefined })
     else update({ checking: false, errors: p.errors, more: p.more, preview: undefined })
@@ -212,25 +232,37 @@ export async function check(): Promise<void> {
 export async function applyEditor(when: 'now' | 'idle'): Promise<void> {
   const e = editor.get()
   if (!e.base) return
-  const sent = e.apply.state === 'waiting' && pending ? pending : { draft: e.draft, toml: draftToml(e) }
+  const sent = e.apply.state === 'waiting' && pending ? pending : { draft: e.draft, toml: draftToml(e), fix: e.useFix ? e.dmrFix : undefined }
   applying?.abort()
   const ctrl = (applying = new AbortController())
   pending = when === 'idle' ? sent : undefined
   update({ apply: when === 'idle' ? { state: 'waiting', busy: e.preview?.busy ?? [] } : { state: 'applying' } })
   try {
-    const r = await applyDraft(e.base, sent.toml, when, ctrl.signal)
+    const r = await applyDraft(e.base, sent.toml, when, ctrl.signal, !!sent.fix)
     if (ctrl.signal.aborted) return
     if (r.applied) {
       invalidate(CONFIG_STATUS_KEY)
       invalidate(SERVICES_KEY)
-      // What was sent is what is saved now, its secrets as placeholders at
-      // once: a typed key or password stays in the page no longer.
+      // What was sent is what is saved now, with the fix if it was chosen,
+      // and its secrets as placeholders at once: a typed key or password
+      // stays in the page no longer.
       const secret = (doc: Doc) => (p: Path) => !!e.schema && settingAt(e.schema, p, doc)?.secret === true
-      const applied = maskSecrets(sent.draft, secret(sent.draft))
+      const fixed = sent.fix ? withDmrFix(sent.draft, sent.fix) : sent.draft
+      const applied = maskSecrets(fixed, secret(fixed))
       const now = editor.get().draft
+      // Edited during the apply: those edits stay, but what was sent is
+      // masked in them too.
       const edited = now !== sent.draft
       const draft = edited ? maskSecrets(now, secret(now), sent.draft) : applied
-      update({ saved: applied, draft, missing: false, preview: undefined, apply: { state: 'done', restarted: r.restarted, restartFailed: r.restartFailed } })
+      update({
+        saved: applied,
+        draft,
+        missing: false,
+        preview: undefined,
+        dmrFix: undefined,
+        useFix: false,
+        apply: { state: 'done', restarted: r.restarted, restartFailed: r.restartFailed, ...(sent.fix && { fixed: sent.fix }) },
+      })
       if (edited) scheduleCheck()
       // The hotspot's own copy, quietly.
       void getConfig(e.base).then(

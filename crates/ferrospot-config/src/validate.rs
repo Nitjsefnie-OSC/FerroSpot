@@ -97,7 +97,7 @@ pub fn validate(config: &Config) -> Vec<ValidationError> {
     // Past the 24 bits DMR sends on air; the stricter rules are only for a
     // config being applied (`crate::dmr_id`, NFR-12).
     if !(1..=DMR_ID_MAX).contains(&config.station.dmr_id)
-        && let Some(message) = crate::dmr_id::station_id_problem(config.station.dmr_id)
+        && let Some(message) = crate::dmr_id::station_problem(config)
     {
         errors.push(ValidationError::new("station.dmr_id", message));
     }
@@ -704,7 +704,7 @@ fn is_hostname(s: &str) -> bool {
 }
 
 /// 1-32 characters: letters, digits, space, `-`, `_`, `+` and `.`.
-fn is_network_name(s: &str) -> bool {
+pub(crate) fn is_network_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
         && s.chars()
@@ -1325,6 +1325,7 @@ mod tests {
             gps: crate::model::Gps::default(),
             metrics: crate::model::Metrics::default(),
             aprs: crate::model::Aprs::default(),
+            dashboard: crate::model::Dashboard::default(),
         }
     }
 
