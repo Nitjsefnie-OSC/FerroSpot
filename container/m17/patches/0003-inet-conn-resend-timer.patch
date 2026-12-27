@@ -4,15 +4,15 @@ FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
 (v0.12.3), applied after 0002; see container/m17/README.md. Apply with:
 patch -p1 --fuzz=0
 
-This is gx1400/m17#3 at 543d76bd (1fdaec9..543d76bd, inet/client.go and its
+This is gx1400/m17#3 at 3697b51 (1fdaec9..3697b51, inet/client.go and its
 test only), the fix for FerroSpot#819's stuck link: a reflector that sends
 PINGs but never an ACKN kept the client in "linking" for ever, because CONN
 resends and NoAnswer were timed from the last datagram of any kind. They are
 now timed from the last CONN, and a PING while linking resends the CONN.
-Not offered upstream by agents; the maintainer files upstream.
+Upstream: jancona/m17 issue #65.
 
 diff --git a/inet/client.go b/inet/client.go
-index c5c9cd5..a64a6cf 100644
+index c5c9cd5..73242b0 100644
 --- a/inet/client.go
 +++ b/inet/client.go
 @@ -28,6 +28,10 @@ var (
@@ -26,14 +26,16 @@ index c5c9cd5..a64a6cf 100644
  // dialUDP and resolveUDPAddr open the socket to the reflector; tests
  // replace them to simulate a network that isn't up yet.
  var (
-@@ -328,20 +332,38 @@ func (r *Client) Close() error {
+@@ -328,20 +332,47 @@ func (r *Client) Close() error {
  
  func (r *Client) handle(conn *net.UDPConn) {
  	r.running.Store(true)
+-	connGap := connRetryInterval // wait before resending an unanswered CONN
+-	unanswered := 0              // CONNs in a row with no reply
 +	// The timing knobs are read once, so tests that change them don't
 +	// race with a client still running.
- 	connGap := connRetryInterval // wait before resending an unanswered CONN
--	unanswered := 0              // CONNs in a row with no reply
++	retryGap := connRetryInterval // first wait before resending an unanswered CONN
++	connGap := retryGap           // current wait, doubled per unanswered CONN
 +	maxGap, pingGap := maxConnRetryInterval, pingConnGap
 +	unanswered := 0 // scheduled CONNs in a row with no reply
 +	// While linking, CONN is resent on a schedule kept from the last CONN
@@ -42,7 +44,14 @@ index c5c9cd5..a64a6cf 100644
 +	// and with a read timeout restarted by every datagram the resend and
 +	// the NoAnswer count never came.
 +	var nextConn time.Time // when the next scheduled CONN is due
-+	var lastConn time.Time // when the last CONN of any kind was sent
++	// When the last CONN of any kind was sent. After a DISC it is the time
++	// of the DISC instead (no CONN is sent then; the first is due after the
++	// backoff), which only delays a PING-prompted CONN by pingConnGap.
++	var lastConn time.Time
++	// Whether a PING has already prompted a CONN since the last scheduled
++	// one: a reflector that keeps PINGing but never ACKNs gets at most one
++	// extra CONN per backoff interval, so the extras back off with it.
++	pingConnSent := false
 +	wasConnecting := false
  	for {
  		connected, connecting := r.linkState()
@@ -55,6 +64,7 @@ index c5c9cd5..a64a6cf 100644
 +			// first is due after the backoff.
 +			lastConn = time.Now()
 +			nextConn = lastConn.Add(connGap)
++			pingConnSent = false
 +		}
 +		wasConnecting = connecting
 +		deadline := time.Now().Add(10 * time.Second)
@@ -69,7 +79,7 @@ index c5c9cd5..a64a6cf 100644
  		// Receiving a message
  		buffer := make([]byte, 1024)
  		l, _, err := conn.ReadFromUDP(buffer)
-@@ -349,12 +371,18 @@ func (r *Client) handle(conn *net.UDPConn) {
+@@ -349,12 +380,19 @@ func (r *Client) handle(conn *net.UDPConn) {
  			switch {
  			case errors.Is(err, os.ErrDeadlineExceeded):
  				if _, connecting := r.linkState(); connecting {
@@ -86,10 +96,20 @@ index c5c9cd5..a64a6cf 100644
  					log.Printf("[DEBUG] No answer to CONN; resending (next in %v)", connGap)
 +					lastConn = time.Now()
 +					nextConn = lastConn.Add(connGap)
++					pingConnSent = false
  					if err := r.sendCONN(); err != nil {
  						log.Printf("[DEBUG] Resending CONN: %v", err)
  					}
-@@ -415,7 +443,24 @@ func (r *Client) handle(conn *net.UDPConn) {
+@@ -385,7 +423,7 @@ func (r *Client) handle(conn *net.UDPConn) {
+ 		switch magic {
+ 		case m17.MagicACKN:
+ 			r.setLinkState(true, false)
+-			connGap = connRetryInterval
++			connGap = retryGap
+ 			unanswered = 0
+ 			r.event(EventConnect)
+ 			r.pingTimer.Reset(pingTimeout)
+@@ -415,7 +453,27 @@ func (r *Client) handle(conn *net.UDPConn) {
  			r.event(EventDisconnect)
  		case m17.MagicPING:
  			r.sendPONG()
@@ -102,11 +122,14 @@ index c5c9cd5..a64a6cf 100644
 +			// ACKN never arrived. The spec makes only ACKN establish the
 +			// link, so ask again now rather than waiting for the backoff;
 +			// the reflector answers a CONN from a linked client with
-+			// another ACKN. At most one CONN per pingConnGap, so a burst
-+			// of PINGs doesn't flood the reflector. It leaves the backoff
++			// another ACKN. At most one such CONN between two scheduled
++			// ones, and not within pingConnGap of the last CONN, so a
++			// reflector that PINGs but never ACKNs isn't flooded: the
++			// extras back off with the schedule. It leaves the backoff
 +			// schedule and the NoAnswer count alone.
-+			if time.Since(lastConn) >= pingGap {
++			if !pingConnSent && time.Since(lastConn) >= pingGap {
 +				log.Printf("[DEBUG] PING from %s while linking; resending CONN", r.Name)
++				pingConnSent = true
 +				lastConn = time.Now()
 +				if err := r.sendCONN(); err != nil {
 +					log.Printf("[DEBUG] Resending CONN: %v", err)
@@ -116,10 +139,10 @@ index c5c9cd5..a64a6cf 100644
  		case m17.MagicM17Stream: // M17 voice stream
  			if r.streamHandler != nil {
 diff --git a/inet/client_test.go b/inet/client_test.go
-index 3bf1f60..92eb1d8 100644
+index 3bf1f60..8ee8b38 100644
 --- a/inet/client_test.go
 +++ b/inet/client_test.go
-@@ -588,3 +588,166 @@ func TestClientRelinksAfterPingTimeout(t *testing.T) {
+@@ -588,3 +588,168 @@ func TestClientRelinksAfterPingTimeout(t *testing.T) {
  		t.Errorf("%d CONNs seen by the reflector, want at least 2", n)
  	}
  }
@@ -220,9 +243,11 @@ index 3bf1f60..92eb1d8 100644
 +	if n < 4 {
 +		t.Errorf("%d CONNs before NoAnswer, want the first and at least 3 resends", n)
 +	}
-+	// 2 ms PINGs would be ~175 CONNs without the rate limit.
-+	if limit := int(elapsed/pingConnGap) + noAnswerTries + 2; n > limit {
-+		t.Errorf("%d CONNs in %v, want at most %d (one per pingConnGap plus the scheduled ones)", n, elapsed, limit)
++	// 2 ms PINGs would be ~175 CONNs without the rate limit. With it, each
++	// scheduled CONN (the first plus noAnswerTries resends) gets at most one
++	// PING-prompted CONN after it.
++	if limit := 2 * (noAnswerTries + 1); n > limit {
++		t.Errorf("%d CONNs in %v, want at most %d (one PING-prompted CONN per scheduled one)", n, elapsed, limit)
 +	}
 +}
 +
