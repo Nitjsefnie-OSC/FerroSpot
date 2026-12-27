@@ -14,6 +14,7 @@ import {
   SAVE_DELAY_MS,
   UNSENT_KEY,
   decodeDoc,
+  currentLayout,
   flushLayout,
   isEmpty,
   keepUnknown,
@@ -749,5 +750,22 @@ describe('viewers', () => {
     resetLayoutSync()
     await startLayoutSync('viewer')
     expect(localDoc(store)).toEqual(EMPTY)
+  })
+})
+
+describe('export (#426 part B6)', () => {
+  it('exports what this page shows, an unsent change and the hotspot’s unknown cards included', async () => {
+    server.me = SERVER
+    await startLayoutSync('user:admin')
+    store.setItem(PHONE, JSON.stringify({ pages: [['now']], hidden: [] }))
+    layoutChanged()
+    const doc = currentLayout()
+    expect(doc.phone?.pages).toEqual([['now', 'aprs']])
+    expect(idsOf(doc.desktop)).toContain('aprs')
+    // A viewer's is this browser's.
+    resetLayoutSync()
+    resetAuth({ status: 'viewer' })
+    await startLayoutSync('viewer')
+    expect(currentLayout()).toEqual(localDoc(store))
   })
 })

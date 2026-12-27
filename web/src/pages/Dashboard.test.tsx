@@ -1188,6 +1188,65 @@ describe('desktop layout manager', () => {
 
 })
 
+describe('Layout options: export (#426 part B6)', () => {
+  const toolbar = () => within(document.querySelector<HTMLElement>('.dash-toolbar')!)
+  const options = () => screen.getByRole('button', { name: 'Layout options' })
+  const open = () => {
+    render(<App />)
+    feed()
+    fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    fireEvent.click(options())
+  }
+
+  it('sits between Reset layout and Done, and opens a popover that Escape or a click outside closes', () => {
+    open()
+    const names = [...document.querySelectorAll('.dash-actions > button, .dash-options-wrap > button')].map((b) => b.textContent)
+    expect(names).toEqual(['Reset layout', 'Layout options', 'Done'])
+    expect(options()).toHaveAttribute('aria-expanded', 'true')
+    const box = screen.getByRole('dialog', { name: 'Layout options' })
+    expect(within(box).getByRole('heading', { name: 'Your layout' })).toBeInTheDocument()
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Export layout'])
+    expect(within(box).getByRole('button', { name: 'Export layout' })).toHaveFocus()
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    fireEvent.click(options())
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    // Nothing of it outside edit mode.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('button', { name: 'Layout options' })).toBeNull()
+  })
+
+  it('downloads the layout at once and says the file name', async () => {
+    const blobs: Blob[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => (blobs.push(b), 'blob:x'), revokeObjectURL: () => {} }))
+    const names: string[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    window.localStorage.setItem(layoutKey('phone'), JSON.stringify({ pages: [['now']], hidden: [] }))
+    open()
+    fireEvent.click(screen.getByRole('button', { name: 'Export layout' }))
+    expect(names).toEqual([expect.stringMatching(/^ferrospot-layout-\d{4}-\d{2}-\d{2}\.json$/)])
+    const file = JSON.parse(await blobs[0]!.text())
+    expect(file.kind).toBe('ferrospot-layout')
+    expect(file.layout.phone).toEqual({ pages: [['now']], hidden: [] })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(options()).toHaveFocus()
+    expect(toolbar().getByRole('status')).toHaveTextContent(`Layout exported as ${names[0]}`)
+  })
+
+  it('opens the bottom sheet on a phone', () => {
+    mockViewport(390)
+    open()
+    const sheet = screen.getByRole('dialog', { name: 'Layout options' })
+    expect(sheet).toHaveAttribute('aria-modal', 'true')
+    expect(within(sheet).getByRole('heading', { name: 'Your layout' })).toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Export layout' })).toBeInTheDocument()
+  })
+})
+
 describe('optional cards and Add card (#296 part B)', () => {
   const titles = () => [...document.querySelectorAll('.grid > .card-slot')].map((el) => (el as HTMLElement).dataset.card)
   const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit layout' }))

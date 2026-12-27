@@ -164,6 +164,10 @@ export interface Messages {
   'dashboard.now.notReported': Record<never, never>
   'dashboard.now.openNetworks': Record<never, never>
   'dashboard.now.unlinkedAnnounce': { row: string | number }
+  'dashboard.options.button': Record<never, never>
+  'dashboard.options.export': Record<never, never>
+  'dashboard.options.exported': { file: string | number }
+  'dashboard.options.yours': Record<never, never>
   'dashboard.radio.berHigh': { limit: string | number }
   'dashboard.radio.essid': { id: string | number; network: string | number }
   'dashboard.radio.hotspotRx': Record<never, never>

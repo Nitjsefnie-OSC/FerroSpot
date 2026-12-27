@@ -134,7 +134,8 @@ router answers has a row.
 | `GET /api/v1/status`, `/status/stream`, `/stream`, `/services` | Viewers (see below) and signed-in users |
 | `GET /api/v1/about` | Viewers get the build facts only; signed-in users also the update settings and the last check |
 | `GET /api/v1/layout/default` (#296) | Viewers and signed-in users: the station's default dashboard layout |
-| `GET`/`PUT /api/v1/me/layout`, `PUT /api/v1/layout/default` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's); the default needs an admin |
+| `GET`/`PUT /api/v1/me/layout` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's) |
+| `PUT /api/v1/layout/default` (#296, #426) | An admin (`Access::Admin`, the only such row; tested): the layout everyone without their own sees. Another role's session gets `403` from the route check and from the handler |
 | `GET`/`PUT /api/v1/config`, `GET /api/v1/config/status`, `/config/schema`, `POST /config/validate`, `/config/preview` | Signed in |
 | `GET /api/v1/hostfiles/ysf-reflectors` (the YSF startup picker's list, #353) | Signed in |
 | `GET /api/v1/hostfiles/dmr-talkgroups` (BrandMeister talkgroup names, #603) | Signed in |

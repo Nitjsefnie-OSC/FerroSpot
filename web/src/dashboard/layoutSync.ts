@@ -456,6 +456,13 @@ export function layoutChanged(storage = pageStorage()): void {
   sync.timer = setTimeout(() => void flushLayout(storage), SAVE_DELAY_MS)
 }
 
+/** The layout this page shows, as the account would get it (an unsent
+ * change included, and the hotspot's unknown cards): what *Export layout*
+ * writes (#426 part B6). */
+export function currentLayout(storage = pageStorage()): LayoutDoc {
+  return sync.user === null ? localDoc(storage) : withUnknown(sync.last, localDoc(storage))
+}
+
 /** Show the station default (the built-in layout while none is set),
  * marked seeded so that the next load takes the default again. Offline,
  * this browser's layout stays. */
