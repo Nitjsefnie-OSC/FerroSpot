@@ -1,15 +1,21 @@
 // *Layout options* in the dashboard's edit toolbar (#426 part B6, docs/ux.md
 // "Dashboard"): export this layout as a file, and import one, with *Undo
-// import*. A popover under the button on the desktop, the bottom sheet on
-// phones and tablets.
+// import*; for admins, the hotspot's default too. A popover under the
+// button on the desktop, the bottom sheet on phones and tablets.
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { t } from '../i18n/index.ts'
 import Icon from '../icons.tsx'
 import { useHealth } from '../queries.ts'
 import Sheet from '../Sheet.tsx'
+import { useAuth } from '../auth/session.ts'
+import { DefaultConfirm, DefaultOptions, type DefaultChange } from './DefaultOptions.tsx'
+import { resetDefault, setDefault } from './layoutDefault.ts'
 import { exportText, fileName } from './layoutFile.ts'
 import type { LayoutShare as Share } from './layoutShare.ts'
-import { currentLayout } from './layoutSync.ts'
+import { currentLayout, EMPTY, type LayoutDoc } from './layoutSync.ts'
+
+/** *Export the default*'s file name (docs/ux.md B6-9). */
+const DEFAULT_FILE = 'ferrospot-default-layout'
 
 /** Download `text` as the file `name`. */
 function download(name: string, text: string) {
@@ -27,15 +33,21 @@ const ERRORS = {
   damaged: 'dashboard.import.damaged',
 } as const
 
+const FAULTS = {
+  forbidden: 'dashboard.default.forbidden',
+  signIn: 'dashboard.default.signIn',
+  failed: 'dashboard.default.failed',
+} as const
+
 /** The line under the toolbar after an import: *Undo import*, or the error. */
 export function ImportResult({ share }: { share: Share }) {
   const { shown } = share
   return (
     <>
       {/* An alert is said as it appears. No text from the file. */}
-      {shown?.error && (
-        <p className="dash-note dash-alert" role="alert">
-          {t(ERRORS[shown.error])}
+      {(shown?.error || shown?.fault) && (
+        <p key={shown.n} className="dash-note dash-alert" role="alert">
+          {t(shown.error ? ERRORS[shown.error] : FAULTS[shown.fault!])}
         </p>
       )}
       {shown?.undo && (
@@ -50,8 +62,19 @@ export function ImportResult({ share }: { share: Share }) {
   )
 }
 
-/** The options themselves; the build version is read only while they show. */
-function Options({ onExport, onImport }: { onExport: (version: string) => void; onImport: () => void }) {
+/** The options themselves; the build version is read only while they show.
+ * `onExport` gets the layout to write (`undefined`: this one). */
+function Options({
+  admin,
+  onExport,
+  onImport,
+  onAsk,
+}: {
+  admin: boolean
+  onExport: (version: string, doc?: LayoutDoc | null) => void
+  onImport: () => void
+  onAsk: (change: DefaultChange) => void
+}) {
   const health = useHealth()
   const version = health.state === 'ok' ? health.data.version : ''
   return (
@@ -63,6 +86,7 @@ function Options({ onExport, onImport }: { onExport: (version: string) => void; 
       <button type="button" className="button ghost" onClick={onImport}>
         {t('dashboard.options.import')}
       </button>
+      {admin && <DefaultOptions onExport={(doc) => onExport(version, doc)} onAsk={onAsk} />}
     </>
   )
 }
@@ -108,10 +132,15 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
     close()
     share.opener.current?.focus()
   }
-  const onExport = (version: string) => {
+  const auth = useAuth()
+  const admin = auth.status === 'signed-in' && auth.user.role === 'admin'
+  const [asking, setAsking] = useState<DefaultChange | null>(null)
+  const stopAsking = useCallback(() => setAsking(null), [])
+  /** `doc`: the hotspot's default (`null`: the built-in layout). */
+  const onExport = (version: string, doc?: LayoutDoc | null) => {
     const now = new Date()
-    const name = fileName(now)
-    download(name, exportText(currentLayout(), version, now))
+    const name = doc === undefined ? fileName(now) : fileName(now, DEFAULT_FILE)
+    download(name, exportText(doc === undefined ? currentLayout() : (doc ?? EMPTY), version, now))
     leave()
     tell(t('dashboard.options.exported', { file: name }))
   }
@@ -119,7 +148,18 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
     leave()
     picker.current?.click()
   }
-  const options = <Options onExport={onExport} onImport={onImport} />
+  // The popover goes first, so the dialog gives the focus back to the button.
+  const onAsk = (change: DefaultChange) => {
+    leave()
+    setAsking(change)
+  }
+  const onConfirm = async () => {
+    const change = asking
+    setAsking(null)
+    if (change === 'set') share.changed(await setDefault(currentLayout()), t('dashboard.default.setDone'))
+    else share.changed(await resetDefault(), t('dashboard.default.resetDone', { source: t('dashboard.default.toBuiltIn') }))
+  }
+  const options = <Options admin={admin} onExport={onExport} onImport={onImport} onAsk={onAsk} />
   return (
     <div className="dash-options-wrap">
       <button type="button" className="button ghost" ref={share.opener} aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -150,6 +190,7 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
           if (file) void share.onFile(file)
         }}
       />
+      {asking && <DefaultConfirm change={asking} onCancel={stopAsking} onConfirm={() => void onConfirm()} />}
     </div>
   )
 }

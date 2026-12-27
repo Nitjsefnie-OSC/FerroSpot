@@ -3,7 +3,7 @@
 // layout, a bad file changes nothing, and *Undo import* puts the layout back.
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
-import { resetLayout } from './auth.ts'
+import { authHeaders, resetLayout } from './auth.ts'
 import { issue, TARGETS } from './targets.ts'
 
 const titles = (page: Page) => page.locator('.grid > .card-slot h2').allTextContents()
@@ -64,4 +64,47 @@ test('a file that is not a layout, or from a newer FerroSpot, changes nothing', 
   await expect(alert).toHaveText('This layout file is damaged, so nothing was imported.')
   expect(await titles(page)).toEqual(before)
   expect(await page.evaluate(() => localStorage.getItem('ferrospot.dashboard.layout.desktop'))).toBeNull()
+})
+
+test('an admin sets and resets the default, and a viewer sees each on reload', { annotation: issue(426) }, async ({ browser, page, request }) => {
+  const anon = await browser.newContext({ storageState: { cookies: [], origins: [] }, viewport: { width: 1280, height: 800 } })
+  const viewer = await anon.newPage()
+  try {
+    await viewer.goto(`${TARGETS.sim}/`)
+    await expect(viewer.getByRole('region', { name: 'Now' })).toBeVisible()
+    const builtIn = await titles(viewer)
+
+    await editDashboard(page)
+    await page.getByRole('button', { name: 'Hide Services' }).click()
+    const mine = await titles(page)
+    await page.getByRole('button', { name: 'Layout options' }).click()
+    await expect(page.getByText('Current default: Built-in')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Reset the default…' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Use as the default…' }).click()
+    const ask = page.getByRole('alertdialog')
+    await expect(ask.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await ask.getByRole('button', { name: 'Use as default' }).click()
+    await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText("This layout is now the hotspot's default.")
+    await expect(page.getByRole('button', { name: 'Layout options' })).toBeFocused()
+
+    await viewer.reload()
+    await expect.poll(() => titles(viewer)).toEqual(mine)
+
+    await page.getByRole('button', { name: 'Layout options' }).click()
+    await expect(page.getByText('Current default: Set here')).toBeVisible()
+    await page.getByRole('button', { name: 'Reset the default…' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Reset the default' }).click()
+    await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText('The default is back to the built-in layout.')
+
+    await viewer.reload()
+    await expect.poll(() => titles(viewer)).toEqual(builtIn)
+    // A viewer gets none of it.
+    await editDashboard(viewer)
+    await viewer.getByRole('button', { name: 'Layout options' }).click()
+    await expect(viewer.getByRole('button', { name: 'Export layout' })).toBeVisible()
+    await expect(viewer.getByRole('heading', { name: "This hotspot's default" })).toHaveCount(0)
+  } finally {
+    await anon.close()
+    await request.delete(`${TARGETS.sim}/api/v1/layout/default`, { headers: authHeaders(TARGETS.sim) })
+  }
 })

@@ -7,6 +7,8 @@
 //! - `GET /api/v1/layout/default`: the station default, or `null`. Anyone
 //!   who may see the dashboard may read it, viewers included.
 //! - `PUT /api/v1/layout/default`: replace it (`204`); an admin's session.
+//! - `DELETE /api/v1/layout/default`: remove it (`204`), so the built-in
+//!   layout is the default again; an admin's session.
 //!
 //! A layout ([`Doc`]) mirrors what the web app keeps in `localStorage`: the
 //! desktop grid's cells and hidden cards, the narrow desktop grid's own
@@ -350,7 +352,10 @@ impl Store {
 pub fn routes() -> Router<Arc<State>> {
     Router::new()
         .api_route(ME_PATH, get(me_get).put(me_put))
-        .api_route(DEFAULT_PATH, get(default_get).put(default_put))
+        .api_route(
+            DEFAULT_PATH,
+            get(default_get).put(default_put).delete(default_delete),
+        )
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
 }
 
@@ -433,27 +438,56 @@ async fn default_get(AxState(state): AxState<Arc<State>>) -> Json<Option<Doc>> {
     Json(Store::read(&state.layouts.default_file()).await)
 }
 
+/// `Ok` for an admin's session, or the reply that refuses the request.
+fn admin(state: &State, headers: &HeaderMap) -> Result<(), Response> {
+    let Some(session) = crate::auth::http::current_session(&state.auth, headers) else {
+        return Err(signed_out());
+    };
+    // Every account is an admin today (decision 37); roles with less come
+    // with API keys (#183), and they may not change everyone's default.
+    if !matches!(session.identity.role, Role::Admin) {
+        // coverage: ignore-start every account is an admin until #183
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Only an admin can set the default layout.",
+        ));
+        // coverage: ignore-end
+    }
+    Ok(())
+}
+
 async fn default_put(
     AxState(state): AxState<Arc<State>>,
     headers: HeaderMap,
     body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    let Some(session) = crate::auth::http::current_session(&state.auth, &headers) else {
-        return signed_out();
-    };
-    // Every account is an admin today (decision 37); roles with less come
-    // with API keys (#183), and they may not set everyone's default.
-    if !matches!(session.identity.role, Role::Admin) {
-        // coverage: ignore-start every account is an admin until #183
-        return error(
-            StatusCode::FORBIDDEN,
-            "Only an admin can set the default layout.",
-        );
-        // coverage: ignore-end
+    if let Err(res) = admin(&state, &headers) {
+        return res;
     }
     match body_doc(body) {
         Ok(doc) => save(state.layouts.default_file(), &doc, "default").await,
         Err(res) => res,
+    }
+}
+
+/// *Reset the default* (#426 part B6): remove the one set here, so the
+/// built-in layout is the default again. No default set is a reset too.
+async fn default_delete(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
+    if let Err(res) = admin(&state, &headers) {
+        return res;
+    }
+    match tokio::fs::remove_file(state.layouts.default_file()).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "cannot reset the default dashboard layout");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not reset the default layout. Open System → Logs to see why, then try again.",
+            )
+        }
     }
 }
 

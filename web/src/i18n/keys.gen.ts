@@ -70,6 +70,27 @@ export interface Messages {
   'dashboard.card.radio': Record<never, never>
   'dashboard.card.satellites': Record<never, never>
   'dashboard.card.services': Record<never, never>
+  'dashboard.default.cancel': Record<never, never>
+  'dashboard.default.export': Record<never, never>
+  'dashboard.default.failed': Record<never, never>
+  'dashboard.default.forbidden': Record<never, never>
+  'dashboard.default.heading': Record<never, never>
+  'dashboard.default.reset': Record<never, never>
+  'dashboard.default.resetBodyBuiltIn': Record<never, never>
+  'dashboard.default.resetBodyWho': Record<never, never>
+  'dashboard.default.resetConfirm': Record<never, never>
+  'dashboard.default.resetDone': { source: string | number }
+  'dashboard.default.resetTitle': Record<never, never>
+  'dashboard.default.set': Record<never, never>
+  'dashboard.default.setBody': Record<never, never>
+  'dashboard.default.setConfirm': Record<never, never>
+  'dashboard.default.setDone': Record<never, never>
+  'dashboard.default.setTitle': Record<never, never>
+  'dashboard.default.signIn': Record<never, never>
+  'dashboard.default.source': { source: string | number }
+  'dashboard.default.sourceBuiltIn': Record<never, never>
+  'dashboard.default.sourceHere': Record<never, never>
+  'dashboard.default.toBuiltIn': Record<never, never>
   'dashboard.dmr.bmApproval': Record<never, never>
   'dashboard.dmr.checkLogin': { network: string | number }
   'dashboard.dmr.noReply': Record<never, never>

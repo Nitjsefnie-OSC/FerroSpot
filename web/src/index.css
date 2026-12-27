@@ -503,6 +503,55 @@
   font-weight: var(--weight-strong);
 }
 
+/* The admin group's heading starts a group of its own (#426 part B6). */
+.dash-options-heading ~ .dash-options-heading {
+  margin-block-start: var(--space-2);
+}
+
+.dash-options-source {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* Confirming a change of the hotspot's default: the Leave dialog's shape. */
+.overlay.dash-confirm-overlay {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.dash-confirm {
+  width: min(100%, 26rem);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-5);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-raised);
+  animation: fade-in var(--motion) var(--ease);
+}
+
+.dash-confirm h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.dash-confirm p {
+  margin: 0 0 var(--space-4);
+}
+
+.dash-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dash-confirm-actions .button {
+  white-space: normal;
+}
+
 .dash-toolbar .dash-alert {
   color: var(--fg);
 }
