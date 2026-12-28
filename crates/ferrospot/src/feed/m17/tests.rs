@@ -392,6 +392,11 @@ fn station(modem: &str) -> super::super::StationSettings {
         dmr_id: 3_137_136,
         modem: modem.to_owned(),
         modem_port: None,
+        modem_owner: if modem == "sx1255" {
+            "m17-gateway"
+        } else {
+            "mmdvm-host"
+        },
         dmr: None,
         dstar: None,
         lookup: ferrospot_config::model::LookupSite::Qrz,
@@ -455,6 +460,49 @@ fn retained_m17_gateway_state_changes_nothing_on_a_serial_radio() {
     assert_eq!(sx.mode.as_deref(), Some("M17"));
     apply(&mut sx, &rf_start());
     assert_eq!(sx.last_heard[0].mode, "M17");
+}
+
+/// M17 alone on an MMDVM modem (#838): m17-gateway's reports are the radio's,
+/// MMDVM-Host's left-over ones aren't, and its modem report (M17 only)
+/// doesn't hide the firmware's other modes.
+#[test]
+fn m17_gateway_owns_an_mmdvm_modem_while_m17_runs() {
+    use crate::capabilities::Capability;
+    let mut s = Snapshot {
+        station: Some(super::super::StationSettings {
+            modem_owner: "m17-gateway",
+            ..station("serial")
+        }),
+        ..Snapshot::default()
+    };
+    s.apply(
+        "mmdvm-host",
+        br#"{"MMDVM":{"timestamp":"t0","mode":"DMR"}}"#,
+        "now",
+    );
+    assert_eq!(s.mode, None);
+    apply(
+        &mut s,
+        &json!({"Modem": {"timestamp": "t1", "open": true, "protocol": 1,
+            "description": "MMDVM_HS_Hat-v1.6.2-m17", "modes": ["M17"],
+            "connection": "uart", "port": "/dev/ttyAMA0", "speed": 115_200}}),
+    );
+    apply(
+        &mut s,
+        &json!({"MMDVM": {"timestamp": "t1", "mode": "M17"}}),
+    );
+    assert_eq!(s.mode.as_deref(), Some("M17"));
+    assert!(s.modem.as_ref().is_some_and(|m| m.from_m17_gateway));
+    assert_eq!(s.capabilities.0["DMR"], Capability::supported(true));
+    assert_eq!(
+        s.capabilities.0["M17"],
+        Capability::Supported {
+            assumed: false,
+            from: Some("firmware_version")
+        }
+    );
+    apply(&mut s, &rf_start());
+    assert_eq!(s.last_heard[0].mode, "M17");
 }
 
 /// #402's restart gate reads an M17 call as a busy "M17" mode.

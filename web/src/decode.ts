@@ -332,6 +332,7 @@ export const MAX_CAPABILITIES = 16
 const capabilityDecoder = object<Capability>({
   status: oneOf(['supported', 'unsupported_by_modem', 'unsupported_by_software', 'unknown']),
   assumed: optional(bool),
+  from: optional(text()),
   radio: optional(text()),
   firmware: optional(text()),
   protocol: optional(count),
@@ -382,6 +383,7 @@ const stationDecoder = object<StationSettings>({
   dmr_id: count,
   modem: text(),
   modem_port: optional(text()),
+  modem_owner: optional(text()),
   dmr: optional(dmrSettingsDecoder),
   dstar: optional(dstarStationDecoder),
   lookup: stationLookup,

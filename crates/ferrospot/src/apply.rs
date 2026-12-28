@@ -141,6 +141,13 @@ impl Paths {
 pub trait Services: Send + Sync + std::fmt::Debug {
     fn restart(&self, service: &str) -> Result<(), String>;
 
+    /// Restart `service` and return only once its old process has exited:
+    /// for the program giving up the modem at a handover (#838), so the
+    /// other one finds the serial port free.
+    fn restart_released(&self, service: &str) -> Result<(), String> {
+        self.restart(service)
+    }
+
     /// The s6 scan directory, to read each service's run state from
     /// (`crate::supervise`). `None` when not supervised by s6: every state
     /// then reads "unknown".
@@ -195,8 +202,40 @@ impl S6 {
 
 impl Services for S6 {
     fn restart(&self, service: &str) -> Result<(), String> {
+        self.signal(service, false)
+    }
+
+    /// `s6-svc -wr`: returns once the old process has exited and the new one
+    /// runs, so the serial port it held is free (#838). If waiting fails
+    /// (it times out, or the service's events can't be read), the restart
+    /// is still sent without it: the program taking over retries the port
+    /// when s6 starts it again.
+    fn restart_released(&self, service: &str) -> Result<(), String> {
+        self.signal(service, true).or_else(|e| {
+            tracing::warn!("{e}; restarting {service} without waiting for it");
+            self.signal(service, false)
+        })
+    }
+
+    fn scan_dir(&self) -> Option<&Path> {
+        Some(&self.scan_dir)
+    }
+}
+
+impl S6 {
+    fn signal(&self, service: &str, wait: bool) -> Result<(), String> {
         let dir = self.scan_dir.join(service);
-        let mut child = Command::new(&self.svc_bin)
+        let mut command = Command::new(&self.svc_bin);
+        if wait {
+            // s6-svc's own limit, a little under ours, so it reports the
+            // timeout itself.
+            let ms = self
+                .timeout
+                .saturating_sub(Duration::from_secs(1))
+                .as_millis();
+            command.args(["-wr", "-T", &ms.max(1).to_string()]);
+        }
+        let mut child = command
             .args(["-r", "--"])
             .arg(&dir)
             .stdin(Stdio::null())
@@ -240,10 +279,6 @@ impl Services for S6 {
             });
             Err(format!("s6-svc -r {}: {stderr}", dir.display()))
         }
-    }
-
-    fn scan_dir(&self) -> Option<&Path> {
-        Some(&self.scan_dir)
     }
 }
 
@@ -640,11 +675,17 @@ where
 
 fn restart_services(
     to_restart: &BTreeSet<&'static str>,
+    outgoing: Option<&'static str>,
     services: &dyn Services,
     report: &mut Report,
 ) {
-    for service in impact::restart_order(to_restart) {
-        match services.restart(service) {
+    for service in impact::restart_order(to_restart, outgoing) {
+        let done = if Some(service) == outgoing {
+            services.restart_released(service)
+        } else {
+            services.restart(service)
+        };
+        match done {
             Ok(()) => report.restarted.push(service.to_owned()),
             Err(e) => report.restart_errors.push(e),
         }
@@ -707,7 +748,7 @@ pub fn m17_live_link_restarts(text: &str, paths: &Paths) -> Result<Vec<&'static 
     if m17_link_only(&planned) {
         changed.remove(ferrospot_config::m17::M17_GATEWAY_INI);
     }
-    Ok(impact::restart_order(&changed))
+    Ok(impact::restart_order(&changed, impact::handover(&planned)))
 }
 
 /// [`apply_with`]; with `m17_live`, a change that only moves m17-gateway's
@@ -740,6 +781,7 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
+    let outgoing = impact::handover(&planned);
     let m17_held = m17_live && m17_link_only(&planned);
     ensure_private_dir(&paths.rendered_dir)?;
     // The values of `text`, the comments and layout of the file (#320):
@@ -775,7 +817,7 @@ where
         to_restart.remove(ferrospot_config::m17::M17_GATEWAY_INI);
     }
 
-    restart_services(&to_restart, services, &mut report);
+    restart_services(&to_restart, outgoing, services, &mut report);
     Ok(report)
 }
 
@@ -1072,6 +1114,7 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
+    let outgoing = impact::handover(&planned);
     ensure_private_dir(&paths.rendered_dir)?;
 
     let mut report = Report::default();
@@ -1086,7 +1129,7 @@ where
             }
         };
 
-    restart_services(&to_restart, services, &mut report);
+    restart_services(&to_restart, outgoing, services, &mut report);
     Ok(Some(report))
 }
 
@@ -1104,6 +1147,8 @@ pub(crate) mod tests {
     #[derive(Debug, Default)]
     pub(crate) struct Recorder {
         pub restarted: Mutex<Vec<String>>,
+        /// Those restarted with [`Services::restart_released`].
+        pub released: Mutex<Vec<String>>,
         pub fail: Option<&'static str>,
     }
 
@@ -1115,6 +1160,40 @@ pub(crate) mod tests {
             self.restarted.lock().unwrap().push(service.to_owned());
             Ok(())
         }
+
+        fn restart_released(&self, service: &str) -> Result<(), String> {
+            self.released.lock().unwrap().push(service.to_owned());
+            self.restart(service)
+        }
+    }
+
+    /// M17 turned on and off on an MMDVM modem (#838): the program giving
+    /// up the modem stops, and has exited, before the other one starts.
+    #[test]
+    fn m17_on_an_mmdvm_modem_hands_the_modem_over() {
+        let m17 = include_str!("../../../examples/m17-mmdvm.toml");
+        let t = TempLayout::new("handover");
+        apply(EXAMPLE, &t.paths, &Recorder::default()).unwrap();
+        let svc = Recorder::default();
+        let r = apply(m17, &t.paths, &svc).unwrap();
+        assert_eq!(
+            r.restarted,
+            ["mmdvm-host", "dmrgateway", "ysfgateway", "m17-gateway"]
+        );
+        assert_eq!(*svc.released.lock().unwrap(), ["mmdvm-host"]);
+        let rendered = |name: &str| t.paths.rendered_dir.join(name).exists();
+        assert!(rendered("m17-gateway.ini"));
+        assert!(!rendered("MMDVM-Host.ini") && !rendered("DMRGateway.ini"));
+        let svc = Recorder::default();
+        let r = apply(EXAMPLE, &t.paths, &svc).unwrap();
+        assert_eq!(
+            r.restarted,
+            ["m17-gateway", "mmdvm-host", "dmrgateway", "ysfgateway"]
+        );
+        assert_eq!(*svc.released.lock().unwrap(), ["m17-gateway"]);
+        assert!(rendered("MMDVM-Host.ini") && !rendered("m17-gateway.ini"));
+        // Without a supervisor to wait on, it is a plain restart.
+        assert_eq!(NoServices.restart_released("mmdvm-host"), Ok(()));
     }
 
     /// A fresh temporary directory layout, removed on drop.
@@ -1580,6 +1659,40 @@ pub(crate) mod tests {
         let lines: Vec<&str> = captured.lines().collect();
         let expected_dir = scan_dir.join("mmdvm-host");
         assert_eq!(lines, ["-r", "--", expected_dir.to_str().unwrap()]);
+        // At a handover it waits for the old process, within its timeout.
+        s6_ok.restart_released("mmdvm-host").unwrap();
+        let captured = std::fs::read_to_string(&args_out).unwrap();
+        let lines: Vec<&str> = captured.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "-wr",
+                "-T",
+                "4000",
+                "-r",
+                "--",
+                expected_dir.to_str().unwrap()
+            ]
+        );
+        // When waiting fails, the restart still goes out without it.
+        let no_wait_bin = bin_dir.join("fake-s6-no-wait");
+        std::fs::write(
+            &no_wait_bin,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -wr ] && exit 111\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+                args_out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&no_wait_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let s6_no_wait = S6 {
+            svc_bin: no_wait_bin,
+            ..s6_ok.clone()
+        };
+        s6_no_wait.restart_released("m17-gateway").unwrap();
+        let captured = std::fs::read_to_string(&args_out).unwrap();
+        assert_eq!(captured.lines().next(), Some("-r"));
+        assert!(captured.contains("m17-gateway"));
 
         // 2. Non-zero exit surfaces stderr.
         let fail_bin = bin_dir.join("fake-s6-fail");
