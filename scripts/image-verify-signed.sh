@@ -32,9 +32,22 @@ for f in policy.json registries.d/ferrospot.yaml; do
 	fi
 done
 
+# Same check as image-sign.sh, so the two scripts refuse the same input.
+check_digest() {
+	case "$1" in
+	sha256:*[!0-9a-f]* | sha256:) return 1 ;;
+	sha256:*) [ "${#1}" -eq 71 ] ;;
+	*) return 1 ;;
+	esac
+}
+if ! check_digest "$index"; then
+	echo "image-verify-signed.sh: malformed index digest: $index" >&2
+	exit 1
+fi
+
 digests=
 while IFS="$tab" read -r digest platform; do
-	if [ -z "$digest" ] || [ -z "$platform" ]; then
+	if [ -z "$platform" ] || ! check_digest "$digest"; then
 		echo "image-verify-signed.sh: malformed line: ${digest}${tab}${platform}" >&2
 		exit 1
 	fi

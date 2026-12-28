@@ -350,6 +350,25 @@ COSIGN_PRIVATE_KEY=k expect_fail "sign: a malformed platform digest fails" run_s
 if [ ! -s "$tmp/log" ]; then pass "sign: malformed input signs nothing"; else fail "sign: malformed input still called cosign"; fi
 expect_fail "sign: usage error" "$here/image-sign.sh" "$image" < /dev/null
 expect_fail "verify-signed: usage error" "$here/image-verify-signed.sh" "$image" < /dev/null
+# verify-signed refuses the same malformed input as image-sign.sh, before any
+# pull. A stub podman logs to the same file as the stub cosign.
+cp "$tmp/bin/cosign" "$tmp/bin/podman"
+mkdir -p "$tmp/vhome/.config/containers/registries.d"
+cp "$here/../deploy/signing/policy.json" "$tmp/vhome/.config/containers/policy.json"
+cp "$here/../deploy/signing/registries.d/ferrospot.yaml" "$tmp/vhome/.config/containers/registries.d/"
+run_verify() {
+	: > "$tmp/log"
+	HOME="$tmp/vhome" PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/log" \
+		"$here/image-verify-signed.sh" "$here/../deploy/signing" "$image" "${1-$digest}"
+}
+expect_fail "verify-signed: a tag instead of the index digest fails" run_verify main < "$tmp/platforms.tsv"
+expect_fail "verify-signed: a malformed platform digest fails" run_verify < "$tmp/short.tsv"
+if [ ! -s "$tmp/log" ]; then pass "verify-signed: malformed input pulls nothing"; else fail "verify-signed: malformed input still called $(head -n 1 "$tmp/log")"; fi
+if run_verify < "$tmp/platforms.tsv" > /dev/null 2> "$tmp/err" && [ "$(grep -c '^pull -q ' "$tmp/log")" = 4 ]; then
+	pass "verify-signed: pulls every platform and the index"
+else
+	fail "verify-signed: $(cat "$tmp/err") $(cat "$tmp/log")"
+fi
 
 # The policy a hotspot installs must name the key in the repo, for exactly the
 # published repository, and nothing else may loosen it.

@@ -11,8 +11,14 @@
 # exercises it.
 #
 # Needs podman, cosign 2.x ($COSIGN), jq and network access for the registry
-# image. Podman runs with a temporary HOME, so your own images and policy are
-# untouched. Run from the repo root: scripts/test-image-signing.sh
+# image. Podman runs confined to a temporary directory: HOME (so the policy it
+# reads), XDG_RUNTIME_DIR (so its own user namespace), and through
+# CONTAINERS_STORAGE_CONF and CONTAINERS_CONF_OVERRIDE the graph, run and
+# volume roots, with XDG_DATA_HOME and XDG_CONFIG_HOME unset. The test checks
+# with `podman info` that every root is under that directory before Podman
+# does anything, and only then may the cleanup run `podman system reset`, so
+# your own images, containers and policy are untouched.
+# Run from the repo root: scripts/test-image-signing.sh
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,22 +29,46 @@ repo=localhost:$port/test/ferrospot
 cosign=${COSIGN:-cosign}
 name=ferrospot-sign-test-$$
 
-real_home=$HOME
 tmp=$(mktemp -d)
-HOME=$tmp/home
-export HOME
-conf=$HOME/.config/containers
-mkdir -p "$conf/registries.d" "$tmp/signing/registries.d" "$tmp/other" "$tmp/ctx"
-failures=0
-
+confined=0
 cleanup() {
-	podman stop -t 2 "$name" > /dev/null 2>&1 || true
-	# Rootless image layers belong to sub-uids, so Podman has to remove them.
-	podman system reset --force > /dev/null 2>&1 || true
-	HOME=$real_home
+	if [ "$confined" = 1 ]; then
+		podman stop -t 2 "$name" > /dev/null 2>&1 || true
+		# Rootless image layers belong to sub-uids, so Podman has to remove
+		# them. Safe only because every root was checked to be under $tmp.
+		podman system reset --force > /dev/null 2>&1 || true
+	fi
 	rm -rf "$tmp" 2> /dev/null || true
 }
 trap cleanup EXIT
+
+unset XDG_DATA_HOME XDG_CONFIG_HOME
+HOME=$tmp/home
+XDG_RUNTIME_DIR=$tmp/run
+CONTAINERS_STORAGE_CONF=$tmp/storage.conf
+CONTAINERS_CONF_OVERRIDE=$tmp/containers.conf
+export HOME XDG_RUNTIME_DIR CONTAINERS_STORAGE_CONF CONTAINERS_CONF_OVERRIDE
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir "$HOME"
+printf '[storage]\ngraphroot = "%s"\nrunroot = "%s"\n' "$tmp/storage" "$tmp/run/storage" > "$CONTAINERS_STORAGE_CONF"
+printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\ntmp_dir = "%s"\nvolume_path = "%s"\n' \
+	"$tmp/run/libpod" "$tmp/storage/volumes" > "$CONTAINERS_CONF_OVERRIDE"
+roots=$(podman info --format '{{.Store.GraphRoot}} {{.Store.RunRoot}} {{.Store.VolumePath}}')
+echo "podman roots: $roots"
+for r in $roots; do
+	case "$r" in
+	"$tmp"/*) ;;
+	*)
+		echo "podman root $r is outside $tmp; refusing to run" >&2
+		exit 1
+		;;
+	esac
+done
+confined=1
+
+conf=$HOME/.config/containers
+mkdir -p "$conf/registries.d" "$tmp/signing/registries.d" "$tmp/other" "$tmp/ctx"
+failures=0
 
 pass() { echo "ok   $1"; }
 fail() {

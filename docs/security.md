@@ -90,9 +90,11 @@ that closes it.
 index) twice, after the scan and before any tag moves (decision 126):
 
 - **With the project key,** a cosign key pair (ECDSA P-256). The private
-  half and its password are the repository's Actions secrets
-  `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`, created by the maintainer and
-  used only by the publish job, which runs only from `main` and `v*` tags.
+  half and its password are the secrets `COSIGN_PRIVATE_KEY` and
+  `COSIGN_PASSWORD` of the Actions environment `image-signing`, created by
+  the maintainer. Only the publish job names that environment, and the
+  environment's deployment rule (below) refuses any ref but `main` and `v*`
+  tags, so a workflow on any other branch gets no value for them.
   The public half is `deploy/signing/cosign.pub`, and
   `deploy/signing/policy.json` carries the same key for Podman on the
   hotspot ([host prep, *Signed images*](host-prep.md#signed-images)).
@@ -113,10 +115,47 @@ format cosign 3 writes.
 
 **What the key is worth.** Whoever holds the private key and its password,
 and can push to the package, can publish an image that hotspots with the
-policy accept. A workflow change that reads the secret is the way to it, so
-changes under `.github/workflows/` are the maintainer's to merge. Signatures
-made with the key are also written to the public log, so a signature nobody
-expected can be found there.
+policy accept. A workflow change that reads the secret is the way to it.
+Three settings close it, and they are what holds; the workflow files can't
+enforce any of them:
+
+- **`main` takes changes only through a merged PR** (the ruleset *main
+  protection*), and a PR that changes `.github/workflows/` is merged by the
+  maintainer: the delegate's merge token has no *workflows* permission, so
+  GitHub refuses its merge of such a PR.
+- **The environment `image-signing` deploys only from `main` and from tags
+  matching `v*`** (*Deployment branches and tags*), and the two secrets live
+  there, not among the repository's secrets, which every branch can read.
+- **Only the maintainer can create, move or delete a `v*` tag** (a tag
+  ruleset on `refs/tags/v*` with *Restrict creations, updates and
+  deletions*, bypass: repository admin). Without it, anyone who can push
+  could tag any commit and run the publish job with the secrets.
+
+A required reviewer on the environment would stop every `main` build until
+someone approves it, and hotspots follow `:main`, so it isn't used.
+Signatures made with the key are also written to the public log, so a
+signature nobody expected can be found there.
+
+**Setting it up** (maintainer only, once, before the first signed build):
+
+1. *Settings → Environments → New environment* `image-signing`.
+   *Deployment branches and tags*: *Selected branches and tags*, add the
+   branch rule `main` and the tag rule `v*`. No required reviewers.
+2. In that environment, add the secrets `COSIGN_PRIVATE_KEY` (the whole
+   `cosign.key` file) and `COSIGN_PASSWORD`.
+3. Delete the repository secrets of the same names (*Settings → Secrets and
+   variables → Actions*), so no branch can read them any more.
+4. *Settings → Rules → Rulesets → New tag ruleset*: target `refs/tags/v*`
+   (pattern `v*`), *Restrict creations*, *Restrict updates*, *Restrict
+   deletions*, bypass list: *Repository admin*. Enforcement: active.
+5. Check: `gh api repos/gx1400/FerroSpot/environments/image-signing` shows
+   `deployment_branch_policy` with `custom_branch_policies: true`, and
+   `gh api repos/gx1400/FerroSpot/environments/image-signing/deployment-branch-policies`
+   lists `main` (branch) and `v*` (tag).
+
+If the environment doesn't exist when the publish job first runs, GitHub
+creates it with no rules, so step 1 comes before the merge that adds
+signing.
 
 **Changing the key** (planned, or because it may have leaked; maintainer
 only):

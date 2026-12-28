@@ -798,6 +798,8 @@ podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
 - **Images published before signing began** (#568, late December 2026)
   carry no signature, so an older `sha-` tag can't be pinned with the policy in
   place. To go back that far, move `policy.json` away for that one pull.
+  For the same reason the policy refuses `:main` itself until the first
+  signed build has been published.
 - **If the project's key changes,** the [upgrade notes](upgrade-notes.md)
   say so. Until you download the new `policy.json` (the same command), the
   hotspot refuses newer images and stays on the one it has.
