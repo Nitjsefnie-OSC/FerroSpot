@@ -59,6 +59,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.history.replaceState(null, '', '/')
@@ -1223,6 +1224,9 @@ describe('Host files → one row per list (#740)', () => {
   })
 
   it('says what the hotspot has of each list as plain text, each part only when known', async () => {
+    // One clock for the page and the report (#836): with a real one, the page's time can be read a second before
+    // the report is made, and "3 h" is then a second short and reads "2 h ago". Half a second in, as a real clock is.
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 27, 12, 0, 0, 500), toFake: ['Date'] })
     withReport()
     render(<Settings page="hostfiles" />)
     await waitFor(() => expect(row('dmr-ids')).toHaveTextContent('312,407 entries · checked 3 h ago'))
