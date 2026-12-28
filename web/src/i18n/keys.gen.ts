@@ -496,8 +496,10 @@ export interface Messages {
   'links.loading': Record<never, never>
   'links.m17.already': { target: string | number }
   'links.m17.badModule': Record<never, never>
+  'links.m17.cancel': Record<never, never>
   'links.m17.find': Record<never, never>
   'links.m17.how': Record<never, never>
+  'links.m17.howLive': Record<never, never>
   'links.m17.link': Record<never, never>
   'links.m17.linkTo': { target: string | number }
   'links.m17.linkedNow': { target: string | number }
@@ -507,14 +509,17 @@ export interface Messages {
   'links.m17.noList': Record<never, never>
   'links.m17.noMatch': Record<never, never>
   'links.m17.noReflector': Record<never, never>
+  'links.m17.notKept': Record<never, never>
   'links.m17.notListed': { reflector: string | number }
   'links.m17.placeholder': Record<never, never>
   'links.m17.restartFailed': { system: string | number }
   'links.m17.restarts': Record<never, never>
   'links.m17.results': Record<never, never>
   'links.m17.stillBusy': Record<never, never>
+  'links.m17.stillLinking': { target: string | number }
   'links.m17.stopWaiting': Record<never, never>
   'links.m17.system': Record<never, never>
+  'links.m17.tryAgain': Record<never, never>
   'links.m17.typeToFind': Record<never, never>
   'links.m17.unlink': Record<never, never>
   'links.m17.unlinkedNow': Record<never, never>
@@ -1249,7 +1254,6 @@ export interface Messages {
   'status.power.seen': Record<never, never>
   'status.problems': { count: number }
   'status.reports': { status: string | number; logs: string | number }
-  'status.version': { version: string | number }
   'status.ysfLinked': { reflector: string | number }
   'statusBar.allNormal': Record<never, never>
   'statusBar.feed.stale': Record<never, never>
@@ -1334,6 +1338,10 @@ export interface Messages {
   'system.restart.stillBusyAny': { name: string | number }
   'system.restart.waiting': { modes: string | number }
   'system.restart.waitingAny': Record<never, never>
+  'system.service.keepsStopping': Record<never, never>
+  'system.service.nextTry': { time: string | number }
+  'system.service.waitReflector': Record<never, never>
+  'system.service.waitReflectorDetail': { reflector: string | number }
   'system.services.lastExit': { how: string | number }
   'system.services.log': { name: string | number }
   'system.services.restarts': { n: number }
@@ -1344,4 +1352,6 @@ export interface Messages {
   'system.versions.image': Record<never, never>
   'system.versions.title': Record<never, never>
   'system.versions.unknown': Record<never, never>
+  'version.named': { version: string | number }
+  'version.withCommit': { version: string | number; commit: string | number }
 }

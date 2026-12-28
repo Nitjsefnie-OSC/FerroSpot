@@ -346,6 +346,12 @@ describe('REST decoders', () => {
       version: '0.1.0',
     })
     expect(() => decodeHealth({ status: 1, version: '0.1.0' })).toThrow('health.status')
+    // The commit (#420), left out when it doesn't look like one.
+    expect(decodeHealth({ status: 'ok', version: '0.1.0', revision: 'fbe8c29' }).revision).toBe('fbe8c29')
+    expect(decodeHealth({ status: 'ok', version: '0.1.0', revision: 'FBE8C29<' })).toEqual({ status: 'ok', version: '0.1.0' })
+    expect(decodeHeartbeat({ interval_ms: 1, server_ms: 1, version: '0.1.0', revision: 'fbe8c29' }).revision).toBe(
+      'fbe8c29',
+    )
     // Under-voltage (#443): a word this UI doesn't know says nothing.
     for (const under_voltage of ['ok', 'seen'] as const) {
       expect(decodeHealth({ status: 'ok', version: '0.1.0', under_voltage })).toEqual({
@@ -509,6 +515,20 @@ describe('decodeServices', () => {
     for (const state of RUN_STATES) {
       expect(decodeServices({ services: [{ name: 'x', state }] }).services[0]?.state).toBe(state)
     }
+  })
+
+  it("takes a back-off's next try and a reflector wait's name (#742)", () => {
+    const r = decodeServices({
+      services: [
+        { name: 'm17-gateway', state: 'backing_off', next_try: 1_800_000_000, delay_secs: 64, reflector: null },
+        { name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17\u202e-SEC' },
+      ],
+    })
+    expect(r.services).toEqual([
+      { name: 'm17-gateway', state: 'backing_off', next_try: 1_800_000_000, delay_secs: 64 },
+      { name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17-SEC' },
+    ])
+    expect(() => decodeServices({ services: [{ name: 'x', state: 'backing_off', next_try: -1 }] })).toThrow()
   })
 
   it('leaves out a null for_secs, drops unknown fields and cleans names', () => {

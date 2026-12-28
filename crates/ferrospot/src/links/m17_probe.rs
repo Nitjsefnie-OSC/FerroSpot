@@ -1,5 +1,6 @@
-//! The M17 link test (#786): a reflector's own short handshake with an
-//! address the operator types, without touching m17-gateway or the radio.
+//! The M17 link test (#786): `POST /api/v1/links/m17/test` with
+//! `{"address", "port", "module"}` makes a reflector's own short handshake
+//! and says what came back, without touching m17-gateway or the radio.
 //!
 //! The handshake is the M17 reflector protocol's (M17 spec, Part II §3):
 //! `CONN`, the station's callsign in base 40 and the module; the reflector
@@ -7,33 +8,89 @@
 //! test sends `DISC` with the callsign, so the reflector keeps no client.
 //!
 //! The address is resolved once and held to #741's address policy
-//! (`ferrospot_config::outbound`) through a [`Reach`], which the caller
-//! chooses: public only, or your own network too. `Reach` has no "any", so
-//! this machine, link-local, metadata and reserved addresses are refused
-//! whatever the caller passes. The datagrams go from a socket of the test's own to
-//! the address that passed, never to a name, and never to the reflector
-//! m17-gateway is linked to now: the same callsign connecting again might
-//! end that link.
-
-// The route that uses this arrives in #786 part A2.
-#![cfg_attr(not(test), allow(dead_code))]
+//! (`ferrospot_config::outbound`) through a [`Reach`]: public only, plus
+//! your own network with `[links] allow_local = true`. `Reach` has no
+//! "any", so this machine, link-local, metadata and reserved addresses are
+//! refused whatever the setting. The datagrams go from a socket of the
+//! test's own to the address that passed, never to a name, and never to the
+//! reflector m17-gateway is linked to now: the same callsign connecting
+//! again might end that link. While that reflector's address can't be
+//! known (no name, or a name in neither list), nothing goes anywhere.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
-use ferrospot_config::m17::M17Reflector;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State as AxState;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use ferrospot_config::m17::{self, M17Reflector};
+use ferrospot_config::model::Config;
 use ferrospot_config::outbound::{NonPublic, non_public};
-use serde::Serialize;
+use ferrospot_config::own_hosts::{check_address, m17_hosts};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, timeout_at};
 
+use crate::app::State;
+use crate::auth::Limiter;
 use crate::dmrid::fetch::AddressPolicy;
+use crate::feed::M17GatewayLink;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+pub const PATH: &str = "/api/v1/links/m17/test";
+
+/// The longest a test takes, the names' lookups included.
+pub const WAIT: Duration = Duration::from_secs(5);
+
+/// One test per user in this time.
+const EVERY: Duration = Duration::from_secs(5);
 
 /// The M17 callsign alphabet: a character's value is its index.
 const BASE40: &[u8; 40] = b" ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/.";
+
+/// The link tests' settings and their rate limit, in the app state.
+#[derive(Debug)]
+pub struct Tests {
+    /// How long a test waits ([`WAIT`]; shorter in tests).
+    pub wait: Duration,
+    limiter: Limiter,
+    /// Tests only: allow loopback, where the fake reflectors listen.
+    #[cfg(test)]
+    pub loopback: bool,
+}
+
+impl Default for Tests {
+    fn default() -> Self {
+        Self {
+            wait: WAIT,
+            limiter: Limiter::new(1, EVERY),
+            #[cfg(test)]
+            loopback: false,
+        }
+    }
+}
+
+impl Tests {
+    /// Where a test may go, by `[links] allow_local`.
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    pub(super) fn reach(&self, allow_local: bool) -> Reach {
+        #[cfg(test)]
+        if self.loopback {
+            return Reach::PublicOrLoopback;
+        }
+        if allow_local {
+            Reach::OwnNetwork
+        } else {
+            Reach::PublicOnly
+        }
+    }
+}
 
 /// What a test found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -43,7 +100,8 @@ pub enum Kind {
     Ok,
     /// `NACK`.
     Refused,
-    /// No answer in time.
+    /// No answer in time; or the current link's name wasn't looked up in
+    /// time, and then nothing was sent.
     Timeout,
     /// The host said nothing listens on the port (ICMP port unreachable).
     Closed,
@@ -57,6 +115,12 @@ pub enum Kind {
     NeverAllowed,
     /// The reflector m17-gateway is linked to now: nothing was sent.
     Linked,
+    /// m17-gateway is linked, or may be, to a reflector whose address isn't
+    /// known (no name in its message, or a name in neither list): nothing
+    /// was sent, since the test might reach it.
+    LinkUnknown,
+    /// The last test was less than [`EVERY`] ago.
+    TooSoon,
 }
 
 /// A test's result, with what the name resolved to.
@@ -93,6 +157,30 @@ impl Reach {
     }
 }
 
+/// How a test looks names up.
+#[derive(Debug, Clone, Copy)]
+pub enum Resolve {
+    /// The system's resolver.
+    System,
+    /// Fixed answers, each after its own delay, so no test does real DNS.
+    /// Only test builds have it.
+    #[cfg(test)]
+    Fake(&'static [tests::Name]),
+}
+
+impl Resolve {
+    /// The addresses `host` has, at `port`; an error when it has none.
+    async fn lookup(self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        match self {
+            Self::System => tokio::net::lookup_host((host, port))
+                .await
+                .map(Iterator::collect),
+            #[cfg(test)]
+            Self::Fake(names) => tests::lookup(names, host, port).await,
+        }
+    }
+}
+
 /// What to test, and how.
 #[derive(Debug, Clone, Copy)]
 pub struct Probe<'a> {
@@ -108,6 +196,8 @@ pub struct Probe<'a> {
     pub current: Option<&'a M17Reflector>,
     /// The longest the test takes, lookups included.
     pub wait: Duration,
+    /// How names are looked up: [`Resolve::System`].
+    pub resolve: Resolve,
 }
 
 /// `callsign` as an M17 address: base 40, the first character the least
@@ -146,11 +236,25 @@ fn admit(reach: Reach, ip: IpAddr) -> Result<(), Kind> {
 }
 
 /// Run `p`: resolve the host, hold it to the policy, make sure it isn't the
-/// current link, send `CONN` and wait, all within `p.wait`.
+/// current link, send `CONN` and wait, all within `p.wait`. The current
+/// link's name is looked up alongside the host, not after it, so a slow
+/// answer for it doesn't take the exchange's time (#860).
 async fn probe(p: Probe<'_>) -> Outcome {
     let deadline = Instant::now() + p.wait;
-    let found = match timeout_at(deadline, tokio::net::lookup_host((p.host, p.port))).await {
-        Ok(Ok(found)) => found.collect::<Vec<_>>(),
+    let current = p.current.filter(|c| c.port == p.port);
+    let typed = timeout_at(deadline, p.resolve.lookup(p.host, p.port));
+    let theirs = current_addresses(current, p.host, p.resolve, deadline);
+    tokio::pin!(typed, theirs);
+    let mut known = None;
+    let found = loop {
+        tokio::select! {
+            biased;
+            found = &mut typed => break found,
+            got = &mut theirs, if known.is_none() => known = Some(got),
+        }
+    };
+    let found = match found {
+        Ok(Ok(found)) => found,
         _ => Vec::new(),
     };
     let resolved: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
@@ -167,10 +271,17 @@ async fn probe(p: Probe<'_>) -> Outcome {
     admitted.sort_by_key(SocketAddr::is_ipv6);
     let kind = match admitted.first() {
         None => refused.unwrap_or(Kind::Unresolved),
-        Some(_) if is_current(p.current, p.host, p.port, &admitted, deadline).await => Kind::Linked,
         Some(&to) => {
-            let (kind, ms) = handshake(to, p.callsign, p.module, deadline).await;
-            return Outcome { kind, ms, resolved };
+            let theirs = match known {
+                Some(theirs) => theirs,
+                None => theirs.await,
+            };
+            if let Some(kind) = held_back(current, p.host, &admitted, theirs.as_deref()) {
+                kind
+            } else {
+                let (kind, ms) = handshake(to, p.callsign, p.module, deadline).await;
+                return Outcome { kind, ms, resolved };
+            }
         }
     };
     Outcome {
@@ -180,37 +291,54 @@ async fn probe(p: Probe<'_>) -> Outcome {
     }
 }
 
-/// Whether `host` is the `current` link: the same port, and the address as
-/// written, or any address the current link resolves to among `admitted`
-/// (every address `host` resolved to that the policy allows, so a host with
-/// several addresses can't reach the current link through another one). A
-/// current link whose name doesn't resolve now counts by its text alone.
-async fn is_current(
+/// The addresses the `current` link (at the test's port) resolves to, or
+/// `None` while its lookup isn't back by `deadline`. Empty when its name
+/// doesn't resolve, and, without a lookup, when there is no current link or
+/// it is `host` as written.
+async fn current_addresses(
     current: Option<&M17Reflector>,
     host: &str,
-    port: u16,
-    admitted: &[SocketAddr],
+    resolve: Resolve,
     deadline: Instant,
-) -> bool {
-    let Some(cur) = current.filter(|c| c.port == port) else {
-        return false;
+) -> Option<Vec<SocketAddr>> {
+    let Some(cur) = current.filter(|c| !c.address.eq_ignore_ascii_case(host)) else {
+        return Some(Vec::new());
     };
+    timeout_at(deadline, resolve.lookup(&cur.address, cur.port))
+        .await
+        .ok()
+        .map(Result::unwrap_or_default)
+}
+
+/// Why nothing may go to `admitted` (every address `host` resolved to that
+/// the policy allows), if nothing may. [`Kind::Linked`]: `host` is the
+/// `current` link (at the test's port) by its address as written, or by
+/// any address the current link resolves to (`theirs`), so a host with
+/// several addresses can't reach the current link through another one. A
+/// current link whose name doesn't resolve counts by its text alone.
+/// [`Kind::Timeout`]: the current link's lookup isn't back (`theirs` is
+/// `None`), so any of `admitted` might be it.
+fn held_back(
+    current: Option<&M17Reflector>,
+    host: &str,
+    admitted: &[SocketAddr],
+    theirs: Option<&[SocketAddr]>,
+) -> Option<Kind> {
+    let cur = current?;
     if cur.address.eq_ignore_ascii_case(host) {
-        return true;
+        return Some(Kind::Linked);
     }
-    match timeout_at(
-        deadline,
-        tokio::net::lookup_host((cur.address.as_str(), cur.port)),
-    )
-    .await
-    {
-        Ok(Ok(found)) => found.into_iter().any(|a| {
+    let Some(theirs) = theirs else {
+        return Some(Kind::Timeout);
+    };
+    theirs
+        .iter()
+        .any(|a| {
             admitted
                 .iter()
                 .any(|t| t.ip().to_canonical() == a.ip().to_canonical())
-        }),
-        _ => false,
-    }
+        })
+        .then_some(Kind::Linked)
 }
 
 async fn handshake(
@@ -288,4 +416,176 @@ fn listed_as(list: &[M17Reflector], typed: &str, port: u16, resolved: &[IpAddr])
                         .is_ok_and(|ip| resolved.contains(&ip)))
         })
         .map(|r| r.name.clone())
+}
+
+/// What m17-gateway is linked to, or trying to link to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Linked {
+    /// Nothing: it said it unlinked, or, before any message, M17 is off or
+    /// has no reflector.
+    Nothing,
+    /// The reflector of this name.
+    To(String),
+    /// A link whose reflector it didn't name.
+    Unnamed,
+}
+
+/// What m17-gateway is linked to: its latest `link` message's reflector,
+/// unless that says it unlinked; before any message, the configured
+/// `[m17] reflector` while M17 is on.
+pub(super) fn linked(link: Option<&M17GatewayLink>, config: &Config) -> Linked {
+    match link {
+        Some(l) if l.action == "unlinked" => Linked::Nothing,
+        Some(l) => l.reflector.clone().map_or(Linked::Unnamed, Linked::To),
+        None => config
+            .m17
+            .reflector
+            .clone()
+            .filter(|_| m17::enabled(config))
+            .map_or(Linked::Nothing, Linked::To),
+    }
+}
+
+/// The host-file entry of what m17-gateway is linked to, `Ok(None)` for no
+/// link, or `Err(())` when there is a link (or may be) whose entry isn't in
+/// `list`, so no test may go anywhere: it might reach that link.
+fn current_entry(linked: Linked, list: &[M17Reflector]) -> Result<Option<&M17Reflector>, ()> {
+    match linked {
+        Linked::Nothing => Ok(None),
+        Linked::To(name) => list.iter().find(|r| r.name == name).map(Some).ok_or(()),
+        Linked::Unnamed => Err(()),
+    }
+}
+
+/// The body of a test.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TestRequest {
+    address: String,
+    port: Value,
+    module: String,
+}
+
+fn invalid(field: &str, message: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({ "error": message, "field": field })),
+    )
+        .into_response()
+}
+
+/// The checked request: address, port and module letter.
+fn check(body: &Bytes) -> Result<(String, u16, u8), Response> {
+    let Ok(req) = serde_json::from_slice::<TestRequest>(body) else {
+        return Err(super::refuse(
+            StatusCode::BAD_REQUEST,
+            "Send the address, port and module to test.",
+        ));
+    };
+    let address = req.address.trim();
+    if address.is_empty() {
+        return Err(invalid(
+            "address",
+            "Enter the reflector's hostname or IP address.",
+        ));
+    }
+    if check_address(address).is_err() {
+        return Err(invalid(
+            "address",
+            &format!("“{address}” isn't an address. Use a hostname or an IP address."),
+        ));
+    }
+    let Some(port) = req
+        .port
+        .as_u64()
+        .and_then(|p| u16::try_from(p).ok())
+        .filter(|p| *p != 0)
+    else {
+        return Err(invalid(
+            "port",
+            "The port must be a number from 1 to 65535.",
+        ));
+    };
+    let module = req.module.trim().to_ascii_uppercase();
+    let Some(letter) = module.bytes().next().filter(|_| m17::is_module(&module)) else {
+        return Err(invalid("module", "A module is one letter, A to Z."));
+    };
+    Ok((address.to_owned(), port, letter))
+}
+
+/// `POST /api/v1/links/m17/test`.
+pub async fn test(
+    AxState(state): AxState<Arc<State>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let (address, port, module) = match check(&body) {
+        Ok(checked) => checked,
+        Err(refusal) => return refusal,
+    };
+    let Some((config, _)) = super::load(&state.paths) else {
+        return super::refuse(StatusCode::CONFLICT, super::NO_CONFIG);
+    };
+    // coverage: ignore-start a validated config's callsign always encodes
+    let Some(callsign) = encode_callsign(m17::callsign(&config)) else {
+        return super::refuse(
+            StatusCode::CONFLICT,
+            "The station's callsign can't be sent over M17. Check it in Settings → Station.",
+        );
+    };
+    // coverage: ignore-end
+    // Per account; while no account exists yet, everyone is the owner.
+    let user = crate::auth::http::current_session(&state.auth, &headers)
+        .map_or_else(String::new, |s| s.identity.username.to_lowercase());
+    if let Err(left) = state.m17_tests.limiter.reserve(&user) {
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, secs.to_string())],
+            Json(json!({ "result": Kind::TooSoon, "retry_after_s": secs })),
+        )
+            .into_response();
+    }
+    let downloaded =
+        std::fs::read_to_string(state.paths.hostfiles_dir.join(m17::M17_HOSTS_FILE)).ok();
+    // An unreadable list leaves your own entries out too: then a link can't
+    // be looked up, and no test goes (below).
+    let list = m17_hosts(&config.hostfiles.own.m17, downloaded.as_deref()).unwrap_or_default();
+    let link = state.feed.snapshot().m17_gateway;
+    let tests = &state.m17_tests;
+    let outcome = match current_entry(linked(link.as_ref(), &config), &list) {
+        Ok(current) => {
+            probe(Probe {
+                host: &address,
+                port,
+                callsign,
+                module,
+                reach: tests.reach(config.links.allow_local),
+                resolve: Resolve::System,
+                current,
+                wait: tests.wait,
+            })
+            .await
+        }
+        Err(()) => Outcome {
+            kind: Kind::LinkUnknown,
+            ms: None,
+            resolved: Vec::new(),
+        },
+    };
+    let listed = listed_as(&list, &address, port, &outcome.resolved);
+    let account = if user.is_empty() { "the owner" } else { &user };
+    let audit = format!(
+        "link test by {account}: m17 {address} port {port} module {}: {:?}",
+        module as char, outcome.kind
+    );
+    tracing::info!(target: "ferrospot::audit", "{audit}");
+    let mut answer = json!({ "result": outcome.kind });
+    if let Some(ms) = outcome.ms {
+        answer["ms"] = ms.into();
+    }
+    if let Some(name) = listed {
+        answer["listed_as"] = name.into();
+    }
+    Json(answer).into_response()
 }

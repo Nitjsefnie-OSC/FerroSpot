@@ -173,6 +173,7 @@ fn view<'a>(build: &'a crate::about::Build, s: &'a Snapshot) -> View<'a> {
             name: "mmdvm-host",
             state: RunState::Running,
             for_secs: Some(42),
+            pause: crate::supervise::Pause::default(),
         }],
         statuses: vec![
             ("mmdvm-host", Some(status(85, 0x0100))),
@@ -233,7 +234,7 @@ fn every_family_is_written_with_its_samples() {
         );
     }
     for want in [
-        "ferrospot_build_info{version=\"0.1.0\",revision=\"0123456789abcdef0123456789abcdef01234567\",arch=\"amd64\"} 1",
+        "ferrospot_build_info{version=\"0.1.0-dev+unknown\",revision=\"0123456789abcdef0123456789abcdef01234567\",arch=\"amd64\"} 1",
         "process_cpu_seconds_total 1.25",
         "process_resident_memory_bytes 9000000",
         "process_open_fds 12",
@@ -380,6 +381,8 @@ fn labels_are_fixed_sets() {
         (RunState::WaitingForConfig, "waiting_for_config"),
         (RunState::Off, "off"),
         (RunState::WaitingForNetwork, "waiting_for_network"),
+        (RunState::BackingOff, "backing_off"),
+        (RunState::WaitingForReflector, "waiting_for_reflector"),
         (RunState::Restarting, "restarting"),
         (RunState::Stopping, "stopping"),
         (RunState::Stopped, "stopped"),
