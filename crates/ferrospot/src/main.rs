@@ -206,11 +206,9 @@ fn init_tracing() {
         .init();
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    init_tracing();
-    let args = Args::parse();
-    let paths = apply::Paths {
+/// Where the container keeps its files, from the command line.
+fn paths(args: &Args) -> apply::Paths {
+    apply::Paths {
         config: args.config.clone(),
         rendered_dir: args.rendered_dir.clone(),
         mqtt_internal_pass: args.mqtt_internal_pass.clone(),
@@ -220,7 +218,15 @@ async fn main() -> anyhow::Result<()> {
         layouts_dir: args.layouts_dir.clone(),
         radio_id: args.radio_id_file.clone(),
         fcs_rooms: ferrospot_config::render::FCS_ROOMS_FILE.into(),
-    };
+        m17_control_socket: ferrospot_config::m17::M17_CONTROL_SOCKET.into(),
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    init_tracing();
+    let args = Args::parse();
+    let paths = paths(&args);
     // `--render-only` (the render-config oneshot) runs with the container's
     // environment too: a refused FSP_LISTEN must not keep the radio services
     // from getting their files, so it renders before the listen check.

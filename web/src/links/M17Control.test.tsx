@@ -475,3 +475,178 @@ describe('a call on air', () => {
     expect(hold?.signal?.aborted).toBe(true)
   })
 })
+
+describe('live link control (#819)', () => {
+  const live = { body: { mode: 'm17', action: 'link', how: 'live', sent: ['link to M17-XOR A, live when idle'] }, status: 202 }
+
+  it('says a live change is saved too, and offers Unlink while the stream shows a link the config lacks', async () => {
+    providers = [provider({ how: 'live' }, { current: { reflector: null, module: null } })]
+    conn.snapshot = { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'established' }, last_heard: [] }
+    ui()
+    await reflector()
+    expect(screen.getByTestId('link-help-m17')).toHaveTextContent("It's saved too, so it's kept when the hotspot restarts.")
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+  })
+
+  it('sends a change again when only the config names it, since the live link differs', async () => {
+    providers = [provider({ how: 'live' })]
+    conn.snapshot = { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] }
+    replies = [live]
+    ui()
+    type(await reflector(), 'M17-DEMO C')
+    submit()
+    await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
+  })
+
+  it('waits for a call without giving up or offering Stop waiting, then reports the link', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    vi.useFakeTimers()
+    feed(rerender, { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [onAir] })
+    expect(progress()).toHaveTextContent('Waiting for the call on M17 to end.')
+    expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
+    act(() => void vi.advanceTimersByTime(M17_SETTLE_MS * 3))
+    expect(progress()).not.toHaveAttribute('data-phase', 'failed')
+    // The call ends; m17-gateway switches (`remote`), then the reflector answers.
+    feed(rerender, { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'remote' }, last_heard: [] })
+    expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+  })
+
+  it("says a live link that couldn't be saved holds only until a restart", async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [{ ...live, body: { ...live.body, kept: false } }]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'done'))
+    expect(progress()).toHaveTextContent("Linked to M17-XOR A. It couldn't be saved, so a restart goes back to the link in Settings.")
+  })
+
+  it('says nothing more when the live link was saved', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [{ ...live, body: { ...live.body, kept: true } }]
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] })
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'done'))
+    expect(progress()).toHaveTextContent(/^Linked to M17-XOR A\.$/)
+  })
+
+  it('offers no Stop waiting while the hotspot saves a live link after a call', async () => {
+    providers = [provider({ how: 'live' })]
+    holding = true
+    const { rerender } = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(hold).toBeDefined())
+    feed(rerender, { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [onAir] })
+    expect(progress()).toHaveTextContent('Waiting for the call on M17 to end.')
+    expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
+  })
+
+  /** Link to M17-XOR A live; m17-gateway starts it (`remote`) and the
+   * reflector doesn't answer for longer than the settle time. */
+  const stuck = async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const view = ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    feed(view.rerender, { m17_gateway: { ...linked('M17-XOR', 'A', '2026-12-20T20:00:00Z'), reason: 'remote' }, last_heard: [] })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS + 10)
+    })
+    return view
+  }
+
+  it("says it is still linking, rather than that nothing changed, while the reflector doesn't answer (#819)", async () => {
+    const { rerender } = await stuck()
+    expect(progress()).toHaveTextContent("Still linking to M17-XOR A… the reflector hasn't answered yet.")
+    expect(progress()).toHaveAttribute('data-phase', 'still-linking')
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    expect(screen.queryByTestId('link-m17-link')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
+    // It keeps following m17-gateway, with no second time limit.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS * 5)
+    })
+    expect(progress()).toHaveAttribute('data-phase', 'still-linking')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:01:30Z'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+  })
+
+  it('reports a failure that arrives while still linking', async () => {
+    const { rerender } = await stuck()
+    feed(rerender, { m17_gateway: { action: 'failed', reason: 'timer', reflector: 'M17-XOR', module: 'A', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
+    expect(progress()).toHaveAttribute('data-phase', 'failed')
+  })
+
+  const unlinkTaken = { ...live, body: { ...live.body, action: 'unlink' } }
+
+  /** Press a button the way a keyboard user does: focus it, then press. */
+  const press = (name: string) => {
+    const button = screen.getByRole('button', { name })
+    button.focus()
+    expect(button).toHaveFocus()
+    fireEvent.click(button)
+  }
+
+  it('Cancel unlinks, and focus goes to Link once the result is in (#704 criterion 24)', async () => {
+    const { rerender } = await stuck()
+    replies = [unlinkTaken]
+    press('Cancel')
+    await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-XOR A' }, { action: 'unlink' }]))
+    feed(rerender, { m17_gateway: { action: 'unlinked', reason: 'remote', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
+    expect(progress()).toHaveTextContent('Unlinked.')
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+    expect(screen.getByTestId('link-m17-link').closest('form')).toContainElement(document.activeElement as HTMLElement)
+  })
+
+  it('Try again drops the attempt and links again, since m17-gateway ignores a repeat', async () => {
+    const { rerender } = await stuck()
+    replies = [unlinkTaken, live]
+    press('Try again')
+    await waitFor(() => expect(posts.slice(1)).toEqual([{ action: 'unlink' }, { action: 'link', target: 'M17-XOR A' }]))
+    expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
+    feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:02:00Z'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+  })
+
+  it('stops after a refused unlink on Try again', async () => {
+    await stuck()
+    replies = [{ status: 503, body: { error: "m17-gateway didn't answer, so nothing was changed." } }]
+    press('Try again')
+    await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'failed'))
+    expect(posts).toHaveLength(2)
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+  })
+
+  it('still gives up when m17-gateway never started the link', async () => {
+    providers = [provider({ how: 'live' })]
+    replies = [live]
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    ui()
+    type(await reflector(), 'm17-xor a')
+    submit()
+    await waitFor(() => expect(posts).toHaveLength(1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(M17_SETTLE_MS + 10)
+    })
+    expect(progress()).toHaveTextContent(/hasn't reported a new link yet/)
+  })
+})
