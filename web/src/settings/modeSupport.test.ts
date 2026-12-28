@@ -13,6 +13,12 @@ describe('unavailable', () => {
     expect(unavailable(DEMO_CAPABILITIES)).toEqual([{ reason: 'm17', modes: ['M17'] }])
   })
 
+  it('names M17 on the null modem the same way (#838)', () => {
+    expect(unavailable({ ...all(OK), M17: { status: 'unsupported_by_software', needs: 'm17_radio' } })).toEqual([
+      { reason: 'm17', modes: ['M17'] },
+    ])
+  })
+
   it('puts the three modes the SX1255 shield lacks on one line, in page order', () => {
     expect(unavailable(M17_CAPABILITIES)).toEqual([{ reason: 'sx1255', modes: ['DMR', 'YSF', 'D-Star'] }])
   })

@@ -15,7 +15,7 @@ const CALL: [u8; 6] = [0, 0, 0x4B, 0x13, 0xD1, 0x06];
 
 /// What a fake reflector answers a `CONN` with.
 #[derive(Clone, Copy)]
-enum Reply {
+pub(crate) enum Reply {
     Ackn,
     Nack,
     Silent,
@@ -64,7 +64,7 @@ async fn listening(
     (port, task)
 }
 
-async fn reflector(reply: Reply) -> (u16, JoinHandle<Vec<Vec<u8>>>) {
+pub(crate) async fn reflector(reply: Reply) -> (u16, JoinHandle<Vec<Vec<u8>>>) {
     reflector_on(([127, 0, 0, 1], 0).into(), reply).await
 }
 

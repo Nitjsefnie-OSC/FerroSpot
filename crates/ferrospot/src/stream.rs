@@ -634,6 +634,18 @@ fn services_payload(state: &State, run: &Value) -> Value {
     })
 }
 
+/// One service in `services.run`.
+#[derive(serde::Serialize)]
+struct RunEntry<'a> {
+    name: &'a str,
+    state: &'a crate::supervise::RunState,
+    since: Option<u64>,
+    /// Why it's paused (#742), only the fields that apply, as in
+    /// `/api/v1/services`.
+    #[serde(flatten)]
+    pause: &'a crate::supervise::Pause,
+}
+
 /// The services' run state, without the seconds in that state (they change
 /// every second; the page counts them itself from `since`), and the
 /// restarts waiting for idle, so a change in either is a new event.
@@ -644,10 +656,11 @@ async fn services_now(state: &Arc<State>) -> Value {
         .services
         .iter()
         .map(|s| {
-            json!({
-                "name": s.name,
-                "state": s.state,
-                "since": s.for_secs.map(|f| now.saturating_sub(f) / 10 * 10),
+            json!(RunEntry {
+                name: s.name,
+                state: &s.state,
+                since: s.for_secs.map(|f| now.saturating_sub(f) / 10 * 10),
+                pause: &s.pause,
             })
         })
         .collect();

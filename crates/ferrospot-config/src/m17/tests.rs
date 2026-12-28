@@ -60,6 +60,35 @@ fn a_linked_reflector_renders_its_name_module_and_announcements() {
 }
 
 #[test]
+fn the_control_service_is_on_and_private_to_the_ferrospot_user() {
+    let ini = m17_gateway_ini(&example(), &rt()).unwrap().unwrap();
+    assert!(
+        ini.contains("[Control]\nEnable=true\nSocket=/run/m17-gateway/control.sock\nMode=0600\n\n"),
+        "{ini}"
+    );
+    // No group: m17-gateway would refuse one the container doesn't have.
+    assert!(!ini.contains("Group="), "{ini}");
+}
+
+#[test]
+fn mqtt_link_commands_are_off_unless_an_evaluation_asks() {
+    // FerroSpot links over the socket; upstream's MQTT commands would let
+    // anything that may publish on the broker change the link (#819).
+    let ini = m17_gateway_ini(&example(), &rt()).unwrap().unwrap();
+    assert!(
+        ini.contains("LogLevel=INFO\nCommands=false\n\n[Control]"),
+        "{ini}"
+    );
+    let mut on = rt();
+    on.m17_mqtt_commands = true;
+    let ini = m17_gateway_ini(&example(), &on).unwrap().unwrap();
+    assert!(
+        ini.contains("LogLevel=INFO\nCommands=true\n\n[Control]"),
+        "{ini}"
+    );
+}
+
+#[test]
 fn sx1255_renders_m17_gateway_and_no_mmdvm_host() {
     let files = render_all(&example(), &rt()).unwrap();
     let names: Vec<_> = files.iter().map(|f| f.name).collect();
@@ -123,8 +152,14 @@ fn external_broker_uses_its_login_and_prefix() {
     let ini = m17_gateway_ini(&config, &rt()).unwrap().unwrap();
     assert!(ini.contains(
         "[MQTT]\nEnable=true\nHost=broker.example\nPort=1884\nAuth=true\nUsername=user\n\
-         Password=pass\nKeepalive=60\nName=hs1/m17-gateway\nLogLevel=INFO\n"
+         Password=pass\nKeepalive=60\nName=hs1/m17-gateway\nLogLevel=INFO\nCommands=false\n"
     ));
+    // Others may publish on an external broker: no MQTT link commands even
+    // when the evaluation variable asks for them (#819).
+    let mut on = rt();
+    on.m17_mqtt_commands = true;
+    let ini = m17_gateway_ini(&config, &on).unwrap().unwrap();
+    assert!(ini.contains("LogLevel=INFO\nCommands=false\n"), "{ini}");
     if let Mqtt::External { username, .. } = &mut config.mqtt {
         *username = None;
     }
@@ -156,9 +191,10 @@ fn sx1255_runs_m17_only_in_its_range() {
 
 #[test]
 fn m17_needs_the_sx1255_and_a_mode() {
+    // On an MMDVM modem M17 runs alone (#838, `mmdvm_tests.rs`).
     let mut mmdvm = crate::load_toml(MMDVM_EXAMPLE).unwrap();
     mmdvm.m17.enabled = true;
-    assert!(paths(&mmdvm).contains(&"m17.enabled".to_owned()));
+    assert!(paths(&mmdvm).contains(&"dmr.enabled".to_owned()));
     let mut config = example();
     config.m17 = M17::default();
     assert!(paths(&config).contains(&String::new()), "no mode enabled");

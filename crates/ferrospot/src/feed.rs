@@ -293,15 +293,14 @@ fn sanitize_trimmed(s: &str) -> String {
 }
 
 /// The service that drives the radio and reports its mode and modem:
-/// m17-gateway on an SX1255 radio (decision 51, `[modem] kind = "sx1255"`,
-/// decision 78), MMDVM-Host on any other. The config decides, so a retained
-/// m17-gateway state left from an earlier SX1255 setup can't take over an
-/// MMDVM radio (#287). Until the station is known, both may.
+/// m17-gateway while M17 runs (on an SX1255 radio, decisions 51 and 78, or
+/// alone on an MMDVM modem, #838), MMDVM-Host otherwise. The config decides,
+/// so a retained state left by the other one can't take over the radio
+/// (#287). Until the station is known, both may.
 fn owns_radio(station: Option<&StationSettings>, service: &str) -> bool {
     match station {
         None => matches!(service, "mmdvm-host" | "m17-gateway"),
-        Some(s) if s.modem == "sx1255" => service == "m17-gateway",
-        Some(_) => service == "mmdvm-host",
+        Some(s) => service == s.modem_owner,
     }
 }
 
@@ -388,7 +387,7 @@ impl Snapshot {
                             self.modem_problem = problem;
                             changed = true;
                         }
-                        if self.modem_info(body, &ts) {
+                        if self.modem_info(body, &ts, service == "m17-gateway") {
                             changed = true;
                         }
                     }

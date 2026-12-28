@@ -50,6 +50,9 @@ pub struct Config {
     /// FerroSpot's own APRS-IS client (`[aprs]`, #236), off by default.
     #[serde(default)]
     pub aprs: Aprs,
+    /// Link control (`[links]`, #786).
+    #[serde(default)]
+    pub links: Links,
     /// The web dashboard (`[dashboard]`, #426).
     #[serde(default, skip_serializing_if = "Dashboard::is_unset")]
     pub dashboard: Dashboard,
@@ -83,6 +86,20 @@ pub struct Dashboard {
 }
 
 pub use crate::aprs::Aprs;
+
+/// Link control (`[links]`): what the link panels may reach (#786).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Links {
+    /// Whether a link test may go to a reflector on your own network, one
+    /// you run yourself. `false` (the default): public addresses only.
+    /// `true`: a private network address is allowed too (`10.x`,
+    /// `172.16`-`31.x`, `192.168.x`, `fc00::/7`, and carrier NAT's
+    /// `100.64`-`127.x`). Either way, this machine itself, link-local and
+    /// cloud metadata addresses are refused.
+    #[serde(default)]
+    pub allow_local: bool,
+}
 
 /// Prometheus metrics at `GET /metrics` (#299, decision 61): process,
 /// services, modem, calls and airtime per mode, network links, the live
@@ -298,9 +315,10 @@ impl Default for Talkgroups {
 
 /// Where the reflector lists come from (YSF, P25, NXDN, M17, URF and
 /// D-Star, decision 87): one file, `reflectors.json`, from the project's
-/// host-file site or a generator you run yourself. This build doesn't
-/// download it yet and uses the lists that came with the image; the
-/// download is a later part of #741 (`docs/hostfiles.md`).
+/// host-file site or a generator you run yourself. The hotspot downloads
+/// it every 6 hours, never the same address more often than hourly, and
+/// uses the lists that came with the image until the first download
+/// (`docs/hostfiles.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reflectors {

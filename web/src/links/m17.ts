@@ -82,6 +82,17 @@ export function linkedTo(link: M17GatewayLink | undefined, reflector: string, mo
   )
 }
 
+/** m17-gateway has started this link but the reflector hasn't accepted it
+ * yet: a `linking` report for it with any reason but `established`. */
+export function stillLinking(link: M17GatewayLink | undefined, reflector: string, module: string): boolean {
+  return (
+    link?.action === 'linking' &&
+    link.reason !== 'established' &&
+    norm(link.reflector ?? '') === norm(reflector) &&
+    norm(link.module ?? '') === norm(module)
+  )
+}
+
 /** The stream reports the link to this reflector and module as failed, after
  * the report that stood when it was asked for (`before`, its `since`). A
  * failure of another link (the old one, reported while the request is out)

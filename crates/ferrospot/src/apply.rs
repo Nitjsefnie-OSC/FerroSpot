@@ -98,6 +98,9 @@ pub struct Paths {
     pub radio_id: PathBuf,
     /// `YSFGateway`'s FCS room list, offered by the startup picker (#353).
     pub fcs_rooms: PathBuf,
+    /// m17-gateway's control socket (#819): always
+    /// [`ferrospot_config::m17::M17_CONTROL_SOCKET`] in the container.
+    pub m17_control_socket: PathBuf,
 }
 
 /// File name of the display account's password (`init-mqtt-secret` writes
@@ -137,6 +140,13 @@ impl Paths {
 /// Restarts supervised services.
 pub trait Services: Send + Sync + std::fmt::Debug {
     fn restart(&self, service: &str) -> Result<(), String>;
+
+    /// Restart `service` and return only once its old process has exited:
+    /// for the program giving up the modem at a handover (#838), so the
+    /// other one finds the serial port free.
+    fn restart_released(&self, service: &str) -> Result<(), String> {
+        self.restart(service)
+    }
 
     /// The s6 scan directory, to read each service's run state from
     /// (`crate::supervise`). `None` when not supervised by s6: every state
@@ -192,8 +202,40 @@ impl S6 {
 
 impl Services for S6 {
     fn restart(&self, service: &str) -> Result<(), String> {
+        self.signal(service, false)
+    }
+
+    /// `s6-svc -wr`: returns once the old process has exited and the new one
+    /// runs, so the serial port it held is free (#838). If waiting fails
+    /// (it times out, or the service's events can't be read), the restart
+    /// is still sent without it: the program taking over retries the port
+    /// when s6 starts it again.
+    fn restart_released(&self, service: &str) -> Result<(), String> {
+        self.signal(service, true).or_else(|e| {
+            tracing::warn!("{e}; restarting {service} without waiting for it");
+            self.signal(service, false)
+        })
+    }
+
+    fn scan_dir(&self) -> Option<&Path> {
+        Some(&self.scan_dir)
+    }
+}
+
+impl S6 {
+    fn signal(&self, service: &str, wait: bool) -> Result<(), String> {
         let dir = self.scan_dir.join(service);
-        let mut child = Command::new(&self.svc_bin)
+        let mut command = Command::new(&self.svc_bin);
+        if wait {
+            // s6-svc's own limit, a little under ours, so it reports the
+            // timeout itself.
+            let ms = self
+                .timeout
+                .saturating_sub(Duration::from_secs(1))
+                .as_millis();
+            command.args(["-wr", "-T", &ms.max(1).to_string()]);
+        }
+        let mut child = command
             .args(["-r", "--"])
             .arg(&dir)
             .stdin(Stdio::null())
@@ -237,10 +279,6 @@ impl Services for S6 {
             });
             Err(format!("s6-svc -r {}: {stderr}", dir.display()))
         }
-    }
-
-    fn scan_dir(&self) -> Option<&Path> {
-        Some(&self.scan_dir)
     }
 }
 
@@ -510,6 +548,16 @@ fn read_secret(path: &Path) -> Result<String, ApplyError> {
     Ok(pass)
 }
 
+/// The container variable that turns m17-gateway's MQTT link commands on
+/// (`[MQTT] Commands`), for evaluating them on a test rig only (#819).
+const M17_MQTT_COMMANDS_ENV: &str = "FSP_M17_MQTT_COMMANDS";
+
+/// Whether `FSP_M17_MQTT_COMMANDS` asks for MQTT link commands: only exactly
+/// `1` does, so anything else (unset, empty, a typo) leaves them off.
+fn m17_mqtt_commands(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
 /// Render a validated `config` without touching anything. Returns the
 /// desired contents of every managed file (`None` = file must not exist).
 fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<String>)>, ApplyError> {
@@ -547,6 +595,8 @@ fn plan(config: &Config, paths: &Paths) -> Result<Vec<(&'static str, Option<Stri
     if embedded && ferrospot_config::m17::enabled(config) {
         rt.m17_mqtt_password = read_secret(&paths.mqtt_m17_pass())?;
     }
+    rt.m17_mqtt_commands = m17_mqtt_commands(std::env::var(M17_MQTT_COMMANDS_ENV).ok().as_deref());
+    rt.m17_control_socket = paths.m17_control_socket.to_string_lossy().into_owned();
 
     let files = render::render_all(config, &rt).map_err(|e| ApplyError::Render(e.to_string()))?;
 
@@ -625,11 +675,17 @@ where
 
 fn restart_services(
     to_restart: &BTreeSet<&'static str>,
+    outgoing: Option<&'static str>,
     services: &dyn Services,
     report: &mut Report,
 ) {
-    for service in impact::restart_order(to_restart) {
-        match services.restart(service) {
+    for service in impact::restart_order(to_restart, outgoing) {
+        let done = if Some(service) == outgoing {
+            services.restart_released(service)
+        } else {
+            services.restart(service)
+        };
+        match done {
             Ok(()) => report.restarted.push(service.to_owned()),
             Err(e) => report.restart_errors.push(e),
         }
@@ -640,6 +696,69 @@ fn apply_with<W, R>(
     text: &str,
     paths: &Paths,
     services: &dyn Services,
+    write_fn: W,
+    remove_fn: R,
+) -> Result<Report, ApplyError>
+where
+    W: FnMut(&Path, &[u8]) -> Result<(), ApplyError>,
+    R: FnMut(&Path) -> Result<(), ApplyError>,
+{
+    apply_held(text, paths, services, false, write_fn, remove_fn)
+}
+
+/// Whether `desired` is `previous` with only `[Reflector] Name` and `Module`
+/// changed: m17-gateway's startup link, which a live change (#819) has
+/// already made, so it needs no restart.
+fn only_m17_link_differs(previous: &[u8], desired: &str) -> bool {
+    fn rest(text: &str) -> Vec<&str> {
+        let mut section = "";
+        text.lines()
+            .filter(|line| {
+                let t = line.trim();
+                if t.starts_with('[') {
+                    section = t;
+                }
+                !(section == "[Reflector]" && (t.starts_with("Name=") || t.starts_with("Module=")))
+            })
+            .collect()
+    }
+    std::str::from_utf8(previous).is_ok_and(|p| rest(p) == rest(desired))
+}
+
+/// Whether `planned` changes m17-gateway's file only in its startup link.
+fn m17_link_only(planned: &[PlannedFile]) -> bool {
+    planned.iter().any(|f| {
+        f.name == ferrospot_config::m17::M17_GATEWAY_INI
+            && matches!(
+                (f.previous.as_deref(), f.desired.as_deref()),
+                (Some(p), Some(d)) if only_m17_link_differs(p, d)
+            )
+    })
+}
+
+/// The services [`apply_m17_live_link`] of `text` would restart, in restart
+/// order; writes and restarts nothing. The save waits for idle first when
+/// this isn't empty (#179), as any apply "when idle" does.
+pub fn m17_live_link_restarts(text: &str, paths: &Paths) -> Result<Vec<&'static str>, ApplyError> {
+    let stored = read_existing(&paths.config)?;
+    let text = &*keep_stored_secrets(text, stored.as_deref())?;
+    let config = ferrospot_config::load_toml(text)?;
+    let planned = snapshot_rendered(plan(&config, paths)?, paths)?;
+    let mut changed = impact::changed_files(&planned);
+    if m17_link_only(&planned) {
+        changed.remove(ferrospot_config::m17::M17_GATEWAY_INI);
+    }
+    Ok(impact::restart_order(&changed, impact::handover(&planned)))
+}
+
+/// [`apply_with`]; with `m17_live`, a change that only moves m17-gateway's
+/// startup link doesn't restart it, because its control service already
+/// carried the same change out live.
+fn apply_held<W, R>(
+    text: &str,
+    paths: &Paths,
+    services: &dyn Services,
+    m17_live: bool,
     mut write_fn: W,
     remove_fn: R,
 ) -> Result<Report, ApplyError>
@@ -662,6 +781,8 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
+    let outgoing = impact::handover(&planned);
+    let m17_held = m17_live && m17_link_only(&planned);
     ensure_private_dir(&paths.rendered_dir)?;
     // The values of `text`, the comments and layout of the file (#320):
     // filling in the secrets wrote the document out again, so first put back
@@ -685,16 +806,32 @@ where
             .map(|set| build_ysf_list(&config, paths, set))
     })();
 
-    let to_restart = match to_restart {
+    let mut to_restart = match to_restart {
         Ok(set) => set,
         Err(e) => {
             rollback.restore();
             return Err(e);
         }
     };
+    if m17_held {
+        to_restart.remove(ferrospot_config::m17::M17_GATEWAY_INI);
+    }
 
-    restart_services(&to_restart, services, &mut report);
+    restart_services(&to_restart, outgoing, services, &mut report);
     Ok(report)
+}
+
+/// Save the startup link of a change m17-gateway's control service already
+/// made live (#819), so it is kept when the hotspot restarts: `text` is the
+/// config with the new `[m17] reflector` and `module`. It is applied like
+/// any config, except that m17-gateway isn't restarted while that is the
+/// only change to its file; anything else in it restarts it as usual.
+pub fn apply_m17_live_link(
+    text: &str,
+    paths: &Paths,
+    services: &dyn Services,
+) -> Result<Report, ApplyError> {
+    apply_held(text, paths, services, true, write_atomic, remove_managed)
 }
 
 /// `text` with each secret placeholder (`GET /api/v1/config` shows
@@ -894,6 +1031,14 @@ pub fn talkgroup_source(paths: &Paths) -> Option<crate::talkgroups::Source> {
     Some(crate::talkgroups::Source::from_config(&config))
 }
 
+/// Where the reflector lists come from (#741), per the config on disk;
+/// `None` without a valid config.
+pub fn reflector_source(paths: &Paths) -> Option<crate::reflectors::Source> {
+    let text = std::fs::read_to_string(&paths.config).ok()?;
+    let config = ferrospot_config::load_toml(&text).ok()?;
+    Some(crate::reflectors::Source::from_config(&config))
+}
+
 /// `[gps]` and the station position, per the config on disk (#284); `None`
 /// without a valid config.
 pub fn gps_source(paths: &Paths) -> Option<crate::gps::Source> {
@@ -969,6 +1114,7 @@ where
     }
     let desired = plan(&config, paths)?;
     let planned = snapshot_rendered(desired, paths)?;
+    let outgoing = impact::handover(&planned);
     ensure_private_dir(&paths.rendered_dir)?;
 
     let mut report = Report::default();
@@ -983,7 +1129,7 @@ where
             }
         };
 
-    restart_services(&to_restart, services, &mut report);
+    restart_services(&to_restart, outgoing, services, &mut report);
     Ok(Some(report))
 }
 
@@ -1001,6 +1147,8 @@ pub(crate) mod tests {
     #[derive(Debug, Default)]
     pub(crate) struct Recorder {
         pub restarted: Mutex<Vec<String>>,
+        /// Those restarted with [`Services::restart_released`].
+        pub released: Mutex<Vec<String>>,
         pub fail: Option<&'static str>,
     }
 
@@ -1012,6 +1160,40 @@ pub(crate) mod tests {
             self.restarted.lock().unwrap().push(service.to_owned());
             Ok(())
         }
+
+        fn restart_released(&self, service: &str) -> Result<(), String> {
+            self.released.lock().unwrap().push(service.to_owned());
+            self.restart(service)
+        }
+    }
+
+    /// M17 turned on and off on an MMDVM modem (#838): the program giving
+    /// up the modem stops, and has exited, before the other one starts.
+    #[test]
+    fn m17_on_an_mmdvm_modem_hands_the_modem_over() {
+        let m17 = include_str!("../../../examples/m17-mmdvm.toml");
+        let t = TempLayout::new("handover");
+        apply(EXAMPLE, &t.paths, &Recorder::default()).unwrap();
+        let svc = Recorder::default();
+        let r = apply(m17, &t.paths, &svc).unwrap();
+        assert_eq!(
+            r.restarted,
+            ["mmdvm-host", "dmrgateway", "ysfgateway", "m17-gateway"]
+        );
+        assert_eq!(*svc.released.lock().unwrap(), ["mmdvm-host"]);
+        let rendered = |name: &str| t.paths.rendered_dir.join(name).exists();
+        assert!(rendered("m17-gateway.ini"));
+        assert!(!rendered("MMDVM-Host.ini") && !rendered("DMRGateway.ini"));
+        let svc = Recorder::default();
+        let r = apply(EXAMPLE, &t.paths, &svc).unwrap();
+        assert_eq!(
+            r.restarted,
+            ["m17-gateway", "mmdvm-host", "dmrgateway", "ysfgateway"]
+        );
+        assert_eq!(*svc.released.lock().unwrap(), ["m17-gateway"]);
+        assert!(rendered("MMDVM-Host.ini") && !rendered("m17-gateway.ini"));
+        // Without a supervisor to wait on, it is a plain restart.
+        assert_eq!(NoServices.restart_released("mmdvm-host"), Ok(()));
     }
 
     /// A fresh temporary directory layout, removed on drop.
@@ -1042,6 +1224,7 @@ pub(crate) mod tests {
                 layouts_dir: root.join("layouts"),
                 radio_id: root.join("radio-id"),
                 fcs_rooms: root.join("FCSRooms.txt"),
+                m17_control_socket: root.join("m17.sock"),
             };
             Self { root, paths }
         }
@@ -1476,6 +1659,40 @@ pub(crate) mod tests {
         let lines: Vec<&str> = captured.lines().collect();
         let expected_dir = scan_dir.join("mmdvm-host");
         assert_eq!(lines, ["-r", "--", expected_dir.to_str().unwrap()]);
+        // At a handover it waits for the old process, within its timeout.
+        s6_ok.restart_released("mmdvm-host").unwrap();
+        let captured = std::fs::read_to_string(&args_out).unwrap();
+        let lines: Vec<&str> = captured.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "-wr",
+                "-T",
+                "4000",
+                "-r",
+                "--",
+                expected_dir.to_str().unwrap()
+            ]
+        );
+        // When waiting fails, the restart still goes out without it.
+        let no_wait_bin = bin_dir.join("fake-s6-no-wait");
+        std::fs::write(
+            &no_wait_bin,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -wr ] && exit 111\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+                args_out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&no_wait_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let s6_no_wait = S6 {
+            svc_bin: no_wait_bin,
+            ..s6_ok.clone()
+        };
+        s6_no_wait.restart_released("m17-gateway").unwrap();
+        let captured = std::fs::read_to_string(&args_out).unwrap();
+        assert_eq!(captured.lines().next(), Some("-r"));
+        assert!(captured.contains("m17-gateway"));
 
         // 2. Non-zero exit surfaces stderr.
         let fail_bin = bin_dir.join("fake-s6-fail");
@@ -1743,6 +1960,43 @@ pub(crate) mod tests {
         let stacked = "tmpfs /run tmpfs rw 0 0\n/dev/sda1 /run ext4 rw 0 0\n";
         assert_eq!(fs_type(stacked, Path::new("/run/x")), Some("ext4"));
         assert_eq!(fs_type("", Path::new("/run/x")), None);
+    }
+
+    #[test]
+    fn m17_mqtt_commands_need_exactly_one() {
+        // Off unless the evaluation sets the variable to 1 (#819).
+        assert!(m17_mqtt_commands(Some("1")));
+        assert!(m17_mqtt_commands(Some(" 1\n")));
+        for value in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("true"),
+            Some("yes"),
+            Some("11"),
+        ] {
+            assert!(!m17_mqtt_commands(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_m17_startup_link_is_held_back() {
+        let was = b"[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=x\n";
+        for now in [
+            "[Reflector]\nName=M17-XOR\nModule=A\nAnnounceLinks=true\n\n[Modem]\nName=x\n",
+            "[Reflector]\nName=\nModule=\nAnnounceLinks=true\n\n[Modem]\nName=x\n",
+        ] {
+            assert!(only_m17_link_differs(was, now), "{now}");
+        }
+        for now in [
+            // Another key in [Reflector], a `Name` elsewhere, a key added.
+            "[Reflector]\nName=M17-XOR\nModule=A\nAnnounceLinks=false\n\n[Modem]\nName=x\n",
+            "[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=y\n",
+            "[Reflector]\nName=M17-M17\nModule=C\nAnnounceLinks=true\n\n[Modem]\nName=x\nTx=1\n",
+        ] {
+            assert!(!only_m17_link_differs(was, now), "{now}");
+        }
+        assert!(!only_m17_link_differs(&[0xff], "[Reflector]\n"));
     }
 }
 

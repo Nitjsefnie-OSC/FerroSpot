@@ -823,6 +823,18 @@
       },
       "type": "object"
     },
+    "Links": {
+      "additionalProperties": false,
+      "description": "Link control (`[links]`): what the link panels may reach (#786).",
+      "properties": {
+        "allow_local": {
+          "default": false,
+          "description": "Whether a link test may go to a reflector on your own network, one\nyou run yourself. `false` (the default): public addresses only.\n`true`: a private network address is allowed too (`10.x`,\n`172.16`-`31.x`, `192.168.x`, `fc00::/7`, and carrier NAT's\n`100.64`-`127.x`). Either way, this machine itself, link-local and\ncloud metadata addresses are refused.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "LocationPrecision": {
       "description": "How precisely others may see the station position.",
       "oneOf": [
@@ -1227,7 +1239,7 @@
     },
     "Reflectors": {
       "additionalProperties": false,
-      "description": "Where the reflector lists come from (YSF, P25, NXDN, M17, URF and\nD-Star, decision 87): one file, `reflectors.json`, from the project's\nhost-file site or a generator you run yourself. This build doesn't\ndownload it yet and uses the lists that came with the image; the\ndownload is a later part of #741 (`docs/hostfiles.md`).",
+      "description": "Where the reflector lists come from (YSF, P25, NXDN, M17, URF and\nD-Star, decision 87): one file, `reflectors.json`, from the project's\nhost-file site or a generator you run yourself. The hotspot downloads\nit every 6 hours, never the same address more often than hourly, and\nuses the lists that came with the image until the first download\n(`docs/hostfiles.md`).",
       "properties": {
         "allow_local": {
           "default": false,
@@ -1615,6 +1627,13 @@
           "url": "https://api.brandmeister.network/v2/talkgroup"
         }
       }
+    },
+    "links": {
+      "$ref": "#/$defs/Links",
+      "default": {
+        "allow_local": false
+      },
+      "description": "Link control (`[links]`, #786)."
     },
     "m17": {
       "$ref": "#/$defs/M17",
