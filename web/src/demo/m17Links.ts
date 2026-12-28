@@ -8,6 +8,11 @@
 //
 // `?demo-m17=failed` opens with the link refused by the reflector, and
 // `?demo-m17=no-list` before the reflector list has downloaded.
+// `?demo-m17=live` is a hotspot whose m17-gateway changes links live
+// through its control service (#819): the request is taken at once, held
+// inside m17-gateway while M17 is busy, then made without a restart, and
+// the config (the startup link) stays as it is. There, M17-EUR never answers
+// a link: m17-gateway stays linking to it.
 import type { M17GatewayLink, Snapshot } from '../feed.ts'
 import { checkLines } from '../settings/hostfiles/own.ts'
 import { demoOwnM17 } from './config.ts'
@@ -46,13 +51,19 @@ function listed() {
   return { reflectors: names, own }
 }
 
-export type DemoM17Variant = 'failed' | 'no-list'
+export type DemoM17Variant = 'failed' | 'no-list' | 'live'
 let variant: DemoM17Variant | undefined
 
 /** What `?demo-m17=<value>` asks for; any other value is the plain hotspot. */
 export function setDemoM17Variant(value: string | null | undefined): void {
-  variant = value === 'failed' || value === 'no-list' ? value : undefined
+  variant = value === 'failed' || value === 'no-list' || value === 'live' ? value : undefined
 }
+
+/** How long the simulated reflector takes to accept a live link. */
+export const DEMO_M17_LIVE_MS = 1500
+/** On the live hotspot, the reflector that never accepts a link, so the
+ * panel's *Still linking* can be seen (#819). */
+export const DEMO_M17_SILENT = 'M17-EUR'
 
 interface Change {
   /** What the config links to now; `null` once unlinked. */
@@ -60,12 +71,17 @@ interface Change {
   /** When it was saved, and when the restarted m17-gateway reports it. */
   saved: number
   ready: number
+  /** Made live (no restart). */
+  live?: boolean
 }
 let change: Change | undefined
+/** The startup link a live change saved, at once (#819). */
+let kept: Change['link'] | undefined
 
 /** Back to the scenario's own link (tests). */
 export function resetDemoM17Links(): void {
   change = undefined
+  kept = undefined
   variant = undefined
 }
 
@@ -74,6 +90,14 @@ const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z')
 /** m17-gateway's link report after a change from the demo's controls: it
  * stops, starts with the new config, then the reflector accepts the link. */
 function reported(c: Change, now: number): M17GatewayLink | undefined {
+  if (c.live) {
+    // m17-gateway keeps running: unlinked stays reported, a new link goes
+    // `remote` then `established` (gx1400/m17#2's link messages).
+    if (c.link === null) return { action: 'unlinked', reason: 'remote', since: iso(c.saved) }
+    return now < c.ready
+      ? { action: 'linking', reason: 'remote', ...c.link, since: iso(c.saved) }
+      : { action: 'linking', reason: 'established', ...c.link, since: iso(c.ready) }
+  }
   if (c.link === null) {
     // Restarted with no reflector, it has no link to report.
     return now < c.ready ? { action: 'unlinked', reason: 'shutdown', since: iso(c.saved) } : undefined
@@ -98,12 +122,13 @@ export function withDemoM17Link(s: Snapshot, now: number): Snapshot {
 
 /** The `m17` entry of `GET /api/v1/links`. */
 export function demoM17Provider(now: number) {
-  const current = change ? change.link : { reflector: M17_REFLECTOR, module: M17_MODULE }
+  // A live change is saved as the startup link as soon as it's taken.
+  const current = kept !== undefined ? kept : change && !change.live ? change.link : { reflector: M17_REFLECTOR, module: M17_MODULE }
   return {
     mode: 'm17',
     call_mode: 'M17',
     capabilities: {
-      how: 'restart',
+      how: variant === 'live' ? 'live' : 'restart',
       actions: ['link', 'unlink'],
       targets: {
         kind: 'm17-reflectors',
@@ -232,6 +257,28 @@ export async function demoM17Request(
 ): Promise<Response> {
   const plan = demoM17Plan(body)
   if (plan instanceof Response) return plan
+  if (variant === 'live') return demoM17Live(plan, now, sleep)
   const held = await demoM17Hold(now, signal, sleep)
   return held instanceof Response ? held : demoM17Commit(plan, now(), held.waited)
+}
+
+/** `POST /api/v1/links/m17` on the live hotspot (`?demo-m17=live`): taken
+ * at once (`202`), as m17-gateway's control service takes it, and saved as
+ * the startup link; the change is made once M17 is idle, with no restart.
+ * The page leaving changes nothing here: m17-gateway already has the
+ * request. */
+export function demoM17Live(
+  plan: DemoM17Plan,
+  now: () => number = Date.now,
+  sleep?: (ms: number) => Promise<unknown>,
+): Response {
+  kept = plan.link
+  void demoM17Hold(now, undefined, sleep).then((held) => {
+    if (held instanceof Response) return
+    const at = now()
+    const silent = plan.link?.reflector === DEMO_M17_SILENT
+    change = { link: plan.link, saved: at, ready: silent ? Infinity : at + DEMO_M17_LIVE_MS, live: true }
+  })
+  const what = plan.link ? `link to ${plan.link.reflector} ${plan.link.module}, live when idle` : 'unlink, live when idle'
+  return json({ mode: 'm17', action: plan.link ? 'link' : 'unlink', how: 'live', sent: [what], kept: true }, 202)
 }
