@@ -9,7 +9,8 @@ import bandPlan from '../fixtures/band-plan.json'
 import type { ListLine } from '../api.ts'
 import { checkLines } from '../settings/hostfiles/own.ts'
 import { bandProblems, decodeBandPlan, isRegion, standardRx } from '../settings/radio/bandPlan.ts'
-import { dropSecrets, PLACEHOLDER } from '../settings/model.ts'
+import type { DmrFix } from '../settings/api.ts'
+import { dropSecrets, PLACEHOLDER, withDmrFix } from '../settings/model.ts'
 import { pathText } from '../settings/schema.ts'
 import { isTable, parseToml, stringifyToml, type Doc, type Value } from '../settings/toml.ts'
 import { snapshotAt } from './scenario.ts'
@@ -66,7 +67,7 @@ sky_card = true
 `
 
 /** The secrets the server never sends back (`writeOnly` in the schema). */
-const SECRET = /^(dmr\.networks\[\d+\]\.(password|api_key)|mqtt\.password)$/
+const SECRET = /^(dmr\.networks\[\d+\]\.(password|api_key)|mqtt\.password|aprs\.passcode)$/
 
 /** `doc` with every secret taken out but the placeholder, as the hotspot
  * keeps a setup draft (`drop_secrets` in secrets.rs, decision 96). */
@@ -132,15 +133,21 @@ function flatten(v: Value | undefined, path: string, out: Map<string, Value>): M
   return out
 }
 
+/** A network's secrets. */
+const NET_SECRETS = ['password', 'api_key'] as const
+
 /** With each placeholder replaced by the stored secret, as `secrets.rs` does. */
 function restore(doc: Doc): Doc {
   const out = structuredClone(doc)
   const nets = isTable(out.dmr) && Array.isArray(out.dmr.networks) ? out.dmr.networks : []
   const old = isTable(saved.dmr) && Array.isArray(saved.dmr.networks) ? saved.dmr.networks : []
   for (const n of nets) {
-    if (!isTable(n) || n.password !== PLACEHOLDER) continue
+    if (!isTable(n)) continue
     const before = old.find((o) => isTable(o) && o.name === n.name && o.address === n.address)
-    n.password = isTable(before) ? before.password : undefined
+    for (const k of NET_SECRETS) if (n[k] === PLACEHOLDER) n[k] = isTable(before) ? before[k] : undefined
+  }
+  if (isTable(out.aprs) && out.aprs.passcode === PLACEHOLDER) {
+    out.aprs.passcode = isTable(saved.aprs) ? saved.aprs.passcode : undefined
   }
   return out
 }
@@ -149,8 +156,22 @@ function restore(doc: Doc): Doc {
 function shown(doc: Doc): string {
   const out = structuredClone(doc)
   const nets = isTable(out.dmr) && Array.isArray(out.dmr.networks) ? out.dmr.networks : []
-  for (const n of nets) if (isTable(n) && n.password !== undefined) n.password = PLACEHOLDER
+  for (const n of nets) for (const k of NET_SECRETS) if (isTable(n) && n[k] !== undefined) n[k] = PLACEHOLDER
+  if (isTable(out.aprs) && out.aprs.passcode !== undefined) out.aprs.passcode = PLACEHOLDER
   return stringifyToml(out, (p) => p === 'station.latitude' || p === 'station.longitude')
+}
+
+/** The BrandMeister API key check as `GET /api/v1/links` reports it
+ * (`targets.api_key`): the first enabled BrandMeister network's, while DMR
+ * is on. Nothing leaves the browser, so any key the demo holds works. */
+export function demoKeyReport(): { network: string; status: 'valid' | 'not_set'; checked_at: number | null } | undefined {
+  const dmr = saved.dmr
+  if (!isTable(dmr) || dmr.enabled !== true || !Array.isArray(dmr.networks)) return undefined
+  const net = dmr.networks.find((n) => isTable(n) && n.enabled !== false && typeof n.address === 'string' && /brandmeister/i.test(n.address))
+  if (!isTable(net) || typeof net.name !== 'string') return undefined
+  return net.api_key === undefined
+    ? { network: net.name, status: 'not_set', checked_at: null }
+    : { network: net.name, status: 'valid', checked_at: Math.floor(Date.now() / 1000) - 60 }
 }
 
 interface Diagnostic {
@@ -326,6 +347,21 @@ export const DEMO_IDLE_BOUND_MS = 60_000
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** The DMR ID fix for `doc`, as `dmr_id::proposal` gives it: a 9-digit
+ * station ID that doesn't end in 00, one BrandMeister network that can take
+ * the suffix, and a config that is then valid. */
+export function demoDmrFix(doc: Doc): DmrFix | undefined {
+  const old = isTable(doc.station) ? doc.station.dmr_id : undefined
+  if (typeof old !== 'number' || old < 100_000_000 || old > 999_999_999 || old % 100 === 0) return undefined
+  const nets = isTable(doc.dmr) && Array.isArray(doc.dmr.networks) ? doc.dmr.networks : []
+  const takers = nets.flatMap((n, network) => (isTable(n) && /brandmeister/i.test(String(n.address)) && (n.id === undefined || n.id === old) ? [{ n, network }] : []))
+  const essid = old % 100
+  const [one] = takers
+  if (takers.length !== 1 || (one!.n.essid !== undefined && one!.n.essid !== essid)) return undefined
+  const fix = { old, station_id: Math.floor(old / 100), essid, network: one!.network, network_name: String(one!.n.name) }
+  return demoCheck(withDmrFix(doc, fix)).length === 0 ? fix : undefined
+}
+
 /** The answer to a config request, or `undefined` for any other path. */
 export async function demoConfigResponse(
   method: string,
@@ -350,8 +386,13 @@ export async function demoConfigResponse(
   } catch (err) {
     return json({ valid: false, errors: [{ path: '', kind: 'syntax', message: String(err) }], more: 0 }, 422)
   }
+  // A station ID that is a BrandMeister login ID gets the fix proposed, and
+  // `?fix=dmr_id` makes it, as the hotspot does (#490, `dmr_id.rs`).
+  const fix = demoDmrFix(doc)
+  const fixed = !!fix && url.searchParams.get('fix') === 'dmr_id'
+  if (fixed) doc = withDmrFix(doc, fix)
   const errors = demoCheck(doc)
-  if (errors.length) return json({ valid: false, errors, more: 0 }, 422)
+  if (errors.length) return json({ valid: false, errors, more: 0, ...(fix && !fixed && { fix }) }, 422)
   if (path === '/api/v1/config/validate') return json({ valid: true, errors: [], warnings: [] })
   if (path === '/api/v1/config/preview') return json(demoPreview(doc, now()))
   if (m === 'PUT' && path === '/api/v1/config') {

@@ -333,6 +333,7 @@ export const MAX_CAPABILITIES = 16
 const capabilityDecoder = object<Capability>({
   status: oneOf(['supported', 'unsupported_by_modem', 'unsupported_by_software', 'unknown']),
   assumed: optional(bool),
+  from: optional(text()),
   radio: optional(text()),
   firmware: optional(text()),
   protocol: optional(count),
@@ -383,6 +384,7 @@ const stationDecoder = object<StationSettings>({
   dmr_id: count,
   modem: text(),
   modem_port: optional(text()),
+  modem_owner: optional(text()),
   dmr: optional(dmrSettingsDecoder),
   dstar: optional(dstarStationDecoder),
   lookup: stationLookup,
@@ -432,7 +434,18 @@ const snapshotDecoder = object<Snapshot>({
  * health answer. */
 const underVoltage: Decoder<Health['under_voltage']> = (v) => (v === 'ok' || v === 'seen' ? v : undefined)
 
-const healthDecoder = object<Health>({ status: text(), version: text(), under_voltage: underVoltage })
+const LAYOUT_PROBLEMS: readonly unknown[] = ['not_found', 'unreadable', 'not_layout', 'newer', 'damaged']
+
+/** A configured default layout file that isn't used (#426 part B6b); a
+ * reason this build doesn't know is no row. */
+const defaultLayout: Decoder<Health['default_layout']> = (v) => {
+  const o = (typeof v === 'object' && v) as { problem?: unknown; path?: unknown } | false
+  if (!o || !LAYOUT_PROBLEMS.includes(o.problem)) return undefined
+  const problem = o.problem as NonNullable<Health['default_layout']>['problem']
+  return typeof o.path === 'string' ? { problem, path: o.path } : { problem }
+}
+
+const healthDecoder = object<Health>({ status: text(), version: text(), under_voltage: underVoltage, default_layout: defaultLayout })
 
 const heartbeatDecoder = object<Heartbeat>({ interval_ms: count, server_ms: count, version: text() })
 

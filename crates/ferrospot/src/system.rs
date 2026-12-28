@@ -219,7 +219,8 @@ fn shipped(file: &'static str, path: &Path, entries: Option<usize>) -> HostFileR
 /// Every host file in `hostfiles_dir`, plus the FCS rooms at `fcs_rooms`.
 #[must_use]
 pub fn hostfiles(hostfiles_dir: &Path, fcs_rooms: &Path) -> Vec<HostFileRow> {
-    let ysf = crate::apply::ysf_hosts(hostfiles_dir).map(|h| h.reflectors().len());
+    let ysf_file = hostfiles_dir.join(ferrospot_config::hosts::YSF_HOSTS_FILE);
+    let ysf = crate::apply::ysf_hosts(&ysf_file).map(|h| h.reflectors().len());
     let fcs = std::fs::read_to_string(fcs_rooms)
         .ok()
         .map(|t| ferrospot_config::hosts::parse_fcs_rooms(&t).len());

@@ -50,6 +50,36 @@ pub struct Config {
     /// FerroSpot's own APRS-IS client (`[aprs]`, #236), off by default.
     #[serde(default)]
     pub aprs: Aprs,
+    /// The web dashboard (`[dashboard]`, #426).
+    #[serde(default, skip_serializing_if = "Dashboard::is_unset")]
+    pub dashboard: Dashboard,
+}
+
+impl Dashboard {
+    /// Nothing set: the section is left out when written.
+    #[must_use]
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The web dashboard's settings (`[dashboard]`, #426 part B6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Dashboard {
+    /// The station's default layout: an absolute path to a file made with
+    /// *Export layout* (or a bare layout document), read at startup and
+    /// after each apply. A default an admin sets in the web app comes first;
+    /// a file that can't be used never stops the hotspot: the built-in
+    /// layout is used instead. Not set: the built-in layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_layout: Option<String>,
+    /// Enforce the station default (#426 part B6c): everyone sees it, and
+    /// only an admin may change the layout, which changes the default.
+    /// Users' own layouts are kept, unused, and come back when this goes
+    /// off. Off when not set: everyone may make their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_user_layouts: bool,
 }
 
 pub use crate::aprs::Aprs;
@@ -163,6 +193,16 @@ pub struct OwnEntries {
     /// 200 lines.
     #[serde(default)]
     pub m17: Vec<String>,
+    /// Your own YSF reflectors, one `NAME ADDRESS PORT` line each, such as
+    /// `US-MyRoom ysf.example.org 42000`. The name is the one YSFGateway
+    /// shows (two letters, `-`, then letters, digits, `-` or `_`, 16
+    /// characters at most), which replaces the listed reflector of that
+    /// name or adds one; or a listed reflector's 5-digit ID, which replaces
+    /// it. The address is an IPv4 or IPv6 address or a hostname, looked up
+    /// when the hotspot builds the list. Blank lines and lines starting
+    /// with `#` are ignored. At most 200 lines.
+    #[serde(default)]
+    pub ysf: Vec<String>,
 }
 
 /// The DMR ID database used to show a caller's callsign, name and location,
@@ -258,9 +298,10 @@ impl Default for Talkgroups {
 
 /// Where the reflector lists come from (YSF, P25, NXDN, M17, URF and
 /// D-Star, decision 87): one file, `reflectors.json`, from the project's
-/// host-file site or a generator you run yourself. This build doesn't
-/// download it yet and uses the lists that came with the image; the
-/// download is a later part of #741 (`docs/hostfiles.md`).
+/// host-file site or a generator you run yourself. The hotspot downloads
+/// it every 6 hours, never the same address more often than hourly, and
+/// uses the lists that came with the image until the first download
+/// (`docs/hostfiles.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reflectors {
@@ -280,7 +321,8 @@ pub struct Reflectors {
     /// NAT's `100.64`-`127.x`). Either way, this machine itself, link-local
     /// and cloud metadata addresses are refused. It applies to a `url`
     /// other than the default (`docs/hostfiles.md`, "A source of your
-    /// own").
+    /// own"). It also decides whether a reflector in the lists may have an
+    /// address on your own network: only with `true`.
     #[serde(default)]
     pub allow_local: bool,
 }

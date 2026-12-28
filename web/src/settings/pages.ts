@@ -27,8 +27,10 @@ import HostfileSection from './hostfiles/HostfileSection.tsx'
 import { HOSTFILE_FIELDS } from './hostfiles/rows.ts'
 import { CantRunWarning } from './RadioModes.tsx'
 import StationIdWarning from './StationIdWarning.tsx'
+import { StationDmrFix } from './DmrFix.tsx'
 import FrequencySection from './radio/FrequencySection.tsx'
 import StartupSection from './ysf/StartupSection.tsx'
+import { preloadStartupPicker } from './ysf/pickerChunk.ts'
 import ScreenSection from './screen/ScreenSection.tsx'
 import { isNextion, isOled, layout3, ownPort } from './screen/display.ts'
 import { passwordAdvice, passwordHelp } from './networkLogin.ts'
@@ -46,7 +48,7 @@ export interface FieldSpec {
   help?: Key
   /** Background behind the label's (i), at most 240 characters; shown
    * under the field with Help text: Detailed (#569). Neither is drawn on
-   * secret or slot fields, which have no label line. */
+   * slot fields, which have no label line. */
   tip?: Key
   /** Shown after the field; units like MHz are never translated. */
   unit?: Key
@@ -69,8 +71,14 @@ export interface FieldSpec {
   /** An emptied optional text box stays empty instead of falling back to
    * the default, which would mean something else (a Nextion's own port). */
   keepEmpty?: boolean
-  /** A warning of its own under the help, e.g. RadioID's word on a DMR ID. */
+  /** A line of its own under the help, in the field's description, e.g.
+   * RadioID's word on a DMR ID or a BrandMeister API key's check. */
   warning?: ComponentType<import('./Fields.tsx').WarningProps>
+  /** A secret's words where *password* doesn't fit: its *Show* button, and
+   * *Remove*, which only a secret that names it offers (#508). */
+  secret?: { show: Key; remove: Key }
+  /** A block of its own under the field's error, e.g. the DMR ID fix. */
+  after?: ComponentType<{ editor: import('./store.ts').Editor }>
   /** Shown only while this holds, e.g. beacon timing only for timed beacons. */
   when?: (doc: Doc, entry?: Doc) => boolean
   autoComplete?: string
@@ -108,6 +116,9 @@ export interface SectionSpec {
   fields: FieldSpec[]
   /** Draws this section instead of the generic fields (see the top). */
   render?: ComponentType<import('./Fields.tsx').SectionProps>
+  /** Starts the download of a lazy `render`'s chunk as soon as its page
+   * opens, before the config arrives (#671). */
+  preload?: () => Promise<void>
   /** Shown only while this holds, e.g. calibration only for a radio that
    * has some; hiding never touches the values. */
   when?: (doc: Doc) => boolean
@@ -153,7 +164,7 @@ export const PAGES: readonly PageSpec[] = [
         title: 'settings.station.identityTitle',
         fields: [
           { path: 'station.callsign', label: 'settings.station.callsign', mono: true, autoComplete: 'off' },
-          { path: 'station.dmr_id', label: 'settings.station.dmrId', tip: 'settings.station.dmrIdTip', mono: true, warning: StationIdWarning },
+          { path: 'station.dmr_id', label: 'settings.station.dmrId', tip: 'settings.station.dmrIdTip', mono: true, warning: StationIdWarning, after: StationDmrFix },
           { path: 'station.description', label: 'settings.station.description', tip: 'settings.station.descriptionTip' },
           { path: 'station.url', label: 'settings.station.url', tip: 'settings.station.urlTip', mono: true },
         ],
@@ -341,6 +352,7 @@ export const PAGES: readonly PageSpec[] = [
         title: 'settings.networks.ysfTitle',
         // A searchable list from the host files, free text kept (#353).
         render: StartupSection,
+        preload: preloadStartupPicker,
         fields: [{ path: 'ysf.startup', label: 'settings.networks.startup', help: 'settings.networks.startupHelp', mono: true }],
       },
     ],

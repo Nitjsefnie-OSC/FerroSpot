@@ -108,7 +108,8 @@ export function fieldMeta(f: {
 /** A review row's change; with the field, its choices in words
  * (*0.96″ SSD1306 → 1.3″ SH1106*, never the type numbers). */
 export function changeText(c: Change, spec?: FieldSpec): string {
-  if (c.secret) return t('settings.review.secretChanged')
+  // A secret never shows its value: only that it changed, or went.
+  if (c.secret) return c.kind === 'removed' ? t('settings.review.secretRemoved') : t('settings.review.secretChanged')
   const words = (v: string | undefined) => {
     const key = v === undefined ? undefined : spec?.options?.[v]
     return key ? t(key) : v
@@ -321,9 +322,13 @@ export function applyText(a: ApplyState): string | undefined {
       return t('settings.apply.applying')
     case 'waiting':
       return a.busy.length ? t('settings.apply.waitingFor', { modes: list(a.busy) }) : t('settings.apply.waiting')
-    case 'done':
-      if (a.restartFailed > 0) return t('settings.apply.doneRestartFailed', { count: a.restartFailed })
-      return a.restarted.length ? t('settings.apply.doneRestarted', { services: list(a.restarted.map(serviceName)) }) : t('settings.apply.done')
+    case 'done': {
+      // A confirmed DMR ID fix is named first (#490, UI criteria line 10).
+      const f = a.fixed
+      const fixed = f ? `${t('settings.dmrFix.done', { station: String(f.station_id), network: f.network_name, login: String(f.station_id * 100 + f.essid) })} ` : ''
+      if (a.restartFailed > 0) return fixed + t('settings.apply.doneRestartFailed', { count: a.restartFailed })
+      return fixed + (a.restarted.length ? t('settings.apply.doneRestarted', { services: list(a.restarted.map(serviceName)) }) : t('settings.apply.done'))
+    }
     case 'busy':
       return t('settings.apply.stillBusy', { modes: list(a.busy) })
     case 'error':

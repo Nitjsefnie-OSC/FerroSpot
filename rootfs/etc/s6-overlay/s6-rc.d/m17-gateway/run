@@ -1,9 +1,10 @@
 #!/command/with-contenv sh
-# m17-gateway (decisions 51 and 78): M17 on the M17 Project SX1255 shield.
-# Only `[modem] kind = "sx1255"` with `[m17] enabled = true` renders
-# m17-gateway.ini; without it this idles. The shield needs its SPI device, the
-# GPIO chip of its reset line and the ALSA devices in the container
-# (docs/host-prep.md, "M17 Project SX1255 shield"). Without them m17-gateway
+# m17-gateway (decisions 51 and 78): M17 on the M17 Project SX1255 shield,
+# or alone on an MMDVM modem (#838, `[Modem] Type=mmdvm`, while MMDVM-Host
+# idles). Only `[m17] enabled = true` renders m17-gateway.ini; without it
+# this idles. The shield needs its SPI device, the GPIO chip of its reset
+# line and the ALSA devices in the container (docs/host-prep.md, "M17 Project
+# SX1255 shield"); an MMDVM modem its serial port. Without them m17-gateway
 # exits at once and s6 would restart it every second; passing devices in means
 # recreating the container, so idle and say what is missing.
 ini=${FSP_RENDERED_DIR:-/run/ferrospot/rendered}/m17-gateway.ini
@@ -16,17 +17,25 @@ if [ -f "$ini" ]; then
 	ini_key() {
 		awk -v s="[$1]" -v k="$2=" '/^\[/ { in_s = ($0 == s) } in_s && index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$ini"
 	}
-	spi=$(ini_key Modem SPIDevice)
-	chip=$dev/$(ini_key Modem GPIOChip)
-	for d in "$spi" "$chip"; do
-		if [ ! -r "$d" ] || [ ! -w "$d" ]; then
-			echo "m17-gateway: cannot use $d, so the SX1255 radio stays off: pass it to the container and add the host's spi, gpio and audio groups (docs/host-prep.md, M17 Project SX1255 shield)" >&2
+	if [ "$(ini_key Modem Type)" = mmdvm ]; then
+		port=$(ini_key Modem Port)
+		if [ ! -r "$port" ] || [ ! -w "$port" ]; then
+			echo "m17-gateway: cannot use the modem's serial port $port, so M17 stays off: pass it to the container (docs/host-prep.md)" >&2
 			exec sleep infinity
 		fi
-	done
-	if [ ! -d "$dev/snd" ]; then
-		echo "m17-gateway: no $dev/snd, so the SX1255 radio stays off: pass /dev/snd to the container (docs/host-prep.md, M17 Project SX1255 shield)" >&2
-		exec sleep infinity
+	else
+		spi=$(ini_key Modem SPIDevice)
+		chip=$dev/$(ini_key Modem GPIOChip)
+		for d in "$spi" "$chip"; do
+			if [ ! -r "$d" ] || [ ! -w "$d" ]; then
+				echo "m17-gateway: cannot use $d, so the SX1255 radio stays off: pass it to the container and add the host's spi, gpio and audio groups (docs/host-prep.md, M17 Project SX1255 shield)" >&2
+				exec sleep infinity
+			fi
+		done
+		if [ ! -d "$dev/snd" ]; then
+			echo "m17-gateway: no $dev/snd, so the SX1255 radio stays off: pass /dev/snd to the container (docs/host-prep.md, M17 Project SX1255 shield)" >&2
+			exec sleep infinity
+		fi
 	fi
 	# A reflector its host files don't list makes m17-gateway exit at start,
 	# and s6 would start it again, re-initialising the SX1255, every 2 s
@@ -44,6 +53,14 @@ if [ -f "$ini" ]; then
 		done
 		return 1
 	}
+	# The control service's socket directory (#819): systemd's
+	# RuntimeDirectory doesn't exist in a container, and m17-gateway runs
+	# without the service when the directory is missing. Only the FerroSpot
+	# user, which every program here runs as, may open it.
+	sock=$(ini_key Control Socket)
+	if [ -n "$sock" ]; then
+		mkdir -p "${sock%/*}" && chmod 0700 "${sock%/*}"
+	fi
 	# While it waits, ./reflector-wait (in the service directory) names the
 	# reflector, so the dashboard shows "Waiting for a reflector"
 	# (supervise.rs); backoff-finish removes it if the wait is stopped.

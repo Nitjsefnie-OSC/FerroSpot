@@ -222,6 +222,9 @@ struct Inner {
     connected: bool,
     /// Under-voltage on a Raspberry Pi (#443).
     power: Power,
+    /// A configured default layout file that isn't used (#426 part B6b):
+    /// `{"problem", "path"}`.
+    default_layout: Option<Value>,
     /// The radio's id (#181), on each `call` event and the history.
     radio_id: Option<String>,
 }
@@ -256,8 +259,9 @@ fn unix_ms() -> u64 {
 }
 
 /// The `health` data for a feed connection state and the supply (#443:
-/// `under_voltage`, `ok` or `seen`, absent where it can't be read).
-fn health(connected: bool, power: Power) -> Value {
+/// `under_voltage`, `ok` or `seen`, absent where it can't be read), and a
+/// default layout file that isn't used (#426 part B6b).
+fn health(connected: bool, power: Power, default_layout: Option<&Value>) -> Value {
     let mut v = json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -265,6 +269,9 @@ fn health(connected: bool, power: Power) -> Value {
     });
     if let Some(p) = power.wire() {
         v["under_voltage"] = json!(p);
+    }
+    if let Some(d) = default_layout {
+        v["default_layout"] = d.clone();
     }
     v
 }
@@ -374,7 +381,7 @@ impl Hub {
         }
         inner.connected = after.connected;
         if before.connected != after.connected {
-            let data = health(after.connected, inner.power);
+            let data = health(after.connected, inner.power, inner.default_layout.as_ref());
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -389,7 +396,19 @@ impl Hub {
         let mut inner = self.lock();
         if inner.power != power {
             inner.power = power;
-            let data = health(inner.connected, power);
+            let data = health(inner.connected, power, inner.default_layout.as_ref());
+            inner.push(&self.tx, Kind::Health, &data);
+        }
+    }
+
+    /// The configured default layout file's problem and path (#426 part
+    /// B6b), `None` while it is used or unset; a `health` event when it
+    /// changed.
+    pub fn set_default_layout(&self, default_layout: Option<Value>) {
+        let mut inner = self.lock();
+        if inner.default_layout != default_layout {
+            inner.default_layout = default_layout;
+            let data = health(inner.connected, inner.power, inner.default_layout.as_ref());
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -493,7 +512,7 @@ impl Hub {
         let mut data = json!({
             "status": snapshot,
             "history": history,
-            "health": health(snapshot.connected, inner.power),
+            "health": health(snapshot.connected, inner.power, inner.default_layout.as_ref()),
             "config": inner.config,
             "services": inner.services,
             "gps": inner.gps,

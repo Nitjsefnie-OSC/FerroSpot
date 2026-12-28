@@ -81,6 +81,8 @@ pub struct State {
     pub dmr_ids: watch::Sender<Option<crate::dmrid::Source>>,
     /// Where the talkgroup names come from (#219); updated after each apply.
     pub talkgroups: watch::Sender<Option<crate::talkgroups::Source>>,
+    /// Where the reflector lists come from (#741); updated after each apply.
+    pub reflectors: watch::Sender<Option<crate::reflectors::Source>>,
     /// Signals long-lived SSE streams to terminate on graceful shutdown.
     pub shutdown: watch::Receiver<bool>,
     /// Keeps the default shutdown channel open when constructed via [`State::new`].
@@ -153,6 +155,7 @@ impl State {
         let broker = watch::Sender::new(apply::broker_target(&paths));
         let dmr_ids = watch::Sender::new(apply::dmr_id_source(&paths));
         let talkgroups = watch::Sender::new(apply::talkgroup_source(&paths));
+        let reflectors = watch::Sender::new(apply::reflector_source(&paths));
         let https = watch::Sender::new(crate::tls::settings_on_disk(&paths.config));
         let gps_source = watch::Sender::new(apply::gps_source(&paths));
         let cw_id = watch::Sender::new(apply::cw_id_settings(&paths));
@@ -165,6 +168,8 @@ impl State {
         feed.set_radio_id(&crate::radio::load(&paths.radio_id));
         let paths_config = paths.config.clone();
         let layouts = crate::layout::Store::new(paths.layouts_dir.clone());
+        layouts.configure(&apply::dashboard_settings(&paths));
+        feed.hub().set_default_layout(layouts.file().health());
         auth.set_anonymous_view(apply::anonymous_view(&paths));
         crate::metrics::mark_start();
         let metrics = crate::metrics::Settings::default();
@@ -184,6 +189,7 @@ impl State {
             broker,
             dmr_ids,
             talkgroups,
+            reflectors,
             shutdown,
             #[cfg(test)]
             shutdown_guard: None,
@@ -540,11 +546,22 @@ async fn health(
             answer["modem_open"] = json!(snapshot.modem_open);
         }
     }
+    let signed_in = crate::auth::http::current_session(&state.auth, &headers).is_some();
     let power = state.feed.hub().power().wire();
     if let Some(p) = power
-        && (local_or_open || crate::auth::http::current_session(&state.auth, &headers).is_some())
+        && (local_or_open || signed_in)
     {
         answer["under_voltage"] = json!(p);
+    }
+    // A configured default layout that isn't used (#426 part B6b): System
+    // health's warning row; the path for a signed-in session only.
+    if let Some(mut bad) = state.layouts.file().health()
+        && (local_or_open || signed_in)
+    {
+        if !signed_in {
+            crate::auth::viewer::redact_default_layout(&mut bad);
+        }
+        answer["default_layout"] = bad;
     }
     Json(answer)
 }
@@ -911,11 +928,21 @@ pub(crate) fn config_put_response(
             state.metrics.set(&apply::metrics_settings(&state.paths));
             state.proxy.set(&apply::web_settings(&state.paths));
             state
+                .layouts
+                .configure(&apply::dashboard_settings(&state.paths));
+            state
+                .feed
+                .hub()
+                .set_default_layout(state.layouts.file().health());
+            state
                 .dmr_ids
                 .send_if_modified(|s| replace_if_changed(s, apply::dmr_id_source(&state.paths)));
             state
                 .talkgroups
                 .send_if_modified(|s| replace_if_changed(s, apply::talkgroup_source(&state.paths)));
+            state
+                .reflectors
+                .send_if_modified(|s| replace_if_changed(s, apply::reflector_source(&state.paths)));
             state
                 .gps_source
                 .send_if_modified(|s| replace_if_changed(s, apply::gps_source(&state.paths)));
@@ -1726,6 +1753,29 @@ mod tests {
         let target = rx.borrow_and_update().clone().expect("apply set a target");
         assert_eq!(target.host, "127.0.0.1");
         assert_eq!(target.credentials.unwrap().1, "internal-pw");
+    }
+
+    /// The reflector lists' updater follows the config (#741): on by
+    /// default, also for a config without the table, and off when an apply
+    /// says so.
+    #[tokio::test]
+    async fn apply_tells_the_reflector_updater_its_source() {
+        let t = TempLayout::new("reflector-source");
+        let state = State::new(t.paths.clone(), Arc::new(Recorder::default()));
+        let mut rx = state.reflectors.subscribe();
+        assert!(rx.borrow().is_none(), "no config yet: nothing to download");
+        let app = router(state);
+        let (status, _) = call(app.clone(), put_toml(EXAMPLE)).await;
+        assert_eq!(status, StatusCode::OK);
+        let source = rx.borrow_and_update().clone().expect("apply set a source");
+        assert!(source.enabled);
+        assert_eq!(source.url, "https://hostfiles.nz0p.com/reflectors.json");
+
+        let off = format!("{EXAMPLE}\n[hostfiles.reflectors]\nenabled = false\n");
+        let (status, _) = call(app, put_toml(off)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(rx.has_changed().unwrap());
+        assert!(!rx.borrow().as_ref().unwrap().enabled);
     }
 
     #[tokio::test]
