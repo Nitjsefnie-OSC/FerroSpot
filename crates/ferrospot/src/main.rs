@@ -297,9 +297,9 @@ async fn main() -> anyhow::Result<()> {
     if allow.allows_any() {
         tracing::warn!("FSP_ALLOWED_HOSTS=*: Host header check disabled");
     } else if args.listen.ip().is_unspecified() && args.allowed_hosts.trim().is_empty() {
-        tracing::warn!(
-            "listening on all interfaces but FSP_ALLOWED_HOSTS is empty: only loopback Host names and this host's own name are accepted, not its IP address"
-        );
+        let hint =
+            "only loopback Host names and this host's own name are accepted, not its IP address";
+        tracing::warn!("listening on all interfaces but FSP_ALLOWED_HOSTS is empty: {hint}");
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

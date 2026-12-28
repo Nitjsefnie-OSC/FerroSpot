@@ -113,10 +113,8 @@ impl Allowlist {
         let own = name.map_or_else(Vec::new, |n| own_name::entries(n, port));
         if !own.is_empty() && !self.any {
             let names: Vec<&str> = own.iter().map(|(h, _)| h.as_str()).collect();
-            tracing::info!(
-                names = %names.join(", "),
-                "Host check: this host's own name is allowed"
-            );
+            let names = names.join(", ");
+            tracing::info!(%names, "Host check: this host's own name is allowed");
         }
         self.entries.extend(own);
         self
