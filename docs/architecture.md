@@ -224,8 +224,13 @@ busy, 75 if a call is still on at the end, and 0 when it can't tell (no
 answer, or no `busy` for this caller), so a broken container still gets
 its update. [`deploy/podman-auto-update.service.d/50-ferrospot-wait-idle.conf`](../deploy/podman-auto-update.service.d/50-ferrospot-wait-idle.conf)
 runs it as an `ExecCondition=` of `podman-auto-update.service`
-(`podman exec ferrospot ferrospot --wait-idle 600`): exit 75 skips that run
-without failing the unit, and the timer tries again at its next run
+for every running container auto-update would restart, whatever its name
+(`podman ps --filter label=io.containers.autoupdate`, then
+`podman exec <name> ferrospot --wait-idle 600` in turn, #661): exit 75 from
+any of them skips that run without failing the unit, and the timer tries
+again at its next run. A container without the `ferrospot` command (exit
+126 or 127) is passed over; any other failed check is logged with its exit
+status and doesn't hold the update back
 ([quick start, step 4.3](quick-start.md#43-automatic-updates-every-hour)).
 The check runs before the pull, so a call that starts while the image
 downloads is still cut off; with a specific non-loopback `FSP_LISTEN` and
