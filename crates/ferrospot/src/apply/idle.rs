@@ -133,8 +133,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Wait {
     /// Who asks for the restart: `apply` (a config apply "when idle"),
-    /// `dmr_ids` (the DMR ID database, data flow 4) or `restart` (one
-    /// service restarted "when idle", #126).
+    /// `dmr_ids` (the DMR ID database, data flow 4), `restart` (one
+    /// service restarted "when idle", #126) or `link` (saving a live M17
+    /// link that restarts a service, #819).
     pub job: &'static str,
     /// The services it would restart.
     pub services: Vec<String>,

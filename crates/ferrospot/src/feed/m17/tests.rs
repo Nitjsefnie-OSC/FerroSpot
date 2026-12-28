@@ -223,6 +223,22 @@ fn the_reflector_link_follows_m17_gateways_link_messages() {
         (l.action.as_str(), l.reflector, l.module),
         ("unlinked", None, None)
     );
+    // A live change through the control service (#819): the old link goes
+    // with reason `remote`, the new one is `linking/remote`, then
+    // `linking/established`, each a change the stream sends on.
+    assert!(apply(
+        &mut s,
+        &link("t4a", "unlinked", Some("remote"), false)
+    ));
+    assert!(apply(&mut s, &link("t4b", "linking", Some("remote"), true)));
+    assert_eq!(
+        s.m17_gateway.as_ref().unwrap().reason.as_deref(),
+        Some("remote")
+    );
+    assert!(apply(
+        &mut s,
+        &link("t4c", "linking", Some("established"), true)
+    ));
     // No action: dropped.
     assert!(!s.m17_link(&json!({"timestamp": "t5", "protocol": "m17"}), "t5"));
     // Other services' link messages are not m17-gateway's.

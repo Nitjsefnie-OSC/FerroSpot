@@ -474,8 +474,11 @@ as `ferrospot::audit` (mode, action, target, slot, what was sent) until the
 audit log of #183.
 
 **Capabilities.** `how` is `live` (a remote command to the running gateway:
-no restart), `restart` (a config change applied when idle, the gateway
-restarts) or `unavailable` (`reason` says why in plain words: no config, mode
+no restart; M17 while m17-gateway's control socket answers, decision 135,
+where m17-gateway holds the change until no call is on air, so no `confirm`
+is asked for, and the change is then saved as the startup link without a
+restart), `restart` (a config change applied when
+idle, the gateway restarts) or `unavailable` (`reason` says why in plain words: no config, mode
 off, an external broker, no rule to change). `actions` lists what `POST`
 takes. `targets` is mode-specific, for the UI's picker. `parrot` says how to
 run an echo test, or is missing.
@@ -504,8 +507,8 @@ too. A poller reads the links every 5 s into `dstar_links` (see
 | DMR | link a talkgroup on a slot (`DynTG` rule needed) | `DynTG <slot> <tg>` on `dmr-gateway/dynamic` | Nothing is transmitted, nothing is sent to the network. The radio stays on the rule's talkgroup (e.g. TG 9); DMRGateway carries it to and from `<tg>`. A network that subscribes on traffic (BrandMeister dynamic groups) starts sending `<tg>` after your next key-up |
 | DMR | clear a slot | `DynTG <slot> <disconnect PC>` per rule on the slot | Nothing is transmitted; the slot's dynamic talkgroup is dropped in DMRGateway |
 | DMR | parrot | nothing: a private call to 9990 from your radio | Your radio transmits; BrandMeister plays it back a few seconds later through the hotspot on the same slot, as normal hotspot use |
-| M17 | link to `<reflector> <module>` (`M17-M17 C`, a reflector from `M17Hosts.txt` or one of your own, `[hostfiles.own] m17`) | nothing on MQTT: `[m17] reflector`/`module` are set in the config, which is applied like `PUT /api/v1/config?when=idle` (`how: restart`, *applies after a short restart*); m17-gateway has no command topic (#280) | m17-gateway restarts once no call is on air and links at start. With `announce_links` on (the default) it **transmits** a spoken "linked to" announcement on its TX frequency, and then relays the module's traffic |
-| M17 | unlink | clears `reflector` and `module` the same way | m17-gateway restarts RF only; no announcement (no reflector) |
+| M17 | link to `<reflector> <module>` (`M17-M17 C`, a reflector from `M17Hosts.txt` or one of your own, `[hostfiles.own] m17`) | **Live** (`how: live`, while m17-gateway's control socket answers, decision 135): `PUT /v1/link` `{"reflector","module","when":"idle"}` on the socket the rendered INI names (`[Control] Socket`); then `[m17] reflector`/`module` are saved as the startup link without a restart. A save that would restart a service after all (a rendered file that differs in more than the link) waits for idle first, as `when=idle` does, and saves nothing if a call is still on air after the wait; the answer's `kept` says whether it was saved. **Fallback** (`how: restart`, no socket answers): nothing on MQTT; `[m17] reflector`/`module` are set in the config, which is applied like `PUT /api/v1/config?when=idle` (*applies after a short restart*). FerroSpot renders `[MQTT] Commands=false` | Live: m17-gateway keeps running and holds the change until no call is on air, then relinks (its `link` message, reason `remote`); restart: it restarts once no call is on air and links at start. Either way, with `announce_links` on (the default) it **transmits** a spoken "linked to" announcement on its TX frequency, and then relays the module's traffic |
+| M17 | unlink | Live: `DELETE /v1/link` with `when: idle`, then `reflector` and `module` cleared in the saved config, no restart; fallback: clears them the same way and restarts | m17-gateway goes RF only once no call is on air; no announcement (no reflector) |
 | M17 | parrot | nothing: set the radio's destination to `ECHO` (no `#`; `/ECHO` works too) | Your radio transmits; m17-gateway records and plays it back on its TX frequency, and sends nothing to the reflector ([testing with echo](quick-start-sx1255.md#testing-with-echo)) |
 
 The sources, as pinned in `upstream/`:
