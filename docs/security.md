@@ -141,10 +141,17 @@ signature nobody expected can be found there.
 1. *Settings → Environments → New environment* `image-signing`.
    *Deployment branches and tags*: *Selected branches and tags*, add the
    branch rule `main` and the tag rule `v*`. No required reviewers.
-2. In that environment, add the secrets `COSIGN_PRIVATE_KEY` (the whole
-   `cosign.key` file) and `COSIGN_PASSWORD`.
-3. Delete the repository secrets of the same names (*Settings → Secrets and
-   variables → Actions*), so no branch can read them any more.
+2. Make the pair on your own machine with `cosign generate-key-pair`
+   (it writes `cosign.key` and `cosign.pub`). Not
+   `cosign generate-key-pair github://…`: that writes repository secrets
+   only, and the private half never exists anywhere else, so it can't be
+   moved into the environment. In the environment, add the secrets
+   `COSIGN_PRIVATE_KEY` (the whole `cosign.key` file) and `COSIGN_PASSWORD`,
+   then delete `cosign.key` or keep it offline. The new `cosign.pub` goes
+   into the repo as in step 2 of *Changing the key* below.
+3. Delete any repository secrets `COSIGN_PRIVATE_KEY`, `COSIGN_PASSWORD`
+   and `COSIGN_PUBLIC_KEY` (*Settings → Secrets and variables → Actions*),
+   so no branch can read them any more.
 4. *Settings → Rules → Rulesets → New tag ruleset*: target `refs/tags/v*`
    (pattern `v*`), *Restrict creations*, *Restrict updates*, *Restrict
    deletions*, bypass list: *Repository admin*. Enforcement: active.
