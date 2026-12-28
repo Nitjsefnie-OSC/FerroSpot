@@ -16,6 +16,7 @@ Its `generated_at` is 2026-12-27T22:33:38Z (M17 191 records, URF 165). No
 request went to DVRef (decision 87). Every count below is from that copy
 unless a row says otherwise. Upstream sources were read on GitHub at the
 commits named, for facts only (clean room): no code is copied here.
+FerroSpot's own line references are to `main` at `049230bd` (2026-12-28).
 
 ## Summary
 
@@ -128,7 +129,7 @@ offer none.
 | m17-gateway, [`jancona/m17`](https://github.com/jancona/m17/tree/7dbe80e78df780b393d34ea53c17840bb2521cdf) `7dbe80e` (pinned as `upstream/m17`) | Host file lines are `NAME ADDRESS PORT`, address IPv4, IPv6 or a hostname (`inet/hostfile.go:20-24`). The configured name with its module must be a reflector name: a letter, then 5 or 6 letters, digits or `-`, within 9 characters with the module; its own doc comment gives `URF987  A` as an example (`encoding.go:13`, `122-130`; `inet/client.go:121-127`) |
 | m17-gateway, legacy reflectors | It treats "all urfd" as legacy: they forward only streams addressed to their reflector and module and support neither PARROT nor packet mode (`inet/client.go:459-465`) |
 | M17Gateway, [`g4klx/M17Gateway`](https://github.com/g4klx/M17Gateway/tree/c72b989248b14005215469aa24eccc120b46efaa) `c72b989` (not pinned here) | Names are padded or cut to 7 characters (`Reflectors.cpp:69`, `106`, `139-142`; `M17_CALLSIGN_LENGTH` 9 in `M17Defines.h:22`), so `URF018` (6) fits |
-| FerroSpot | Its own list takes a name of 6 or 7 characters, an upper-case letter first (`crates/ferrospot-config/src/own_hosts.rs:165-178`); the downloaded list, 1 to 16 upper-case letters, digits, `-` or `_` (`crates/ferrospot-config/src/m17.rs:74-78`) |
+| FerroSpot | Its own list takes a name of 6 or 7 characters, an upper-case letter first (`crates/ferrospot-config/src/own_hosts.rs:165-178`); the downloaded list, 1 to 16 upper-case letters, digits, `-` or `_` (`crates/ferrospot-config/src/m17.rs:92-98`) |
 
 All 70 M17 URF designators are 3 upper-case letters or digits, so `URF` +
 designator is 6 characters and passes every rule above. **There is no
@@ -237,8 +238,10 @@ FerroSpot does the same: `M17Hosts.txt` through `dvhostfiles` from
 `lists.m17` (`crates/ferrospot/src/reflectors/render.rs:202-210`), and the
 M17 picker from `lists.m17` only, named `M17-<designator>`
 (`crates/ferrospot-config/src/targets.rs:94-116`). Link control checks a
-name against the merged M17 list (`crates/ferrospot/src/links/m17.rs:134-157`);
-the module guard of #820 (open PR) uses the picker's modules.
+name against the merged M17 list (`target()`, `crates/ferrospot/src/links/m17.rs:194-234`);
+#820's module guard (`listed_modules()`, lines 236-250) uses the picker's
+modules, and returns no list (so refuses no module) for your own entries and
+for a reflector that lists none.
 
 ## Recommendation
 
@@ -253,7 +256,7 @@ For the generator (dvHostFileGeneration) and FerroSpot (render, picker, the
 3. **Port 17000**, because DVRef gives none and it's urfd's and urfd-ng's
    default. Keep the port overridable per reflector through the operator's own
    list (`[hostfiles.own] m17`, which already takes `URF999 urf.example.org 17000`,
-   `crates/ferrospot/src/links/tests.rs:1546`).
+   `crates/ferrospot/src/links/tests.rs:1609`).
 4. **Dedupe** by address: drop a URF whose IPv4 or IPv6 equals that of an
    mrefd record on port 17000. **mrefd wins.** Within the URF list, the first
    record for an `address:17000` wins. Log what was dropped.
@@ -285,8 +288,9 @@ For **fs-ux's #844 criteria:**
   84 of the 86 `All` modules of the M17 URFs have it.
 - The type label "URF, multi-mode" beside the name, on phone and desktop, and
   read out by a screen reader with the name.
-- The #820 guard must not refuse every module of a reflector whose list is
-  empty, and should treat a URF's list as listed rather than confirmed (#844
+- An empty module list already refuses nothing on `main`: #820's
+  `listed_modules()` returns no list for it (`crates/ferrospot/src/links/m17.rs:236-250`).
+  Still open: treat a URF's list as *listed* rather than *confirmed* (#844
   item 6, Ham-DHT, later).
 - On the Pi Zero 2 W (NFR-1) this is about 48 more entries in the picker data
   and `M17Hosts.txt` (about 240 in all): small, but the picker's search has
