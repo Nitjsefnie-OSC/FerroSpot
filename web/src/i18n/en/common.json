@@ -169,8 +169,6 @@
   "@status.problems": { "description": "Summary chip for a group of checks: how many need a look." },
   "status.reports": "The hotspot reports “{status}”. Wait a minute; if it stays, open {logs}.",
   "@status.reports": { "description": "System card, Backend row: the hotspot reports a health word other than ok. status is that raw word (not translated); logs is request.place.logs." },
-  "status.version": "Version {version}",
-  "@status.version": { "description": "The FerroSpot version the backend reports, e.g. \"Version 0.1.0\"." },
   "status.ysfLinked": "Linked to {reflector}",
   "@status.ysfLinked": { "description": "YSF linked to a reflector; reflector is its name (never translated)." },
 

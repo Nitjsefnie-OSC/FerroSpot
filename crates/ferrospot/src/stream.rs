@@ -264,7 +264,8 @@ fn unix_ms() -> u64 {
 fn health(connected: bool, power: Power, default_layout: Option<&Value>) -> Value {
     let mut v = json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::current().version,
+        "revision": crate::about::current().commit,
         "broker_connected": connected,
     });
     if let Some(p) = power.wire() {

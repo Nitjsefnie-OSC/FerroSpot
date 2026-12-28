@@ -248,5 +248,11 @@
   "system.versions.title": "Versions",
   "@system.versions.title": { "description": "System page: heading of the card with FerroSpot's version and the radio programs' versions." },
   "system.versions.unknown": "Not recorded",
-  "@system.versions.unknown": { "description": "System page, Versions: the build didn't record this program's version." }
+  "@system.versions.unknown": { "description": "System page, Versions: the build didn't record this program's version." },
+
+  "version.named": "FerroSpot {version}",
+
+  "@version.named": { "description": "The product and its version, on the About page's copy text, the health row and the connection sheet (#420). version is version.withCommit or a bare version such as \"0.1.0-dev.42\"; FerroSpot is the product name (never translated)." },
+  "version.withCommit": "{version} ({commit})",
+  "@version.withCommit": { "description": "A FerroSpot version followed by the short git commit it was built from, e.g. \"0.1.0-dev.42 (fbe8c29)\". Keep the version first; both are codes (never translated)." }
 }
