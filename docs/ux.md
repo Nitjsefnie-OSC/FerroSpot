@@ -1846,7 +1846,12 @@ the radio).
     (`aria-invalid`, the message tied to it, focus moved there) and Link
     stays enabled: *Type a reflector's name, then pick it from the matches.*,
     *M17-NOPE isn't in the M17 reflector list. Pick one from the matches.*,
-    *A module is one letter, A to Z.* The reflector and module that are
+    *A module is one letter, A to Z.* A module the reflector doesn't have
+    (by the modules `reflectors.json` lists for it; not checked for one of
+    your own, or one it lists none for) is refused by the hotspot before
+    anything is sent (#819), in the server's sentence (*M17-BYG has no
+    module B; it lists A. Nothing was changed: choose one of its
+    modules.*), so the current link stays. The reflector and module that are
     linked already (the config has them and m17-gateway reports the link)
     send nothing: *Already linked to M17-DEMO C.* A link that failed can be
     sent again.
@@ -1863,7 +1868,19 @@ the radio).
     *Link failed* for that reflector and module reported after the request
     in the row's own words (a failure of the old link meanwhile isn't the
     result); after 20 s with no report the same line as YSF, with System →
-    Logs; *Saved,
+    Logs. **Still linking (#819, live only):** when m17-gateway has started
+    the link (its `linking` report) but the reflector hasn't accepted it
+    after those 20 s, the line is *Still linking to M17-XOR A… the
+    reflector hasn't answered yet.* instead, the panel keeps following the
+    stream with no second limit (a later *Linked* or *Link failed* is the
+    result), and *Try again* (primary) and *Cancel* take the place of Link
+    and Unlink. *Cancel* unlinks; *Try again* unlinks and then links to the
+    same target, because m17-gateway ignores a link to the one it is
+    already linking to. Either button goes once pressed, so focus goes to
+    Link once the panel takes changes again (the result, or a refusal), as
+    after *Stop waiting*. A live change is saved as the startup link too,
+    without a restart (*How this works* says so). Screenshot:
+    `networks-m17-still-linking-mobile-light`. *Saved,
     but m17-gateway didn't restart. Open System to check it.* when the
     restart failed; otherwise the server's sentence. Failures are in the
     error tone, in the same polite live region; focus never moves to it.

@@ -42,7 +42,8 @@ pub const M17: &str = "M17";
 pub struct M17GatewayLink {
     /// `linking`, `relinking`, `unlinked` or `failed`.
     pub action: String,
-    /// `startup`, `established`, `timer`, `rejected` or `shutdown`.
+    /// `startup`, `established`, `timer`, `rejected`, `shutdown`, or
+    /// `remote` (a live change through the control service, #819).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// Reflector name, e.g. `M17-M17`.
@@ -101,6 +102,7 @@ impl Snapshot {
                         state: "start".into(),
                         late_entry: action == "late_entry",
                         // m17-gateway's GNSS packets aren't read as positions yet (#176).
+                        to_name: None,
                         position: None,
                     },
                     ids,
