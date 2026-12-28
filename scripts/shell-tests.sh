@@ -5,7 +5,8 @@
 # scripts/ci-changes.sh, scripts/ci-ok.sh and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
-# this repo's own img/screenshots/captured/ entries), and runs
+# this repo's own img/screenshots/captured/ entries), the auto-update
+# pre-check drop-in's command line (stub podman, #661), and runs
 # scripts/decisions.mjs --check on this repo's docs/decisions/ (#814).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
@@ -344,6 +345,101 @@ expect "quadlet's health check runs ferrospot --health-check" grep -qxF -- \
 expect "the image installs ferrospot where the health check runs it" \
 	grep -qF -- '"/out/usr/local/bin/$b"' "$root/Dockerfile"
 expect "quadlet's start waits for healthy" grep -qxF -- 'Notify=healthy' "$q"
+
+# --- deploy/podman-auto-update.service.d (#179, #661) ------------------------
+# The drop-in's ExecCondition, read the way systemd reads it (a backslash at
+# a line's end joins the next line with a space; `$$` is a `$`), runs against
+# a stub podman: `ps` lists $sb/names, and `exec <name>` exits with the code
+# in $sb/rc/<name> (0 when there is none) and logs the call.
+wait_idle_condition() {
+	sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' \
+		"$root/deploy/podman-auto-update.service.d/50-ferrospot-wait-idle.conf" |
+		sed -n "s/^ExecCondition=\/bin\/sh -c '\(.*\)'\$/\1/p" |
+		sed -e 's/\$\$/$/g' -e 's#/usr/bin/podman#podman#g'
+}
+podman_stub() {
+	mkdir -p "$sb/rc"
+	: >"$sb/names"
+	stub podman '
+case "$1" in
+ps)
+	echo "ps $*" >>"'"$sb"'/calls"
+	[ -f "'"$sb"'/ps-fails" ] && exit 125
+	cat "'"$sb"'/names" ;;
+exec)
+	echo "exec $2 ${3:-} ${4:-} ${5:-}" >>"'"$sb"'/calls"
+	if [ -f "'"$sb"'/rc/$2" ]; then exit "$(cat "'"$sb"'/rc/$2")"; fi
+	exit 0 ;;
+*) exit 2 ;;
+esac'
+}
+
+begin "wait-idle drop-in: the condition is found and is one sh command"
+cmd=$(wait_idle_condition)
+expect "found" test -n "$cmd"
+printf '%s\n' "$cmd" >"$out"
+expect "no systemd escapes left" lacks "$out" '$$'
+expect "no continuation left" lacks "$out" "\\"
+expect "lists containers by the auto-update label" has "$out" 'ps --filter label=io.containers.autoupdate'
+expect "no fixed container name" lacks "$out" 'exec ferrospot '
+
+begin "wait-idle drop-in: one idle FerroSpot lets the update run"
+podman_stub
+echo ferrospot >"$sb/names"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "asked it" has "$sb/calls" 'exec ferrospot ferrospot --wait-idle 600'
+
+begin "wait-idle drop-in: any name, and every container is asked"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "asked the first" has "$sb/calls" 'exec ferrospot-mmdvm ferrospot --wait-idle 600'
+expect "asked the second" has "$sb/calls" 'exec ferrospot-hat ferrospot --wait-idle 600'
+
+begin "wait-idle drop-in: a call on the second radio skips the run"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+echo 75 >"$sb/rc/ferrospot-hat"
+run sh -c "$(wait_idle_condition)"
+expect "exits 1 (systemd skips the run, unit not failed)" status_is 1
+expect "names the busy container" has "$out" 'ferrospot-hat: a call is still on air, so this run is skipped'
+
+begin "wait-idle drop-in: a call on the first radio stops the check there"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+echo 75 >"$sb/rc/ferrospot-mmdvm"
+run sh -c "$(wait_idle_condition)"
+expect "exits 1" status_is 1
+expect "the second isn't asked" lacks "$sb/calls" 'exec ferrospot-hat'
+
+begin "wait-idle drop-in: a container that isn't FerroSpot is passed over"
+podman_stub
+printf 'nginx\nferrospot\n' >"$sb/names"
+echo 127 >"$sb/rc/nginx"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "says nothing about it" lacks "$out" 'nginx'
+expect "still asks FerroSpot" has "$sb/calls" 'exec ferrospot ferrospot'
+
+begin "wait-idle drop-in: a failed check is logged and doesn't hold the update"
+podman_stub
+printf 'ferrospot\n' >"$sb/names"
+echo 125 >"$sb/rc/ferrospot"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "logs it with the status" has "$out" 'ferrospot: the idle check failed (exit 125), so it does not hold the update back'
+
+begin "wait-idle drop-in: no containers, or podman ps failing"
+podman_stub
+run sh -c "$(wait_idle_condition)"
+expect "none: exits 0" status_is 0
+expect "none: no exec" lacks "$sb/calls" 'exec'
+touch "$sb/ps-fails"
+run sh -c "$(wait_idle_condition)"
+expect "ps fails: exits 0" status_is 0
+expect "ps fails: logged" has "$out" 'podman ps failed, so no container was checked for a call'
 
 # --- run-when-configured ------------------------------------------------
 

@@ -203,10 +203,11 @@ host.
    so an update waits for a call on air to end (#179). The
    [quick start](quick-start.md), steps 4.3 and 8, has both drop-ins (it
    runs the timer hourly) and how rollback works. The test beds run the
-   timer more often still, with the same pre-check. The pre-check asks the
-   container named `ferrospot`: with another `ContainerName=` (two radios
-   on one host, below), change the name in your copy of the drop-in, or the
-   check fails and the update goes ahead without waiting (#661).
+   timer more often still, with the same pre-check. The pre-check asks
+   every FerroSpot container that auto-update would restart, whatever its
+   `ContainerName=` (two radios on one host, below), and logs a check that
+   fails (#661). A copy of the drop-in from before 2026-12-29 asks only the
+   container named `ferrospot`: download it again to cover other names.
 
    **Alternative: compose** (`podman compose up -d` with
    `compose.example.yaml`, or Docker). Under rootless Podman,
@@ -447,8 +448,9 @@ shield. Steps 4 to 7 then apply to each one, with these differences
 - **One quadlet file per radio,** each with its own `ContainerName=`, its
   own directories in its `Volume=` lines and only its own radio's devices
   (the USB modem's container doesn't need the shipped `/dev/ttyAMA0`).
-- **One auto-update pre-check per container name** (step 7): the shipped
-  drop-in checks only `ferrospot` (#661).
+- **One auto-update pre-check covers both** (step 7): the shipped drop-in
+  asks every container auto-update would restart, so a call on either radio
+  holds the update back (#661).
 - **Different ports:** both containers use the host's network, so each
   needs its own `FSP_LISTEN` port, `FSP_TLS_PORT` (with HTTPS) and
   `FSP_MQTT_PORT` (README, *Configuration*). Behind one reverse proxy, give
