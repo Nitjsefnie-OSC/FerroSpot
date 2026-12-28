@@ -1,7 +1,7 @@
 // The M17 link control's rules (#704, UI criteria lines 5, 10, 11 and 19).
 import { describe, expect, it } from 'vitest'
 import type { M17GatewayLink } from '../feed.ts'
-import { alreadyLinked, checkTarget, failedFor, isModule, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, splitTarget } from './m17.ts'
+import { alreadyLinked, checkTarget, failedFor, isModule, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, splitTarget, stillLinking } from './m17.ts'
 
 const LIST = ['M17-DEMO', 'M17-M17', 'M17-XOR', 'M17-USA', 'XLX-M17']
 
@@ -88,6 +88,16 @@ describe('what the stream says afterwards', () => {
     module: 'A',
     since: '2026-12-23T20:00:00Z',
     ...over,
+  })
+
+  it('is still linking while m17-gateway has started that link and the reflector has not accepted it', () => {
+    expect(stillLinking(link({ reason: 'remote' }), 'm17-xor', 'a')).toBe(true)
+    expect(stillLinking(link({ reason: 'startup' }), 'M17-XOR', 'A')).toBe(true)
+    expect(stillLinking(link({}), 'M17-XOR', 'A')).toBe(false)
+    expect(stillLinking(link({ reason: 'remote', module: 'C' }), 'M17-XOR', 'A')).toBe(false)
+    expect(stillLinking(link({ reason: 'remote', reflector: undefined, module: undefined }), 'M17-XOR', 'A')).toBe(false)
+    expect(stillLinking(link({ action: 'failed', reason: 'timer' }), 'M17-XOR', 'A')).toBe(false)
+    expect(stillLinking(undefined, 'M17-XOR', 'A')).toBe(false)
   })
 
   it('is linked once the reflector accepted that module', () => {
