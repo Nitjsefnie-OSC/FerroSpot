@@ -178,7 +178,7 @@ ARG M17_REF=unknown
 RUN export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOPROXY=off \
     GOCACHE=/tmp/go-cache GOMODCACHE=/tmp/go-mod CGO_ENABLED=0 \
  && go -C /src/m17/cmd/m17-gateway test -count=1 \
-      -run '^Test(CommandFor|OpenRTXAddresses|Echo|Info(Packet)?StaysLocal|LinkRequest|UnlinkRequest|SameLinkRequest|HostfileReload|SwitchAnnouncements|SwitchAnnouncedOnce|SwitchMidOverStaysOnOldReflector|ReplacedClientSilenced|NoLinkChangeAfterClose|PutLinkTrailingData|ControlService|ControlStaleSocket|ControlConfig|ControlOff|Ctl|MQTT(Commands|CommandNow|CommandRefusals|EmptyIgnored|AndSocketAgree|CommandsConfig|CommandsDefaultOff|CommandID|CommandNoID|CommandBadID|CommandIDOnRefusal|HandleDoesNotBlock|ConcurrentIDs)|CheckConfig|(Link)?Announcement)' . \
+      -run '^Test(CommandFor|OpenRTXAddresses|Echo|Info(Packet)?StaysLocal|LinkRequest|UnlinkRequest|SameLinkRequest|HostfileReload|SwitchAnnouncements|SwitchAnnouncedOnce|SwitchMidOverStaysOnOldReflector|ReplacedClientSilenced|NoLinkChangeAfterClose|PutLinkTrailingData|ControlService|ControlStaleSocket|ControlConfig|ControlOff|Ctl|MQTT(Commands|CommandNow|CommandRefusals|EmptyIgnored|AndSocketAgree|CommandsConfig|CommandsDefaultOff|CommandID|CommandNoID|CommandBadID|CommandIDOnRefusal|HandleDoesNotBlock|ConcurrentIDs)|CheckConfig|(Link)?Announcement|(RelayedOver|JoinedOver)CarriesStationID)' . \
  && go -C /src/m17/inet test -count=1 \
       -run '^Test(NoAnswerWhilePinged|PingWhileLinkingResendsCONN|ACKNLinksWhilePinged)$' . \
  && GOOS=linux GOARCH="${TARGETARCH}" GOARM="${TARGETVARIANT#v}" \
