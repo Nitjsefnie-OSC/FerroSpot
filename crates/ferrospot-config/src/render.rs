@@ -306,9 +306,10 @@ impl std::fmt::Debug for RenderedFile {
 /// (`run-when-configured`). The config must already be validated.
 pub fn render_all(config: &Config, rt: &Runtime) -> Result<Vec<RenderedFile>, IniError> {
     let mut files = Vec::new();
-    // m17-gateway drives the SX1255 itself; MMDVM-Host has no modem there,
-    // so it gets no file and idles.
-    if !matches!(config.modem, Modem::Sx1255(_)) {
+    // m17-gateway drives the SX1255 itself, and an MMDVM modem while M17 is
+    // on (#838): MMDVM-Host then has no modem, so it gets no file and idles.
+    // One program owns the radio at a time ([`crate::m17::modem_owner`]).
+    if !matches!(config.modem, Modem::Sx1255(_)) && !crate::m17::enabled(config) {
         files.push(RenderedFile {
             name: "MMDVM-Host.ini",
             contents: mmdvm_host_ini(config, rt)?,

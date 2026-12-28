@@ -191,9 +191,10 @@ fn sx1255_runs_m17_only_in_its_range() {
 
 #[test]
 fn m17_needs_the_sx1255_and_a_mode() {
+    // On an MMDVM modem M17 runs alone (#838, `mmdvm_tests.rs`).
     let mut mmdvm = crate::load_toml(MMDVM_EXAMPLE).unwrap();
     mmdvm.m17.enabled = true;
-    assert!(paths(&mmdvm).contains(&"m17.enabled".to_owned()));
+    assert!(paths(&mmdvm).contains(&"dmr.enabled".to_owned()));
     let mut config = example();
     config.m17 = M17::default();
     assert!(paths(&config).contains(&String::new()), "no mode enabled");
