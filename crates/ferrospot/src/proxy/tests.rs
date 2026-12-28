@@ -1411,7 +1411,6 @@ async fn every_route_is_served_under_the_mount_and_nothing_outside() {
     for path in [
         "/api/v1/auth/session",
         "/api/v1/status/stream",
-        "/",
         "/activity",
         "/ferrospotx/api/v1/health",
         "/FerroSpot/api/v1/health",
@@ -1458,6 +1457,54 @@ async fn the_mount_without_its_slash_is_redirected_to_it() {
     ];
     let res = send(&e, req("GET", "/ferrospot", PROXY, &fwd)).await;
     assert_eq!(location(&res).as_deref(), Some("/radio/ferrospot/"));
+}
+
+#[tokio::test]
+async fn the_root_is_redirected_to_the_base_and_nothing_else_is() {
+    // #542: behind a TLS-passthrough proxy, `https://host/` would otherwise
+    // be an empty 404.
+    let e = mounted("base-root");
+    let location = |res: &Response| {
+        res.headers()
+            .get(header::LOCATION)
+            .map(|l| l.to_str().unwrap().to_owned())
+    };
+    for method in ["GET", "HEAD"] {
+        let res = send(&e, req(method, "/", "127.0.0.1", &LOCAL)).await;
+        assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT, "{method}");
+        assert_eq!(location(&res).as_deref(), Some("/ferrospot/"), "{method}");
+    }
+    // A fixed target: the query, the `Host` and a forwarded host that no
+    // trusted proxy sent change nothing.
+    let res = send(&e, req("GET", "/?next=//evil.example", "127.0.0.1", &LOCAL)).await;
+    assert_eq!(location(&res).as_deref(), Some("/ferrospot/"));
+    let evil = [
+        ("host", "127.0.0.1:8080"),
+        ("x-forwarded-host", "evil.example"),
+        ("x-forwarded-prefix", "/evil"),
+    ];
+    let res = send(&e, req("GET", "/", "192.0.2.9", &evil)).await;
+    assert_eq!(location(&res).as_deref(), Some("/ferrospot/"));
+    // Through a trusted proxy with its own prefix: the browser's path, as
+    // for the mount itself.
+    let fwd = [
+        ("host", "hotspot.example.net"),
+        ("x-forwarded-prefix", "/radio"),
+    ];
+    let res = send(&e, req("GET", "/", PROXY, &fwd)).await;
+    assert_eq!(location(&res).as_deref(), Some("/radio/ferrospot/"));
+    // Other methods on the root, and other paths, stay 404.
+    for (method, path) in [
+        ("POST", "/"),
+        ("PUT", "/"),
+        ("GET", "//"),
+        ("GET", "/index.html"),
+        ("GET", "/other"),
+    ] {
+        let res = send(&e, req(method, path, "127.0.0.1", &LOCAL)).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {path}");
+        assert_eq!(location(&res), None, "{method} {path}");
+    }
 }
 
 #[tokio::test]
