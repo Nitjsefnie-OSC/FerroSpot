@@ -61,7 +61,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header};
+use axum::http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use ferrospot_config::cidr::Cidr;
@@ -727,8 +727,12 @@ pub async fn layer(
 /// policy, the metrics and the logs all see the path they see without one.
 /// The mount itself is redirected to the mount with a trailing slash, with
 /// `307`: its `Location` depends on the forwarded prefix, and unlike `308`
-/// a `307` is never cached without being told to; anything else outside it
-/// is `404`, except the health check at the root.
+/// a `307` is never cached without being told to. So is a `GET` or `HEAD`
+/// for the root, `/` (#542): behind a TLS-passthrough proxy, which can't see
+/// paths, nothing else can send a browser there. Its target is the base
+/// only, never the `Host` or the path asked for, so it can't point anywhere
+/// else, and it drops the query. Anything else outside the mount is `404`,
+/// except the health check at the root.
 pub async fn mount(mut req: Request, next: Next) -> Response {
     let resolved = Resolved::of(req.extensions());
     let mount = resolved.mount.as_str();
@@ -743,17 +747,12 @@ pub async fn mount(mut req: Request, next: Next) -> Response {
                 .uri()
                 .query()
                 .map_or_else(String::new, |q| format!("?{q}"));
-            let location = format!("{}/{query}", resolved.base);
-            return match HeaderValue::try_from(location) {
-                Ok(location) => (
-                    StatusCode::TEMPORARY_REDIRECT,
-                    [(header::LOCATION, location)],
-                )
-                    .into_response(),
-                Err(_) => StatusCode::BAD_REQUEST.into_response(), // coverage: ignore a parsed Uri's query is always a valid header value
-            };
+            return to_base(&resolved.base, &query);
         }
         _ if path == HEALTH_PATH => return next.run(req).await,
+        _ if path == "/" && matches!(*req.method(), Method::GET | Method::HEAD) => {
+            return to_base(&resolved.base, "");
+        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let rest = match req.uri().query() {
@@ -770,6 +769,18 @@ pub async fn mount(mut req: Request, next: Next) -> Response {
         Err(_) => return StatusCode::BAD_REQUEST.into_response(), // coverage: ignore the parts came from a valid Uri
     }
     next.run(req).await
+}
+
+/// A `307` to the base with a trailing slash, and `query` (`""` or `?…`).
+fn to_base(base: &str, query: &str) -> Response {
+    match HeaderValue::try_from(format!("{base}/{query}")) {
+        Ok(location) => (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(header::LOCATION, location)],
+        )
+            .into_response(),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(), // coverage: ignore the base is checked ASCII and a parsed Uri's query is a valid header value
+    }
 }
 
 /// The health check, also answered at the root under a mount.
