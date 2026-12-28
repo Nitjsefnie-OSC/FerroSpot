@@ -5,9 +5,10 @@
 //!
 //! Key names and ranges follow m17-gateway's configuration reference
 //! (`docs/m17-gateway-configuration.md` in the pinned upstream).
-//! m17-gateway has no command topic (#280), so the reflector and module are
-//! config settings: changing them re-renders this file and restarts the
-//! gateway when idle.
+//! The reflector and module are the startup link: changing them re-renders
+//! this file and restarts the gateway when idle. A live change goes through
+//! m17-gateway's control service (`[Control]`, decision 135) and is then
+//! saved here too, without the restart.
 
 use crate::hosts::StartupCheck;
 use crate::ini::{Ini, IniError};
@@ -26,6 +27,10 @@ pub const M17_HOSTS_FILE: &str = "M17Hosts.txt";
 /// m17-gateway's voice clips for link announcements and `/INFO`, from the
 /// pinned upstream. The directory must exist, or the gateway won't start.
 pub const M17_AUDIO_DIR: &str = "/usr/local/share/m17-gateway/audio";
+
+/// m17-gateway's control socket (FerroSpot's patch 0002, #819), where
+/// FerroSpot links and unlinks without restarting it.
+pub const M17_CONTROL_SOCKET: &str = "/run/m17-gateway/control.sock";
 
 /// The SX1255's range (its datasheet), which m17-gateway enforces too.
 pub const SX1255_MIN_HZ: u64 = 400_000_000;
@@ -293,6 +298,14 @@ pub fn m17_gateway_ini(config: &Config, rt: &Runtime) -> Result<Option<String>, 
     // Standard error goes to the s6 log; status and log lines to MQTT.
     ini.section("Log").set("Level", "INFO");
     crate::render::m17_mqtt_section(&mut ini, config, rt);
+    // The control service (FerroSpot's patch 0002, #819): link, relink and
+    // unlink without a restart. Every program in the container runs as the
+    // one FerroSpot user, so the socket is that user's alone (0600) and
+    // needs no group. The s6 service creates its directory.
+    ini.section("Control")
+        .set("Enable", true)
+        .set("Socket", &rt.m17_control_socket)
+        .set("Mode", "0600");
     let Modem::Sx1255(radio) = &config.modem else {
         mmdvm::modem_section(config, &mut ini);
         return ini.render().map(Some);

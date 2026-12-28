@@ -669,11 +669,12 @@ fn settings_follow_the_config() {
         None,
         "never an unchecked callsign"
     );
-    let mut off = [load(""), load(""), load("")];
+    let mut off = [load(""), load(""), load(""), load("")];
     off[0].station.cw_id.enabled = false;
     off[1].modem = Modem::Null; // nothing transmits
     off[2].mqtt = serde_json::from_str(r#"{"mode":"external","host":"broker.lan"}"#)
         .expect("an external broker"); // no remote commands
+    off[3].m17.enabled = true; // m17-gateway has the modem (#838)
     for c in off {
         assert_eq!(Settings::from_config(&c), None);
     }

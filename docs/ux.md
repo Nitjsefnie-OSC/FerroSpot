@@ -204,7 +204,7 @@ built from the [settings pages'](#settings-sub-pages) own sections and fields
 
 `/system` (#126), signed in only (decision 53), with no line under the `h1` (#575). Built: one card per section, in this order, two columns where there is room and one on a phone (no tabs: the cards are short, and one scroll shows the whole box). Each card has its own loading and error state (the plain-language request errors, with *System → Logs* as a link). Data: `GET /api/v1/system` (every 5 s while the page is visible), `/api/v1/about` (shared with the About page) and the live feed. Screenshots: `system-desktop`, `system-mobile`.
 
-1. **Services**: each managed service's run state (the same chips and words as the dashboard's Services card, #115/#122), uptime, how its last process ended (*Last ended: stopped by SIGTERM*, *exited with code 1*; nothing for a clean exit), *Restarted N times since FerroSpot started* (counted by the server's 5 s look at the status files), and a *<program> log* link that opens System → Logs filtered to it. *Restart* through the restart-when-idle gate (#323) follows in its own PR. The card's foot is one more row, *Open the logs*, to the [Logs page](#logs-page) (#28); there is no Logs card of its own (#575).
+1. **Services**: each managed service's run state (the same chips and words as the dashboard's Services card, #115/#122), uptime, how its last process ended (*Last ended: stopped by SIGTERM*, *exited with code 1*; nothing for a clean exit), *Restarted N times since FerroSpot started* (counted by the server's 5 s look at the status files), and a *<program> log* link that opens System → Logs filtered to it. A program that keeps stopping (the shared back-off has reached 30 s, #742) reads *Keeps stopping* with *Next try at {time}* first in the facts; a shorter back-off, as after one crash, still reads *Restarting*. m17-gateway waiting for a reflector its list doesn't have reads *Waiting for a reflector* and names it. *Restart* through the restart-when-idle gate (#323) follows in its own PR. The card's foot is one more row, *Open the logs*, to the [Logs page](#logs-page) (#28); there is no Logs card of its own (#575).
 2. **Versions**: FerroSpot's version and short commit (*0.1.0-dev.42 (fbe8c29)*, as on the About page), the image tag and platform, when it was built, and each G4KLX program's pinned commit (*Not recorded* when the build didn't say), with a link to the [About page](#about-page) for the update check and *Copy*.
 3. **Host files**: DMR IDs and talkgroup names (downloaded: *From radioid.net*, entries, *checked 3 h ago*) and the YSF reflectors and FCS rooms (*Comes with FerroSpot*, entries, *dated 4 d ago*). State chip in words: *Current*, *Included*, *Out of date* (DMR IDs not confirmed for 3 days, talkgroups for 14), *Download failed*, *Not downloaded yet*, *Missing*. *Update now* within the updaters' backoff (decision 12) follows in its own PR.
 4. **Resources**: FerroSpot's memory as a meter against the 40 MiB budget, its CPU in % of one core (between two reads; since the start on the first) against the Zero 2 W idle budget of 5 %, free space on `/data` as a meter, open files and uptime. That the budgets are for a Pi Zero 2 W with the whole container under 128 MiB (decision 22) is behind the (i) on the card's heading, a line under it with Help text: Detailed (#575). Each meter has the figures beside it in words, so nothing depends on the bar.
@@ -1632,12 +1632,16 @@ card. Ideas from Cygnet's m17-web dashboard, rebuilt here (#178):
 
 `/simple` (#36) is the kiosk page: the caller, big, for a 7" 800 × 480 panel
 read from 1–2 m, and for any other screen left on all day (a FerroScreen
-kiosk on HDMI, a spare tablet). It has the hero and Recent and nothing else:
-no navigation, status bar, cards, setup card or restart notice.
+kiosk on HDMI, a spare tablet). It has three parts and nothing else: no
+navigation, status bar, cards, setup card or restart notice.
 
 ![Simple view with a call on air, 800 × 480, dark](../img/screenshots/simple-active-800x480-dark.png)
 ![Simple view while idle, 800 × 480, light](../img/screenshots/simple-idle-800x480-light.png)
 
+- **Top strip**, one line: the hotspot's name on the left (the station
+  callsign once the feed carries it, #684), the clock in the
+  [display settings](#display-settings)' style, and the connection pill in
+  the [status bar](#status-bar)'s words (*Live*, *Stale*, *Offline*).
 - **Hero** (`SimpleNow`), plain content on the page surface:
   - *On air:* the **RX** or **TX** tag with its dot and the mode tag; the
     callsign, the biggest thing on the screen (72 px or more at 800 × 480,
@@ -1671,8 +1675,7 @@ nothing, and a long press selects no text. To leave, change the address.
 The [duck](#easter-eggs) never shows here, even when *Show the duck* is on
 or the URL asks for it.
 
-**Screen readers.** A hidden `h1` led by the hotspot's name (*ferro-pi5:
-simple view*; the station callsign once the feed carries it, #684); the hero is a
+**Screen readers.** A hidden `h1` (*ferro-pi5: simple view*); the hero is a
 region named *On air* or *Last heard*; Recent is a region holding a list,
 each row read as one phrase (*N0CALL, DMR slot 2, TG 312752, 46 seconds
 ago*). New calls are announced only by the app's
@@ -1683,10 +1686,9 @@ timer is in none.
 anonymous view on, or a signed-in browser. The demo serves the page with
 its simulated calls.
 
-Not built yet (#36): the top strip (station, clock and the connection
-pill), the lost-contact state beyond the line above, the burn-in shift, and
-a demo switch for the idle and empty states. Not tried on a real panel yet
-(NFR-10).
+Not built yet (#36 part B): the frozen look of a call when contact is
+lost beyond the line above, the burn-in shift, a demo switch for the idle
+and empty states. Not tried on a real panel yet (NFR-10).
 
 ## Program your radio
 
@@ -1849,7 +1851,12 @@ the radio).
     (`aria-invalid`, the message tied to it, focus moved there) and Link
     stays enabled: *Type a reflector's name, then pick it from the matches.*,
     *M17-NOPE isn't in the M17 reflector list. Pick one from the matches.*,
-    *A module is one letter, A to Z.* The reflector and module that are
+    *A module is one letter, A to Z.* A module the reflector doesn't have
+    (by the modules `reflectors.json` lists for it; not checked for one of
+    your own, or one it lists none for) is refused by the hotspot before
+    anything is sent (#819), in the server's sentence (*M17-BYG has no
+    module B; it lists A. Nothing was changed: choose one of its
+    modules.*), so the current link stays. The reflector and module that are
     linked already (the config has them and m17-gateway reports the link)
     send nothing: *Already linked to M17-DEMO C.* A link that failed can be
     sent again.
@@ -1866,7 +1873,19 @@ the radio).
     *Link failed* for that reflector and module reported after the request
     in the row's own words (a failure of the old link meanwhile isn't the
     result); after 20 s with no report the same line as YSF, with System →
-    Logs; *Saved,
+    Logs. **Still linking (#819, live only):** when m17-gateway has started
+    the link (its `linking` report) but the reflector hasn't accepted it
+    after those 20 s, the line is *Still linking to M17-XOR A… the
+    reflector hasn't answered yet.* instead, the panel keeps following the
+    stream with no second limit (a later *Linked* or *Link failed* is the
+    result), and *Try again* (primary) and *Cancel* take the place of Link
+    and Unlink. *Cancel* unlinks; *Try again* unlinks and then links to the
+    same target, because m17-gateway ignores a link to the one it is
+    already linking to. Either button goes once pressed, so focus goes to
+    Link once the panel takes changes again (the result, or a refusal), as
+    after *Stop waiting*. A live change is saved as the startup link too,
+    without a restart (*How this works* says so). Screenshot:
+    `networks-m17-still-linking-mobile-light`. *Saved,
     but m17-gateway didn't restart. Open System to check it.* when the
     restart failed; otherwise the server's sentence. Failures are in the
     error tone, in the same polite live region; focus never moves to it.

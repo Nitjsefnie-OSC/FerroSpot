@@ -53,6 +53,14 @@ if [ -f "$ini" ]; then
 		done
 		return 1
 	}
+	# The control service's socket directory (#819): systemd's
+	# RuntimeDirectory doesn't exist in a container, and m17-gateway runs
+	# without the service when the directory is missing. Only the FerroSpot
+	# user, which every program here runs as, may open it.
+	sock=$(ini_key Control Socket)
+	if [ -n "$sock" ]; then
+		mkdir -p "${sock%/*}" && chmod 0700 "${sock%/*}"
+	fi
 	# While it waits, ./reflector-wait (in the service directory) names the
 	# reflector, so the dashboard shows "Waiting for a reflector"
 	# (supervise.rs); backoff-finish removes it if the wait is stopped.

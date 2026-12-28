@@ -601,6 +601,16 @@ m17_go
 expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
 expect "says nothing" lacks "$out" "isn't in"
 
+begin "m17-gateway run script: makes the control socket's directory, private (#819)"
+s=$(m17_run)
+m17_linked M17-M17
+printf '\n[Control]\nEnable=true\nSocket=%s\nMode=0600\n' "$sb/run/m17-gateway/control.sock" \
+	>>"$sb/run/rendered/m17-gateway.ini"
+m17_go
+expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
+expect "the directory exists" [ -d "$sb/run/m17-gateway" ]
+expect "only the FerroSpot user may open it" mode_is "$sb/run/m17-gateway" "drwx------"
+
 begin "m17-gateway run script: RF only (no reflector) isn't checked"
 s=$(m17_run)
 m17_linked ""
