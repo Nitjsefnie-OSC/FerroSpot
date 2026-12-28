@@ -16,7 +16,7 @@
 # source while the pin is stale (an upstream bump not yet published).
 # G4KLX_FROM=source compiles the submodules here instead (local/dev builds).
 ARG G4KLX_FROM=prebuilt
-ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:c6353358275c12a8995e8af7@sha256:4aa034f8ae9f7f3572679f86fc77e5d6c53369505e95cb3805542f58d531e932
+ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:914034636dc506c23b7cad86@sha256:1685029e2f8341c0f644aca8862e4899a120a06279b389bdc1aab390b41cd6e7
 
 FROM --platform=$BUILDPLATFORM docker.io/tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 

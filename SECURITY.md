@@ -41,8 +41,13 @@ other than loopback unless `FSP_ALLOW_UNAUTHENTICATED_NETWORK=1` is set (see
 above); with the override it starts and logs a warning. Besides the login,
 two checks guard the API from web pages in a browser:
 
-- a `Host` allowlist against DNS rebinding: loopback names, the listen address
-  and the names in `FSP_ALLOWED_HOSTS`;
+- a `Host` allowlist against DNS rebinding: loopback names, the listen
+  address, the hotspot's own host name with `<name>.local`, and the names in
+  `FSP_ALLOWED_HOSTS`. The own name is the one the host itself reports,
+  never one a request brings along, and it counts on the listen port only. A
+  rebinding attack re-points the attacker's own domain, so it can't make a
+  browser send that name. If the name can't be read, nothing extra is
+  allowed (see docs/decisions.md);
 - `Origin` and `Sec-Fetch-Site` checks that refuse cross-site requests to
   `/api/*`.
 

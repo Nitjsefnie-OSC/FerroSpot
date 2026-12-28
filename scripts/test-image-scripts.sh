@@ -175,9 +175,12 @@ expect_fail "scan: usage error" "$here/image-scan.sh" "$tmp/bin/grype" < /dev/nu
 # A fixture repo with stub git (submodule status), curl (GHCR) and gh
 # (attestation verify).
 fx="$tmp/g4klx"
-mkdir -p "$fx/container/oled" "$fx/bin"
+mkdir -p "$fx/container/oled" "$fx/container/m17/patches" "$fx/bin"
 printf '#!/bin/sh\necho build\n' > "$fx/container/build-g4klx.sh"
 printf 'int shim;\n' > "$fx/container/oled/shim.c"
+printf 'module m17\n' > "$fx/container/m17/go.mod"
+printf '+ patched\n' > "$fx/container/m17/patches/0001.patch"
+printf '# m17\n' > "$fx/container/m17/README.md"
 printf '[submodule "upstream/MMDVMHost"]\n' > "$fx/.gitmodules"
 write_dockerfile() {
 	cat > "$fx/Dockerfile" <<EOF
@@ -245,6 +248,16 @@ printf '# changed\n' >> "$fx/container/build-g4klx.sh"; hash_differs "build-g4kl
 printf '#!/bin/sh\necho build\n' > "$fx/container/build-g4klx.sh"; hash_same "restoring build-g4klx.sh"
 printf 'int more;\n' > "$fx/container/oled/new.c"; hash_differs "a new oled file"
 rm -f "$fx/container/oled/new.c"
+# container/m17: its build files count, its documents don't (#708).
+printf '+ more\n' >> "$fx/container/m17/patches/0001.patch"; hash_differs "an m17 patch"
+printf '+ patched\n' > "$fx/container/m17/patches/0001.patch"; hash_same "restoring the m17 patch"
+printf '+ new\n' > "$fx/container/m17/patches/0002.patch"; hash_differs "a new m17 patch"
+rm -f "$fx/container/m17/patches/0002.patch"
+printf 'go 1.27\n' >> "$fx/container/m17/go.mod"; hash_differs "m17's go.mod"
+printf 'module m17\n' > "$fx/container/m17/go.mod"
+printf 'More words.\n' >> "$fx/container/m17/README.md"; hash_same "a README edit"
+printf '# notes\n' > "$fx/container/m17/patches/NOTES.md"; hash_same "a new Markdown file"
+rm -f "$fx/container/m17/patches/NOTES.md"
 write_dockerfile ghcr.io/gx1400/ferrospot-g4klx:unpublished clang-19; hash_differs "a build package"
 write_dockerfile ghcr.io/gx1400/ferrospot-g4klx:other; hash_same "the pin line"
 sed 's/# a comment/# another comment/; s/npm ci/npm install/' "$fx/Dockerfile" > "$tmp/df" && cat "$tmp/df" > "$fx/Dockerfile"

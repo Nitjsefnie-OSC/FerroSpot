@@ -808,9 +808,11 @@ async fn sign_ins_past_the_hash_queue_are_answered_busy() {
         })
         .collect();
     // One hashes, the rest of the queue waits, and the others are refused
-    // while those are still held.
-    until("the refusals", || {
+    // while those are still held. The admitted sign-in takes its queue place
+    // before the refusals, but may reach the hash after them: wait for both.
+    until("the refusals and the held hash", || {
         tasks.iter().filter(|h| h.is_finished()).count() == n - MAX_HASH_QUEUE
+            && gate.get() == (1, 1, 1)
     })
     .await;
     assert_eq!(gate.get(), (1, 1, 1));
