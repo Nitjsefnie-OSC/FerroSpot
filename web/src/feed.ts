@@ -167,11 +167,14 @@ export interface Capability {
   status: string
   /** Protocol 1 firmware lists no modes: MMDVM-Host's assumption. */
   assumed?: boolean
+  /** Where a `supported` that isn't from a mode list comes from:
+   * `firmware_version` for M17 named in the firmware's version (#838). */
+  from?: string
   /** `unsupported_by_modem`: `mmdvm` (with firmware and protocol when known) or `sx1255`. */
   radio?: string
   firmware?: string
   protocol?: number
-  /** `unsupported_by_software`: what is missing, e.g. `p25_gateway` or `m17_on_mmdvm`. */
+  /** `unsupported_by_software`: what is missing, e.g. `p25_gateway` or `m17_radio`. */
   needs?: string
 }
 
@@ -249,6 +252,9 @@ export interface StationSettings {
   /** The configured modem: `serial` or `null`. */
   modem: string
   modem_port?: string
+  /** The service that owns the radio (#838): `m17-gateway` while M17 runs,
+   * else `mmdvm-host`. Absent from an older server. */
+  modem_owner?: string
   dmr?: DmrSettings
   /** D-Star's callsign and module while D-Star is on (#633): RPT1 is the
    * callsign padded to 7, then the module. */
@@ -314,6 +320,8 @@ export interface Heartbeat {
   server_ms: number
   /** FerroSpot version on the hotspot. */
   version: string
+  /** The commit it was built from, when the build said (#420). */
+  revision?: string
 }
 
 /** The server's per-minute counter (`history.minutes` of a snapshot, #146):

@@ -633,7 +633,9 @@ describe('live link control (#819)', () => {
     press('Try again')
     await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'failed'))
     expect(posts).toHaveLength(2)
-    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+    // Focus moves in an effect after the failed phase is committed; this test
+    // ends on a fetch, not a rerender, so wait for it rather than race it.
+    await waitFor(() => expect(screen.getByTestId('link-m17-link')).toHaveFocus())
   })
 
   it('still gives up when m17-gateway never started the link', async () => {

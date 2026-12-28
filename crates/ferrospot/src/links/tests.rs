@@ -18,6 +18,8 @@ use crate::auth::{Auth, LocalAccounts, PasswordParams};
 use crate::feed::coverage_tests::{FakeBroker, Seen, wait_for};
 use crate::feed::{BrokerTarget, Feed};
 
+mod m17_probe;
+
 const PW: &str = "correct horse battery";
 
 const HOSTS: &str = r#"{"reflectors": [
@@ -56,11 +58,16 @@ impl Bed {
     /// A signed-in admin, `config` on disk, the host files in place, and the
     /// feed not connected.
     async fn new(tag: &str, config: &str) -> Self {
-        Self::with_idle(tag, config, crate::apply::idle::Policy::default()).await
+        Self::with(tag, config, |_| {}).await
     }
 
     /// [`Bed::new`], with the router waiting for idle by `idle`.
     async fn with_idle(tag: &str, config: &str, idle: crate::apply::idle::Policy) -> Self {
+        Self::with(tag, config, move |s| s.idle = idle).await
+    }
+
+    /// [`Self::new`], with `tweak` run on the router's state first.
+    async fn with(tag: &str, config: &str, tweak: impl FnOnce(&mut crate::app::State)) -> Self {
         // Never `BrandMeister`'s real API: a closed local port unless the
         // test serves one.
         let config = &if config.contains("brandmeister_api") {
@@ -90,7 +97,7 @@ impl Bed {
             rx,
             Arc::clone(&auth),
         );
-        state.idle = idle;
+        tweak(&mut state);
         let idle_waits = Arc::clone(&state.idle_waits);
         let feed = Arc::clone(&state.feed);
         let key_reports = state.bm_key.report.subscribe();
