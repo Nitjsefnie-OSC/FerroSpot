@@ -531,7 +531,10 @@ of them, so a name with several addresses can't reach it through another),
 nothing is sent and the result is `linked`. While that reflector's address
 can't be known (M17Hosts.txt can't be read, its name is in neither list, or
 m17-gateway's message names no reflector), nothing is sent anywhere and the
-result is `link_unknown`. The
+result is `link_unknown`. The typed name and the current link's name are
+looked up at the same time, both within the 5 s, so a slow answer for one
+doesn't eat the handshake's time; if the current link's lookup hasn't come
+back by the deadline, nothing is sent and the result is `timeout` (#860). The
 answer is `200` `{"result"}`, one of `ok` (with the round trip in `ms`),
 `refused` (`NACK`, which carries no reason), `timeout` (no answer, or no
 route), `closed` (ICMP port unreachable, seen as `ECONNREFUSED` on the
