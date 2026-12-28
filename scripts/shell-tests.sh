@@ -508,6 +508,32 @@ for missing in spi gpio snd; do
 	expect "does not start it" lacks "$out" "rwc-stub"
 done
 
+# M17 alone on an MMDVM modem (#838): only its serial port is needed.
+m17_mmdvm_ini() {
+	printf '[MQTT]\nHost=127.0.0.1\nPort=1883\n\n[Modem]\nType=mmdvm\nProtocol=uart\nPort=%s\n' "$1" \
+		>"$sb/run/rendered/m17-gateway.ini"
+}
+
+begin "m17-gateway run script: an MMDVM modem with its port starts"
+s=$(m17_run)
+rm -f "$sb/dev/spidev0.0" "$sb/dev/gpiochip0"
+rmdir "$sb/dev/snd"
+: >"$sb/dev/ttyAMA0"
+m17_mmdvm_ini "$sb/dev/ttyAMA0"
+run env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s"
+expect "exits 0" status_is 0
+expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
+expect "does not sleep" lacks "$out" "sleep-stub"
+
+begin "m17-gateway run script: an MMDVM modem without its port idles"
+s=$(m17_run)
+m17_mmdvm_ini "$sb/dev/ttyACM9"
+run env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s"
+expect "exits 0" status_is 0
+expect "says why" has "$out" "cannot use the modem's serial port $sb/dev/ttyACM9"
+expect "sleeps instead of crash-looping" has "$out" "sleep-stub infinity"
+expect "does not start it" lacks "$out" "rwc-stub"
+
 # An unlisted reflector (#742): m17-gateway would exit at once and s6 restart
 # it every 2 s. m17_linked <name> [override file]: the INI linked to <name>,
 # with $sb/hosts as its host file.

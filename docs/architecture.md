@@ -38,7 +38,7 @@ yet; see [requirements](requirements.md) for status and the
 | Mosquitto | image package | Embedded broker; only the internal account `fsp-internal` may publish, others read. The display's account `fsp-display` (decision 28) may also publish, but only `mmdvm-display/log`, `mmdvm-display/json`, `mmdvm-info/command` and `mmdvm-host/display-in` (a Nextion on the modem's header, decision 43), and reads only the four topics MMDVM-Display subscribes to. m17-gateway's account `fsp-m17` (decision 51) may publish only `m17-gateway/#` and reads nothing. The broker also publishes its own log to `$SYS/broker/log/<level>` (`log_dest topic`), which only the internal account reads, for the Logs page (#28). See README "MQTT". |
 | Display info | `crates/ferrospot/src/info.rs` | Answers MMDVM-Display's requests on `mmdvm-info/command` with the JSON G4KLX MMDVM-Info would publish on `mmdvm-info/json` (decision 28): `Addresses` (the default route's interface and its IPv4/IPv6 address, found with an unconnected-UDP `connect`, so a `podman0` bridge is never shown) followed by `CPU` (temperature, clock, load from `/sys` and `/proc`), and `Config MMDVM-Host` / `Config DMRGateway` with only the keys MMDVM-Display reads from the rendered INI files (callsign, ID, duplex, frequencies, mode `Enable` flags, location), never a password or `Options`. Its own MQTT connection on the feed's broker target; publishes nothing unless asked. |
 | Bundled host files | `.github/workflows/image.yml`, `hostfiles/`, `rootfs/usr/local/lib/ferrospot/seed-hostfiles` | The image workflow bundles the `hostfiles-data` branch of [dvHostFileGeneration](https://github.com/gx1400/dvHostFileGeneration) (the DVRef generator and public site, split out of this repo; decision 14) into `/usr/share/ferrospot/hostfiles/`: `YSFHosts.json`, `P25Hosts.json`, `NXDNHosts.json`, `M17Hosts.txt`, `reflectors.json`, `reflectors.schema.json`, `manifest.json`, `ATTRIBUTION.txt`, `GENERATED_AT` (the site's `index.html`, `_headers` and `robots.txt` are left out). Hotspots never fetch from that branch or the site. |
-| s6 services | `rootfs/etc/s6-overlay/s6-rc.d/` | `dstargateway` (decision 79, [dstar.md](dstar.md)) runs `ferrospot --dstar-hosts` to write its host files, then DStarGateway via `run-when-configured`. Its stdout goes through an s6-rc pipeline to `dstargateway-log` (s6-log), which copies each line to the container log and keeps the newest in memory for FerroSpot's D-Star poller (#634); `mqtt-secret-init` also creates `/data/secrets/dstar-remote.pass` for its loopback remote control. Oneshot `mqtt-secret-init` creates `/data/secrets/mqtt-internal.pass`, the password of the broker's internal account, `/data/secrets/mqtt-display.pass`, the display account's, and `/data/secrets/mqtt-m17.pass`, m17-gateway's, if there are none. Oneshot `render-config` runs after it and renders the files into memory. Then `mosquitto` starts. It reports ready to s6 (`notification-fd` 3, #477) once its port listens, through `mosquitto-ready`, so the services after it don't log a refused first connection. Fail-safe: after 10 s without a listener it reports ready anyway with one warning, and an idle broker (external mode, no memory for its files), a run-script error or a restart after the broker exited reports ready at once, so a broken broker never holds the dashboard back. `ferrospot`, `mmdvm-host`, `dmrgateway`, `ysfgateway`, `ferrospot-sim` depend on it, and so does `mmdvm-display`, which idles until `[display]` renders `MMDVM-Display.ini`, and `m17-gateway`, which idles until an SX1255 radio with `[m17]` on renders `m17-gateway.ini` (and while the shield's SPI, GPIO or sound devices aren't in the container, saying which). Oneshot `hostfiles-seed` (before `ysfgateway`) copies the bundled snapshot to `/data/hostfiles` when that has none or an older one. |
+| s6 services | `rootfs/etc/s6-overlay/s6-rc.d/` | `dstargateway` (decision 79, [dstar.md](dstar.md)) runs `ferrospot --dstar-hosts` to write its host files, then DStarGateway via `run-when-configured`. Its stdout goes through an s6-rc pipeline to `dstargateway-log` (s6-log), which copies each line to the container log and keeps the newest in memory for FerroSpot's D-Star poller (#634); `mqtt-secret-init` also creates `/data/secrets/dstar-remote.pass` for its loopback remote control. Oneshot `mqtt-secret-init` creates `/data/secrets/mqtt-internal.pass`, the password of the broker's internal account, `/data/secrets/mqtt-display.pass`, the display account's, and `/data/secrets/mqtt-m17.pass`, m17-gateway's, if there are none. Oneshot `render-config` runs after it and renders the files into memory. Then `mosquitto` starts. It reports ready to s6 (`notification-fd` 3, #477) once its port listens, through `mosquitto-ready`, so the services after it don't log a refused first connection. Fail-safe: after 10 s without a listener it reports ready anyway with one warning, and an idle broker (external mode, no memory for its files), a run-script error or a restart after the broker exited reports ready at once, so a broken broker never holds the dashboard back. `ferrospot`, `mmdvm-host`, `dmrgateway`, `ysfgateway`, `ferrospot-sim` depend on it, and so does `mmdvm-display`, which idles until `[display]` renders `MMDVM-Display.ini`, and `m17-gateway`, which idles until `[m17]` on (the SX1255, or an MMDVM modem with M17 alone, decision 137) renders `m17-gateway.ini` (and while the shield's SPI, GPIO or sound devices, or the modem's serial port, aren't in the container, saying which). Oneshot `hostfiles-seed` (before `ysfgateway`) copies the bundled snapshot to `/data/hostfiles` when that has none or an older one. |
 
 ## API (current)
 
@@ -439,7 +439,7 @@ port stays the same):
 An applied `PUT` carries these warnings in its answer as `warnings`.
 
 What never changes at run time stays in the config's own validation: DMR and
-YSF on the SX1255, M17 on anything else.
+YSF on the SX1255, M17 with another mode on an MMDVM modem (decision 137).
 
 ### Link control
 
@@ -1278,6 +1278,18 @@ systemd starts at boot, and `compose.example.yaml`).
   alone (DMR and YSF off). It reports over MQTT on `m17-gateway/json` and
   `m17-gateway/state/#`. Container devices: `/dev/spidev0.0`,
   `/dev/gpiochip0`, `/dev/snd`. Packaging in #16, the feed in #275.
+- **M17 alone on an MMDVM modem** (decision 137, #838, example
+  `examples/m17-mmdvm.toml`): `kind = "serial"` with `[m17] enabled = true`
+  and DMR, YSF and D-Star off renders only `m17-gateway.ini`, with
+  `[Modem] Type=mmdvm`, `Protocol=uart`, the port and speed, and the values
+  MMDVM-Host's `[Modem]` gets (`TXInvert=true`, `TXDelay=100`, levels 50,
+  `RFLevel=100`); `[Radio]` has the frequencies with the calibration offsets
+  added, `FrequencyCorr=0` (m17-gateway requires it, and one value can't
+  carry separate RX and TX offsets) and `Duplex` (golden file
+  `tests/golden/m17-gateway-mmdvm.ini`).
+  MMDVM-Host and the other gateways idle. The run script checks the serial
+  port instead of the SX1255's devices. No CW ID is sent while M17 has the
+  modem, and the config warns about it.
 - **SX1255 / IQ via MMDVM-IQ (later, #277)**: MMDVM-IQ runs the MMDVM firmware
   as a host process and talks to MMDVM-Host over UDP; hardware access through
   SoapySDR. It would bring DMR/YSF to the same shield, but its Soapy driver
