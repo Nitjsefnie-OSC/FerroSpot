@@ -83,7 +83,10 @@ and URF517 share a designator with an mrefd record at another address.
 
 One conflict the data can't resolve: URFTRK and URFTUR have the same
 address, and so do M17-TRK (port 17000) and M17-TUR (port 17001). One
-address and port can serve one reflector only.
+address and port can serve one reflector only. It has no effect on the list
+today: both URFs drop out against M17-TRK on 17000, and no two of the 48 URFs
+to add share an address (fs-analyst's check on #845, snapshot of
+2026-12-28T07:05:29Z, which also counts 192 mrefd records against 191 here).
 
 The 14 non-M17 URFs at an mrefd address (007, 025, 026, 079, 091, 177, 247,
 744, 820, 914, JSS, NC4, NCV, YAI) may be a separate mrefd on the same host
@@ -202,12 +205,12 @@ named; no code copied.
 |---|---|---|---|---|---|
 | **M17 project hostfiles**, [`M17-Project/hostfiles`](https://github.com/M17-Project/hostfiles) `8ae14d0` (2026-12-27) | DVRef v2 API with a token, every 4 hours, served on GitHub Pages; "Before November 2026 these files mirrored hostfiles.refcheck.radio" (`README.md`) | Yes: "URFD reflectors with `M17` in `enabled_modes`", 70 today, the same count as ours; also Vexillium (VEX) servers | `URF` + designator, port 17000 because "DVRef does not publish the URFD M17 port" (`scripts/build_hostfiles.py:24`) | **No:** only VEX is deduped by IP and port (`README.md`, `build_hostfiles.py:110`). `M17-018` and `URF018` both list `189.44.229.62 17000` | Text file: none. JSON: DVRef's records with a `source` field (`urfd`, ...) |
 | **RefCheck.Radio** (W0CHP), <https://hostfiles.refcheck.radio/> | DVRef; "auto-generated every ~30 minutes" | Yes: its `M17Hosts.txt` of 2026-08-05, shipped in m17-gateway (`cmd/m17-gateway/packaging/M17Hosts.txt`), has 94 `M17-` and 16 `URF` lines | `URFxxx`, port 17000 on all 16 | Not checked | Text: none |
-| **WPSD** | **Unverified.** RefCheck says it is not for "software like WPSD, Pi-Star, Droidstar" at scale, new sign-ups are closed, and the M17 project says it shuts down on 2027-01-01 | Unverified | | | |
+| **WPSD** | **Partly verified.** Its manual says the device takes a daily master file listing "every reflector/master that DVRef or its own network publishes" (<https://manual.wpsd.radio/advanced/hostfiles/>), and its example custom M17 name is `M17-XXX` (<https://manual.wpsd.radio/modes/m17/>). Whether URFs are in its M17 file isn't said. RefCheck says it is not for "software like WPSD, Pi-Star, Droidstar" at scale, new sign-ups are closed, and the M17 project says it shuts down on 2027-01-01 | Unverified | | | |
 | **Pi-Star**, `HostFilesUpdate.sh` in [`AndyTaylorTweet/Pi-Star_Binaries_sbin`](https://github.com/AndyTaylorTweet/Pi-Star_Binaries_sbin/blob/3c736123b2b789595047fe5c6536c0e4fa9cc20c/HostFilesUpdate.sh) `3c73612` | `http://www.pistar.uk/downloads/M17_Hosts.txt` (line 119), whose header names DVRef's `mrefd` endpoint as its source | **No:** 191 `M17-` lines, no URF (read 2026-12-27) | `M17-xxx`, the DNS name where listed, tab-separated | n/a | None; a local `/root/M17Hosts.txt` is appended (lines 173-175) |
 | **M17Gateway** (g4klx) | `M17HostsUpdate.sh` downloads RefCheck's `M17Hosts.txt` (line 41) | Whatever RefCheck lists | 7-character names | n/a | None |
 | **m17-gateway** (jancona) | Ships a copy of RefCheck's file (above); FerroSpot replaces it with its own | Yes, in the shipped copy | `URFxxx` accepted | n/a | None in the file |
 | **make-m17-host-file** (n7tae), [`n7tae/ham-dht-tools`](https://github.com/n7tae/ham-dht-tools) `977e5d9` | A JSON host file (its README's example: the M17 project's `M17Hosts.json`) merged with what reflectors publish on Ham-DHT (`README.md:59-69`) | Yes: mspot's copy (January 2026, from RefCheck's JSON) has 132 `M17-` and 68 `URF` lines, 27 of the URFs from Ham-DHT | `URFxxx`; port per reflector: URF718 and URFBAT on **17017** from Ham-DHT | Not stated | Per reflector: configured modules and "special" modules (encrypted for M17, "fully transcoded" for URF), and the version for Ham-DHT entries |
-| **QSO One** | **Unverified.** No source found: no search tool was available, and we read nothing about the app itself | Unverified | | | |
+| **QSO One** | **Partly verified.** The App Store listing names URF under D-STAR (<https://apps.apple.com/us/app/qso-one/id6826741189>); the M17 features page mentions a "reflector directory" with no source (<https://qso1.net/features>) | Unverified for M17 | | | |
 
 The usual practice is to add M17 URFs as `URFxxx` on 17000 without
 deduping. The M17 project's file is DVRef-based, needs a token and has
@@ -298,7 +301,8 @@ For **fs-ux's #844 criteria:**
    entry (mrefd wins, as proposed) and show "URF, multi-mode" on it, or keep
    the plain M17 label?
 3. **Conflicting records** like URFTRK/URFTUR and M17-TRK/M17-TUR at one
-   address: first wins and log, or leave both out?
+   address: first wins and log, or leave both out? No effect on today's
+   data (see Counts), so this only sets the rule for the future.
 4. **Ham-DHT** as a second source for URF ports, modules and versions (and
    perhaps urfd-ng): a separate issue under #844 item 6?
 5. **VEX** (Vexillium) servers, which the M17 project lists from DVRef: in
