@@ -55,7 +55,7 @@ and physical care.
 | Link tests (#786, `links/m17_probe.rs`) | a signed-in caller (A1 with a password, A3 with link control) using the test to reach machines only the hotspot can, to flood a host, or to knock the running link off by connecting the same callsign again | `POST /api/v1/links/m17/test` sends one M17 `CONN` (then `DISC`) with the station's callsign, from a UDP socket of its own, after the Host files input checks. The address is resolved once and only an address that passed is sent to, never the name again. Each address is held to #741's classifier through the probe's `Reach`, which has no "any": public only, or with `[links] allow_local = true` (decision 134, default off) private and carrier NAT addresses too. Loopback, link-local, metadata and reserved addresses are refused either way, and so is any address of this machine's own, found by trying to bind to it. The reflector m17-gateway is linked to is never sent to (`linked`), by name, port and every address it resolves to; while that link's address can't be known (M17Hosts.txt unreadable, a linked name in neither list, or a `link` message naming no reflector), nothing is sent anywhere (`link_unknown`). One test per 5 s per account (the owner, before an account exists), at most 5 s each. Every test is logged as `ferrospot::audit` with the account, address, port, module and result | the test's `CONN` reaches a public reflector under the owner's callsign: the rig test plan on the PR, and Derek's go before merge |
 | Backup imports (#493 to #501, in progress) | zip bombs, path tricks, secrets in the report | the upload is checked from the zip's directory before anything is inflated: size, entry count, per-file and total size, expansion ratio, names, links, encryption, nested archives; each file is then inflated in memory, never past its listed size, and checked against its listed size and checksum; nothing is written to disk; exactly one adapter must recognise the backup from the file names inside it (`import/archive.rs`, `import/adapter.rs`, #497) | the preview and the confirmation: SR-13 is an acceptance line of #498 and #501 |
 | Container and s6 | escape, more rights than needed | non-root, read-only root, all capabilities dropped, `no-new-privileges`, tmpfs for rendered secrets; the optional SX1255 HAT bind (#751) mounts the host's `/proc/device-tree` read-only at `/run/device-tree`, which shows the whole device tree (the Pi's serial number, model, kernel command line in `chosen/bootargs`), all world-readable on the host; FerroSpot reads only the five `hat/` files, and the parent is bound because a board without an EEPROM has no `hat/` and a missing bind source stops the container | `GroupAdd=keep-groups` passes all the host user's groups: use the dedicated account from host preparation |
-| Image and updates (A7) | a bad image on every hotspot | pinned bases and actions, cargo-deny, npm audit, gitleaks, an image scan, provenance attestation, review and CI before merge | the hotspot verifies nothing and follows `:main` (#568) |
+| Image and updates (A7) | a bad image on every hotspot | pinned bases and actions, cargo-deny, npm audit, gitleaks, an image scan, provenance attestation, review and CI before merge; every published digest is signed with the project key and by the workflow's identity, and a hotspot with the signing policy installed refuses an image without the key's signature (decision 126, [the image signing key](#the-image-signing-key)) | the policy is an install-time step, so a hotspot without it verifies nothing; a signature says who built the image, not that it is good; every hotspot still follows `:main` until the release channel exists (#568) |
 
 ## Security requirements
 
@@ -78,11 +78,59 @@ that closes it.
 | SR-12 | Downloads use HTTPS by default with size, time and redirect limits; nothing in a downloaded file becomes a command, a path or markup. | FR-10, NFR-3, NFR-4 | Met for the fetcher, with the address policy of decision 121 for the DMR ID and talkgroup sources (a config from before it keeps any address until `allow_local` is set) and of decision 122 for the reflector source, whose download has the limits and the format check of decision 123, renders the gateway files under the limits of decisions 124 and 138 and runs on the schedule of decision 133 (at most hourly per URL); the other renderers to be checked |
 | SR-13 | An imported backup is unpacked in memory with limits on size, entry count and expansion ratio, writes no path taken from the archive, treats every password in it as a secret (masked in the report and the preview), and applies nothing before a signed-in user confirms. | FR-12a | Partly built: the limits, the refused entries and unpacking in memory with no file written (`import/archive.rs`, `import/adapter.rs`, `tests/import_archive.rs`, #497). Not built: masking and confirming (#498, #501) |
 | SR-14 | The container runs as non-root with a read-only root, no capabilities and only the devices it needs. | NFR-2, decision 1 | Met |
-| SR-15 | Dependencies and build inputs are pinned and scanned, and the image a hotspot runs is verified and promoted on purpose. | NFR-6, decisions 47, 94 | Pinning and scanning met; verifying and promoting: #568 |
+| SR-15 | Dependencies and build inputs are pinned and scanned, and the image a hotspot runs is verified and promoted on purpose. | NFR-6, decisions 47, 94 | Pinning, scanning and signing met (verifying is the host's install-time step, host prep *Signed images*); promoting: #568 |
 | SR-16 | Anything that changes what transmits needs a session (later a ⚠ scope), is validated on the server and is recorded; station ID doesn't depend on the web UI being open. | FR-19, FR-20, decisions 40, 92, 97 | Mostly met: no audit log before #183; a crash loop stops the CW ID timer (see SR-10) |
 | SR-17 | Viewers get the owner's position only as precisely as `[gps] location_precision` allows (default the 6-character locator), and showing it exactly is the owner's explicit choice; signed-in users get all of it. Metrics and logs carry no callers' callsigns or IDs beyond what the dashboard shows. | decisions 61, 67 | Met |
 | SR-18 | One-time codes (the setup code, later recovery and screen pairing) never reach a log or stream that someone with fewer rights can read. | decision 37 | Met for the setup code. Acceptance line of #204 and #244 |
 | SR-19 | A screen key does what the Screen preset lists and nothing else: it never creates accounts or keys, never reads or changes a secret, never changes a setting (RF settings included), never downloads or restores a backup, never flashes firmware and never holds a ⚠ scope. It is issued when an admin approves a pairing, it always expires (a renewal can't change its scopes or source limit), it can be revoked at once, and what it does is audited under the screen's name. A key paired from the same box (the pairing request came from loopback) only works from loopback source addresses by default; for a remote screen, a source address limit is offered when the admin approves it. | decision 33, FerroScreen #4 | Open: #244 (needs #183) |
+
+## The image signing key
+
+`image.yml` signs every digest it publishes (each platform image and the
+index) twice, after the scan and before any tag moves (decision 126):
+
+- **With the project key,** a cosign key pair (ECDSA P-256). The private
+  half and its password are the repository's Actions secrets
+  `COSIGN_PRIVATE_KEY` and `COSIGN_PASSWORD`, created by the maintainer and
+  used only by the publish job, which runs only from `main` and `v*` tags.
+  The public half is `deploy/signing/cosign.pub`, and
+  `deploy/signing/policy.json` carries the same key for Podman on the
+  hotspot ([host prep, *Signed images*](host-prep.md#signed-images)).
+  `scripts/test-image-scripts.sh` fails if the two differ.
+- **Keyless,** with the workflow run's own identity, recorded in sigstore's
+  public log. Podman's policy can't match that identity (it is a URI, and
+  `policy.json` accepts an email only), so the hotspot checks the key; the
+  keyless signature is the record of which workflow, at which ref, built a
+  digest, and the publish job checks it with `cosign verify`.
+
+The publish job then pulls every digest with Podman under the shipped policy
+files and tags only if all of them are accepted.
+`scripts/test-image-signing.sh` (job *Image signing test*) runs the same
+scripts on every pull request that touches them, against a local registry
+with a throwaway key, and shows an unsigned image and one signed with
+another key refused. cosign stays on 2.x: Podman can't read the bundle
+format cosign 3 writes.
+
+**What the key is worth.** Whoever holds the private key and its password,
+and can push to the package, can publish an image that hotspots with the
+policy accept. A workflow change that reads the secret is the way to it, so
+changes under `.github/workflows/` are the maintainer's to merge. Signatures
+made with the key are also written to the public log, so a signature nobody
+expected can be found there.
+
+**Changing the key** (planned, or because it may have leaked; maintainer
+only):
+
+1. Make a new pair (`cosign generate-key-pair`) and replace the two secrets.
+2. In one PR, replace `deploy/signing/cosign.pub` and the `keyData` in
+   `policy.json` (`base64 -w0 deploy/signing/cosign.pub`), and add an
+   [upgrade note](upgrade-notes.md): every hotspot with the policy must
+   download the new `policy.json` by hand. Until it does, it refuses the
+   newer images and stays on the one it has, so a rotation fails closed.
+   This is the one manual step the design accepts (NFR-12): a hotspot that
+   followed a key change by itself would trust whoever changed it.
+3. After a leak, also check the log for signatures since the suspected date
+   and name the images hotspots should not run.
 
 ## How findings are tracked
 

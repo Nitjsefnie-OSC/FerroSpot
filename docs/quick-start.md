@@ -368,6 +368,27 @@ printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* *:20:00\nRandomizedDelaySec=300\n
   > ~/.config/systemd/user/podman-auto-update.timer.d/hourly.conf
 ```
 
+#### Only accept images the project signed
+
+The image decides what your station transmits, and auto-update runs
+whatever the tag points to. The project's build signs every image it
+publishes (decision 126). These two files make Podman check that signature
+on every pull for this account (the first start, an update, a pinned tag)
+and refuse an image without it:
+
+```sh
+mkdir -p ~/.config/containers/registries.d
+curl -fsSL -o ~/.config/containers/policy.json \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/policy.json
+curl -fsSL -o ~/.config/containers/registries.d/ferrospot.yaml \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/registries.d/ferrospot.yaml
+podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
+```
+
+Other images this account pulls are accepted as before. What the files do,
+what a refused update looks like and what happens when the project's key
+changes: [host prep, *Signed images*](host-prep.md#signed-images).
+
 An update restarts the container, which cuts off a call on air. To have
 each run wait for the call to end first (at most 10 minutes; if it goes on
 longer, that run is skipped and the next one tries again), add FerroSpot's

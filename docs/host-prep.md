@@ -208,6 +208,10 @@ host.
    on one host, below), change the name in your copy of the drop-in, or the
    check fails and the update goes ahead without waiting (#661).
 
+   **Signed images:** before you turn the timer on, make Podman refuse an
+   image the project didn't sign: [*Signed images*](#signed-images) below
+   (two files, once per account).
+
    **Alternative: compose** (`podman compose up -d` with
    `compose.example.yaml`, or Docker). Under rootless Podman,
    `restart: unless-stopped` does **not** bring the container back after a
@@ -750,6 +754,66 @@ The cost on the hotspot is small: one TCP connection, about one `TPV` and one
 `SKY` line (each under 2 KB of JSON) a second, and only the latest of each is
 kept. The browser draws the optional Satellites card; the server sends the
 page an update at most every 5 s.
+
+## Signed images
+
+The image has the modem and the host's network, and with auto-update on
+(step 7) the hotspot runs whatever `ghcr.io/gx1400/ferrospot:main` points
+to. The project's build workflow signs every image it publishes with the
+project's key (decision 126, #568); the public half is
+[`deploy/signing/cosign.pub`](../deploy/signing/cosign.pub). Two files tell
+Podman to check that signature and to refuse an image without it, so a
+stolen registry login or a wrong push can't put an image on your radio.
+Install them once, as the `ferrospot` user (`sudo -iu ferrospot`):
+
+```sh
+mkdir -p ~/.config/containers/registries.d
+curl -fsSL -o ~/.config/containers/policy.json \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/policy.json
+curl -fsSL -o ~/.config/containers/registries.d/ferrospot.yaml \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/registries.d/ferrospot.yaml
+podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
+```
+
+- [`policy.json`](../deploy/signing/policy.json) requires a signature by
+  the project's key for `ghcr.io/gx1400/ferrospot` and accepts every other
+  image, as Podman does without it. It takes the place of
+  `/etc/containers/policy.json` for this account only. If the account
+  already has its own `policy.json`, copy the `ghcr.io/gx1400/ferrospot`
+  entry into it instead of replacing the file.
+- [`registries.d/ferrospot.yaml`](../deploy/signing/registries.d/ferrospot.yaml)
+  tells Podman to look for the signature next to the image in the registry.
+  Without it, every image counts as unsigned and is refused.
+- The check runs on every pull: the first start, each `podman auto-update`
+  and a pinned tag or digest. It doesn't look again at an image already on
+  the disk.
+- **A refused image** shows in the pull's error and in `sudo journalctl
+  _SYSTEMD_USER_UNIT=podman-auto-update.service` as `Source image rejected:
+  A signature was required, but no signature exists` (or `signature
+  verification failed` for a signature by another key). Nothing is
+  replaced: the container keeps running the image it has. Please report it
+  ([SECURITY.md](../SECURITY.md)).
+- **Images published before signing began** (#568, late December 2026)
+  carry no signature, so an older `sha-` tag can't be pinned with the policy in
+  place. To go back that far, move `policy.json` away for that one pull.
+- **If the project's key changes,** the [upgrade notes](upgrade-notes.md)
+  say so. Until you download the new `policy.json` (the same command), the
+  hotspot refuses newer images and stays on the one it has.
+- This is an install-time step. An install without it keeps working as
+  before and checks nothing. A Docker setup isn't covered: Docker doesn't
+  read these files.
+
+You can check a signature by hand on any machine with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+2.x, against the key or against the workflow that built it (the second
+signature each image carries, recorded in sigstore's public log):
+
+```sh
+cosign verify --key deploy/signing/cosign.pub ghcr.io/gx1400/ferrospot:main
+cosign verify ghcr.io/gx1400/ferrospot:main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/gx1400/FerroSpot/.github/workflows/image.yml@refs/heads/main
+```
 
 ## Later phases
 
