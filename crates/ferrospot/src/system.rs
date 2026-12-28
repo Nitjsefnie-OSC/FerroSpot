@@ -91,6 +91,9 @@ pub struct Service {
     /// the first one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_restart: Option<crate::app::restart::Last>,
+    /// A back-off's next try, or the reflector m17-gateway waits for (#742).
+    #[serde(flatten)]
+    pub pause: crate::supervise::Pause,
 }
 
 /// Space on the filesystem that holds `/data`.
@@ -276,6 +279,7 @@ pub fn services(
                 last_exit: status.and_then(|st| Exit::from_wstat(st.wstat)),
                 restarts: restarts.get(s.name).copied().unwrap_or_default(),
                 last_restart: None,
+                pause: s.pause,
             }
         })
         .collect()
@@ -359,4 +363,4 @@ pub async fn sample(services: Arc<dyn crate::apply::Services>, every: Duration) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

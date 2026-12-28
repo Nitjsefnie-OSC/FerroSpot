@@ -1,0 +1,42 @@
+# FerroSpot example configuration: M17 on an MMDVM modem (#838).
+# Copy to /config/ferrospot.toml and edit. Schema: GET /api/v1/config/schema
+#
+# M17 runs on its own here: m17-gateway takes the modem, and MMDVM-Host
+# with DMR, YSF and D-Star stops while it does. Turning M17 off and DMR or
+# YSF back on gives the modem back to MMDVM-Host. Which one has the modem
+# follows this file, not what the hotspot hears: one serial port can't be
+# shared.
+
+[station]
+callsign = "N0CALL"
+dmr_id = 1234567
+duplex = false
+
+# MMDVM-Host sends the CW ID, so none is sent while M17 has the modem. M17
+# sends the callsign in every transmission.
+[station.cw_id]
+enabled = false
+
+[modem]
+kind = "serial"
+port = "/dev/ttyAMA0"
+speed = 115200
+
+[rf]
+rx_frequency_hz = 433450000
+tx_frequency_hz = 433450000
+# Needed for M17 on an MMDVM modem: m17-gateway doesn't check the
+# frequencies there, so FerroSpot's band check does.
+region = "itu2"
+
+[dmr]
+enabled = false
+
+[ysf]
+enabled = false
+
+[m17]
+enabled = true
+# callsign = "N0CALL H"         # default: station.callsign
+# reflector = "M17-M17"         # a name from M17Hosts.txt; none = RF only
+# module = "A"

@@ -1,7 +1,7 @@
 gateway: answer plain ECHO and INFO as gateway commands
 
-FerroSpot patch for jancona/m17 at 7dbe80e78df780b393d34ea53c17840bb2521cdf
-(v0.11.7); see container/m17/README.md and FerroSpot's docs/decisions.md
+FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
+(v0.12.3); see container/m17/README.md and FerroSpot's docs/decisions.md
 (the M17 ECHO and INFO row). Apply with: patch -p1 --fuzz=0
 
 - ECHO and INFO as plain base-40 text are commands next to /ECHO, #ECHO,
@@ -15,10 +15,10 @@ FerroSpot patch for jancona/m17 at 7dbe80e78df780b393d34ea53c17840bb2521cdf
 - An echo whose recording has no last frame is played back with one.
 
 diff --git a/cmd/m17-gateway/audio.go b/cmd/m17-gateway/audio.go
-index b92dddc..1e2f8d5 100644
+index f69687c..3b6eca5 100644
 --- a/cmd/m17-gateway/audio.go
 +++ b/cmd/m17-gateway/audio.go
-@@ -219,6 +219,14 @@ func (g *Gateway) playEcho(recording []m17.StreamDatagram) error {
+@@ -211,6 +211,14 @@ func (g *Gateway) playEcho(recording []m17.StreamDatagram) error {
  		lsf.CalcCRC()
  		sd.LSF = &lsf
  		sd.StreamID = sid
@@ -35,7 +35,7 @@ index b92dddc..1e2f8d5 100644
  			defer func() { end(sent) }()
 diff --git a/cmd/m17-gateway/commands.go b/cmd/m17-gateway/commands.go
 new file mode 100644
-index 0000000..f653fb5
+index 0000000..9c3d8a2
 --- /dev/null
 +++ b/cmd/m17-gateway/commands.go
 @@ -0,0 +1,37 @@
@@ -78,7 +78,7 @@ index 0000000..f653fb5
 +}
 diff --git a/cmd/m17-gateway/commands_test.go b/cmd/m17-gateway/commands_test.go
 new file mode 100644
-index 0000000..5e72c17
+index 0000000..e356b9f
 --- /dev/null
 +++ b/cmd/m17-gateway/commands_test.go
 @@ -0,0 +1,315 @@
@@ -398,10 +398,10 @@ index 0000000..5e72c17
 +	}
 +}
 diff --git a/cmd/m17-gateway/gateway.go b/cmd/m17-gateway/gateway.go
-index 5c05a4a..abe751d 100644
+index 3014d0e..5f406db 100644
 --- a/cmd/m17-gateway/gateway.go
 +++ b/cmd/m17-gateway/gateway.go
-@@ -747,12 +747,12 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
+@@ -736,11 +736,11 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
  		g.report().voiceStart("rf", &lsf, false, ber)
  		g.rfLength = streamLength{}
  		g.report().gnss("rf", &lsf)
@@ -409,15 +409,14 @@ index 5c05a4a..abe751d 100644
 -		case "/ECHO", "#ECHO":
 +		switch commandFor(lsf.Dst) {
 +		case echoCommand:
- 			log.Printf("[DEBUG] receivedRFLSF() Echo")
  			g.setState(Echo)
  			g.echoStreamStart()
 -		case "/INFO", "#INFO":
 +		case infoCommand:
- 			log.Printf("[DEBUG] receivedRFLSF() Info")
  			g.setState(LocalCommand)
  		default:
-@@ -841,8 +841,7 @@ func (g *Gateway) receivedRFStreamEOT(lsf m17.LSF, sid, fn uint16, ber float64)
+ 			// Decided once per stream, so that the probe finishing
+@@ -826,8 +826,7 @@ func (g *Gateway) receivedRFStreamEOT(lsf m17.LSF, sid, fn uint16, ber float64)
  	case Echo:
  		g.echoStreamEnd()
  	case LocalCommand:
@@ -427,7 +426,7 @@ index 5c05a4a..abe751d 100644
  			msg := g.infoMessage()
  			g.speak(func() error { return g.playMessage(msg...) })
  		}
-@@ -874,11 +873,11 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
+@@ -850,10 +849,10 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
  	}
  	g.report().gnss("rf", &lsf)
  	g.report().packet("rf", &lsf, &p, ber)
@@ -435,10 +434,9 @@ index 5c05a4a..abe751d 100644
 -	case "/ECHO", "#ECHO":
 +	switch commandFor(lsf.Dst) {
 +	case echoCommand:
- 		log.Printf("[DEBUG] receivedRFPacket() Echo")
  		go g.echoPacket(p)
 -	case "/INFO", "#INFO":
 +	case infoCommand:
- 		log.Printf("[DEBUG] receivedRFPacket() Info")
  		go g.infoPacket(p)
  	default:
+ 		if g.inetClient != nil && g.inetClient.Legacy() {

@@ -1,0 +1,88 @@
+#!/bin/sh
+# Shared s6 `finish` of the radio services (#742): each service's finish
+# script execs this. s6-supervise runs it in the service directory after
+# `run` exits: $1 is the exit code (256 if a signal killed it), $2 the signal.
+#
+# Without it s6 starts `run` again a second later, so a program that exits
+# at start on a config error (m17-gateway with an unknown reflector, a modem
+# port that's gone) restarts every ~2 s for ever, and a radio is set up
+# again each time. Instead, an exit that s6 didn't ask for records a
+# back-off in ./backoff, one line `<exits in a row> <delay s> <next try,
+# Unix s>`; the next run waits until then (backoff-wait) and the dashboard
+# shows it (supervise.rs). The delay starts at BASE seconds and doubles up
+# to MAX; once the program has run STABLE seconds, the next exit starts
+# from BASE again.
+#
+# A stop or restart from s6 (s6-svc -d or -r: a config apply, the System
+# page's Restart, the container stopping) clears the back-off, so the
+# program starts again at once. The exit status alone can't show it: the
+# radio programs catch TERM and exit 0, as DStarGateway also does on a bad
+# configuration. So backoff-wait stays the program's parent, and exits 143
+# (130 for INT) only when s6 asked for the stop; otherwise it passes on the
+# program's own status, and 128 + n means signal n killed the program. A
+# wrapper that run execs instead (sleep infinity, a wait in the run script)
+# gets the TERM itself: s6 passes 256 and the signal.
+#
+# Usage: backoff-finish <exit code> <signal>
+set -u
+
+BASE=2
+MAX=300
+STABLE=60
+
+state=backoff
+name=${PWD##*/}
+# m17-gateway's wait for a listed reflector ends with its run script.
+rm -f -- reflector-wait
+
+# 143, 130 and 129: backoff-wait, or a wrapper such as wait-for-dns, that
+# caught the TERM, INT or HUP and exited for it.
+case "${1:-0}:${2:-0}" in
+256:15 | 256:9 | 256:2 | 256:1 | 143:* | 130:* | 129:*)
+	rm -f -- "$state"
+	exit 0
+	;;
+esac
+
+# num <word>: a plain decimal number (no sign, no leading zero, which the
+# shell would read as octal).
+num() {
+	case $1 in
+	'' | *[!0-9]* | 0?*) return 1 ;;
+	esac
+}
+
+now=$(date +%s)
+fails=0
+delay=0
+next=0
+if [ -f "$state" ] && read -r f d n <"$state" && num "$f" && num "$d" && num "$n"; then
+	fails=$f
+	delay=$d
+	next=$n
+fi
+# It ran a while since the last wait ended: this exit is a new problem.
+if [ "$now" -ge $((next + STABLE)) ]; then
+	fails=0
+	delay=0
+fi
+fails=$((fails + 1))
+if [ "$delay" -lt "$BASE" ]; then
+	delay=$BASE
+else
+	delay=$((delay * 2))
+fi
+[ "$delay" -le "$MAX" ] || delay=$MAX
+next=$((now + delay))
+
+if [ "$1" = 256 ]; then
+	how="killed by signal $2"
+elif [ "$1" -gt 128 ] && [ "$1" -lt 160 ]; then
+	# backoff-wait passes on a program that a signal killed as 128 + n.
+	how="killed by signal $(($1 - 128))"
+else
+	how="exit status $1"
+fi
+echo "$name: stopped ($how); starting again in $delay s" >&2
+printf '%s %s %s\n' "$fails" "$delay" "$next" >"$state.new" && mv -f -- "$state.new" "$state"
+exit 0
