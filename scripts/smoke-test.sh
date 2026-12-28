@@ -85,6 +85,27 @@ code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: rebind.example:80' "http
 [ "$code" = 403 ] || fail "foreign Host header not rejected (HTTP ${code})"
 echo "ok: foreign Host header rejected"
 
+# Decision 127: the hotspot's own name and <name>.local pass the Host check
+# with nothing in FSP_ALLOWED_HOSTS. That is only safe when the name the
+# server reads is this machine's, so check that too: with host networking the
+# container must report the host's name, not one of its own.
+own=$(tr '[:upper:]' '[:lower:]' </proc/sys/kernel/hostname)
+inside=$("$engine" exec "$name" cat /proc/sys/kernel/hostname | tr '[:upper:]' '[:lower:]')
+[ "$inside" = "$own" ] ||
+	fail "the host name inside the container is '${inside}', not this machine's '${own}'"
+own_hosts="$own"
+case "$own" in
+*.*) ;;
+*) own_hosts="$own ${own}.local" ;;
+esac
+for h in $own_hosts; do
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: ${h}:${port}" "http://127.0.0.1:${port}/api/v1/health")
+	[ "$code" = 200 ] || fail "own host name ${h} not accepted (HTTP ${code})"
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' -H "Host: not-${own}.local:${port}" "http://127.0.0.1:${port}/api/v1/health")
+[ "$code" = 403 ] || fail "another .local name not rejected (HTTP ${code})"
+echo "ok: own host name (${own_hosts}) accepted, another .local name rejected"
+
 curl -fsS "http://127.0.0.1:${port}/" | grep -q '<div id="root">' || fail "web UI not served"
 echo "ok: web UI"
 

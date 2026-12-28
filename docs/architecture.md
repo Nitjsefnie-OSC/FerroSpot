@@ -1015,6 +1015,23 @@ What this means for deployments and clients:
   its scheme. Add the public name to
   `FSP_ALLOWED_HOSTS`, or set `[web] public_url` (`FSP_PUBLIC_URL`), whose
   host is accepted.
+- **The hotspot's own name** (decision 127, #444, `host/own_name.rs`): the
+  `Host` check allows the host's name and `<name>.local` on the listen port
+  without a setting, and `FSP_ALLOWED_HOSTS` adds to them. The name is read
+  once at start from `/proc/sys/kernel/hostname`, the source the self-signed
+  certificate and `/api/v1/status` use. With host networking (the quadlet
+  and the compose example) that is the host's own name, not the
+  container's: Podman 6.2 shares the host's UTS namespace there and refuses
+  `--hostname`, and `scripts/smoke-test.sh` compares the name inside the
+  running image with the machine's and requests both forms. Nothing extra
+  is allowed when the name can't be read or isn't a valid host name, when it
+  is `localhost`, when it looks like a container ID (12 or 64 hex digits,
+  the name a container gets without host networking), or when its last
+  label is a number (a browser reads that as an address). A name with dots
+  (`pi.example.org`) is allowed as it is, without a `.local` form. A renamed
+  host is picked up at the next start. The 403 page and the IP address are
+  unchanged: an address still has to be in `FSP_ALLOWED_HOSTS`, unless it is
+  the listen address.
 - **IPv6 addresses** in `FSP_ALLOWED_HOSTS` need brackets: `[2001:db8::1]` or
   `[2001:db8::1]:8080`. An entry without them is ignored with a warning.
 - **Clients that write config** must send `Content-Type: application/toml`, e.g.
