@@ -14,7 +14,8 @@
 //! refused whatever the setting. The datagrams go from a socket of the
 //! test's own to the address that passed, never to a name, and never to the
 //! reflector m17-gateway is linked to now: the same callsign connecting
-//! again might end that link.
+//! again might end that link. While that reflector's address can't be
+//! known (no name, or a name in neither list), nothing goes anywhere.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -113,6 +114,10 @@ pub enum Kind {
     NeverAllowed,
     /// The reflector m17-gateway is linked to now: nothing was sent.
     Linked,
+    /// m17-gateway is linked, or may be, to a reflector whose address isn't
+    /// known (no name in its message, or a name in neither list): nothing
+    /// was sent, since the test might reach it.
+    LinkUnknown,
     /// The last test was less than [`EVERY`] ago.
     TooSoon,
 }
@@ -348,18 +353,42 @@ fn listed_as(list: &[M17Reflector], typed: &str, port: u16, resolved: &[IpAddr])
         .map(|r| r.name.clone())
 }
 
-/// The name of the reflector m17-gateway is linked to, or trying to link
-/// to: its latest `link` message's, unless that says it unlinked; before
-/// any message, the configured `[m17] reflector` while M17 is on.
-pub(super) fn linked_name(link: Option<&M17GatewayLink>, config: &Config) -> Option<String> {
+/// What m17-gateway is linked to, or trying to link to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Linked {
+    /// Nothing: it said it unlinked, or, before any message, M17 is off or
+    /// has no reflector.
+    Nothing,
+    /// The reflector of this name.
+    To(String),
+    /// A link whose reflector it didn't name.
+    Unnamed,
+}
+
+/// What m17-gateway is linked to: its latest `link` message's reflector,
+/// unless that says it unlinked; before any message, the configured
+/// `[m17] reflector` while M17 is on.
+pub(super) fn linked(link: Option<&M17GatewayLink>, config: &Config) -> Linked {
     match link {
-        Some(l) if l.action == "unlinked" => None,
-        Some(l) => l.reflector.clone(),
+        Some(l) if l.action == "unlinked" => Linked::Nothing,
+        Some(l) => l.reflector.clone().map_or(Linked::Unnamed, Linked::To),
         None => config
             .m17
             .reflector
             .clone()
-            .filter(|_| m17::enabled(config)),
+            .filter(|_| m17::enabled(config))
+            .map_or(Linked::Nothing, Linked::To),
+    }
+}
+
+/// The host-file entry of what m17-gateway is linked to, `Ok(None)` for no
+/// link, or `Err(())` when there is a link (or may be) whose entry isn't in
+/// `list`, so no test may go anywhere: it might reach that link.
+fn current_entry(linked: Linked, list: &[M17Reflector]) -> Result<Option<&M17Reflector>, ()> {
+    match linked {
+        Linked::Nothing => Ok(None),
+        Linked::To(name) => list.iter().find(|r| r.name == name).map(Some).ok_or(()),
+        Linked::Unnamed => Err(()),
     }
 }
 
@@ -454,24 +483,34 @@ pub async fn test(
     }
     let downloaded =
         std::fs::read_to_string(state.paths.hostfiles_dir.join(m17::M17_HOSTS_FILE)).ok();
+    // An unreadable list leaves your own entries out too: then a link can't
+    // be looked up, and no test goes (below).
     let list = m17_hosts(&config.hostfiles.own.m17, downloaded.as_deref()).unwrap_or_default();
     let link = state.feed.snapshot().m17_gateway;
-    let current =
-        linked_name(link.as_ref(), &config).and_then(|name| list.iter().find(|r| r.name == name));
     let tests = &state.m17_tests;
-    let outcome = probe(Probe {
-        host: &address,
-        port,
-        callsign,
-        module,
-        reach: tests.reach(config.links.allow_local),
-        current,
-        wait: tests.wait,
-    })
-    .await;
+    let outcome = match current_entry(linked(link.as_ref(), &config), &list) {
+        Ok(current) => {
+            probe(Probe {
+                host: &address,
+                port,
+                callsign,
+                module,
+                reach: tests.reach(config.links.allow_local),
+                current,
+                wait: tests.wait,
+            })
+            .await
+        }
+        Err(()) => Outcome {
+            kind: Kind::LinkUnknown,
+            ms: None,
+            resolved: Vec::new(),
+        },
+    };
     let listed = listed_as(&list, &address, port, &outcome.resolved);
+    let account = if user.is_empty() { "the owner" } else { &user };
     let audit = format!(
-        "link test: m17 {address} port {port} module {}: {:?}",
+        "link test by {account}: m17 {address} port {port} module {}: {:?}",
         module as char, outcome.kind
     );
     tracing::info!(target: "ferrospot::audit", "{audit}");
