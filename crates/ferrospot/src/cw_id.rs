@@ -171,9 +171,12 @@ impl Settings {
     /// takes remote commands only there, decision 11).
     pub fn from_config(config: &Config) -> Option<Self> {
         let cw = &config.station.cw_id;
+        // MMDVM-Host sends the ID, and it doesn't run while M17 has the
+        // modem (#838).
         if !cw.enabled
             || !matches!(config.modem, Modem::Serial { .. })
             || !matches!(config.mqtt, Mqtt::Embedded)
+            || ferrospot_config::m17::mmdvm::on_mmdvm(config)
         {
             return None;
         }

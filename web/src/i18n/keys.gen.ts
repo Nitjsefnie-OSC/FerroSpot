@@ -1339,6 +1339,10 @@ export interface Messages {
   'system.restart.stillBusyAny': { name: string | number }
   'system.restart.waiting': { modes: string | number }
   'system.restart.waitingAny': Record<never, never>
+  'system.service.keepsStopping': Record<never, never>
+  'system.service.nextTry': { time: string | number }
+  'system.service.waitReflector': Record<never, never>
+  'system.service.waitReflectorDetail': { reflector: string | number }
   'system.services.lastExit': { how: string | number }
   'system.services.log': { name: string | number }
   'system.services.restarts': { n: number }

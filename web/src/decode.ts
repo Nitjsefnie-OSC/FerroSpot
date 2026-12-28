@@ -10,6 +10,7 @@ import type {
   ConfigWarning,
   Health,
   RunState,
+  ServicePause,
   ServiceState,
   ServicesReply,
 } from './api.ts'
@@ -332,6 +333,7 @@ export const MAX_CAPABILITIES = 16
 const capabilityDecoder = object<Capability>({
   status: oneOf(['supported', 'unsupported_by_modem', 'unsupported_by_software', 'unknown']),
   assumed: optional(bool),
+  from: optional(text()),
   radio: optional(text()),
   firmware: optional(text()),
   protocol: optional(count),
@@ -382,6 +384,7 @@ const stationDecoder = object<StationSettings>({
   dmr_id: count,
   modem: text(),
   modem_port: optional(text()),
+  modem_owner: optional(text()),
   dmr: optional(dmrSettingsDecoder),
   dstar: optional(dstarStationDecoder),
   lookup: stationLookup,
@@ -527,6 +530,8 @@ export const RUN_STATES: readonly RunState[] = [
   'waiting_for_config',
   'off',
   'waiting_for_network',
+  'backing_off',
+  'waiting_for_reflector',
   'restarting',
   'stopping',
   'stopped',
@@ -538,12 +543,22 @@ export const RUN_STATES: readonly RunState[] = [
  * list breaks the contract and is rejected. */
 export const MAX_SERVICE_STATES = 7
 
+/** A back-off's next try and delay, or the reflector m17-gateway waits for
+ * (#742); each absent unless that state is on. The name is at most 32
+ * characters, as the server passes it on. */
+export const PAUSE: Schema<ServicePause> = {
+  next_try: optional(count),
+  delay_secs: optional(count),
+  reflector: optional(text(32)),
+}
+
 /** `GET /api/v1/services` (#115): `name` and `state` always, `for_secs` (a
  * whole number of seconds) only when the supervisor's timestamp is known. */
 const serviceStateDecoder = object<ServiceState>({
   name: text(),
   state: oneOf(RUN_STATES),
   for_secs: optional(count),
+  ...PAUSE,
 })
 
 const servicesDecoder = object<ServicesReply>({
@@ -555,7 +570,7 @@ export const decodeServices = (v: unknown): ServicesReply => servicesDecoder(v, 
 /** One service in the stream's `services.run` (`services_now` in
  * `stream.rs`, #146): `since`, when it last went up or down, is Unix
  * seconds rounded down to 10 s, `null` when unknown. */
-export interface StreamServiceRun {
+export interface StreamServiceRun extends ServicePause {
   name: string
   state: RunState
   since?: number
@@ -565,6 +580,7 @@ const streamRunDecoder = object<StreamServiceRun>({
   name: text(),
   state: oneOf(RUN_STATES),
   since: optional(count),
+  ...PAUSE,
 })
 
 /** `run` of a `snapshot`'s `services` or of a `service` event. */

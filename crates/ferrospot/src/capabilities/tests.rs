@@ -62,22 +62,15 @@ fn protocol_1_modes_are_supported_as_mmdvm_host_assumes_them() {
     let info = hs_protocol_1();
     let caps = all(Radio::Mmdvm(Some(&info)));
     for mode in ["D-Star", "DMR", "YSF"] {
-        assert_eq!(
-            caps[mode],
-            Capability::Supported { assumed: true },
-            "{mode}"
-        );
+        assert_eq!(caps[mode], Capability::supported(true), "{mode}");
     }
     assert_eq!(
         json_of(&caps["DMR"]),
         json!({"status": "supported", "assumed": true})
     );
-    // M17 isn't in the pinned MMDVM-Host; P25, NXDN and POCSAG have no
-    // gateway in the image, whatever the firmware says.
-    assert_eq!(
-        json_of(&caps["M17"]),
-        json!({"status": "unsupported_by_software", "needs": "m17_on_mmdvm"})
-    );
+    // Its version doesn't name M17, and there are no bits (#838); P25, NXDN
+    // and POCSAG have no gateway in the image, whatever the firmware says.
+    assert_eq!(caps["M17"], Capability::Unknown);
     assert_eq!(
         caps["P25"],
         Capability::UnsupportedBySoftware {
@@ -104,20 +97,15 @@ fn protocol_2_modes_are_what_the_firmware_reports() {
     let full = full_protocol_2();
     for mode in ["D-Star", "DMR", "YSF"] {
         let cap = of(Radio::Mmdvm(Some(&full)), mode);
-        assert_eq!(cap, Capability::Supported { assumed: false }, "{mode}");
+        assert_eq!(cap, Capability::supported(false), "{mode}");
         assert_eq!(json_of(&cap), json!({"status": "supported"}));
     }
-    // Firmware with M17 bits wouldn't help: the host has no M17.
-    assert_eq!(
-        of(Radio::Mmdvm(Some(&full)), "M17"),
-        Capability::UnsupportedBySoftware {
-            needs: "m17_on_mmdvm"
-        }
-    );
+    // MMDVM-Host doesn't pass the firmware's M17 bit on (#838).
+    assert_eq!(of(Radio::Mmdvm(Some(&full)), "M17"), Capability::Unknown);
     let hs = hs_protocol_2_no_dstar();
     assert_eq!(
         of(Radio::Mmdvm(Some(&hs)), "DMR"),
-        Capability::Supported { assumed: false }
+        Capability::supported(false)
     );
     assert_eq!(
         json_of(&of(Radio::Mmdvm(Some(&hs)), "D-Star")),
@@ -130,7 +118,7 @@ fn protocol_2_modes_are_what_the_firmware_reports() {
 #[test]
 fn the_sx1255_runs_m17_only() {
     let caps = all(Radio::Sx1255);
-    assert_eq!(caps["M17"], Capability::Supported { assumed: false });
+    assert_eq!(caps["M17"], Capability::supported(false));
     for mode in ["D-Star", "DMR", "YSF"] {
         assert_eq!(
             json_of(&caps[mode]),
@@ -150,17 +138,95 @@ fn the_sx1255_runs_m17_only() {
 fn the_null_modem_does_every_mmdvm_mode() {
     let caps = all(Radio::Null);
     for mode in ["D-Star", "DMR", "YSF"] {
-        assert_eq!(
-            caps[mode],
-            Capability::Supported { assumed: false },
-            "{mode}"
-        );
+        assert_eq!(caps[mode], Capability::supported(false), "{mode}");
     }
     assert_eq!(
         caps["M17"],
+        Capability::UnsupportedBySoftware { needs: "m17_radio" }
+    );
+}
+
+/// While m17-gateway has the modem (#838), its report lists only M17: the
+/// other modes follow the protocol, not that list.
+#[test]
+fn m17_gateway_reports_say_nothing_about_the_other_modes() {
+    // m17-gateway's shape, not MMDVM-Host's (whose schema has no M17).
+    let from_gateway = |protocol, firmware| ModemInfo {
+        modes: Some(vec!["M17".to_owned()]),
+        from_m17_gateway: true,
+        ..report(protocol, firmware, &[])
+    };
+    let p1 = from_gateway(1, "MMDVM_HS_Hat-v1.6.2-m17");
+    let caps = all(Radio::Mmdvm(Some(&p1)));
+    for mode in ["D-Star", "DMR", "YSF"] {
+        assert_eq!(caps[mode], Capability::supported(true), "{mode}");
+    }
+    assert_eq!(
+        json_of(&caps["M17"]),
+        json!({"status": "supported", "from": "firmware_version"})
+    );
+    assert_eq!(
+        caps["P25"],
         Capability::UnsupportedBySoftware {
-            needs: "m17_on_mmdvm"
+            needs: "p25_gateway"
         }
+    );
+    let p2 = from_gateway(2, "MMDVM 20210617");
+    for mode in ["D-Star", "DMR", "M17"] {
+        assert_eq!(
+            of(Radio::Mmdvm(Some(&p2)), mode),
+            Capability::Unknown,
+            "{mode}"
+        );
+    }
+}
+
+/// pi4u's hat (#838): protocol 1, M17 named only in the version.
+#[test]
+fn m17_comes_from_the_firmware_version() {
+    for firmware in [
+        "MMDVM_HS_Hat-v1.6.2-m17 20240121 14.7456MHz ADF7021 FW by CA6JAU GitID #4c8bdfc",
+        "MMDVM_HS_Dual_Hat-v1.6.6 (M17) 20250301",
+    ] {
+        let info = report(
+            1,
+            firmware,
+            &["D-Star", "DMR", "YSF", "P25", "NXDN", "POCSAG"],
+        );
+        assert_eq!(
+            of(Radio::Mmdvm(Some(&info)), "M17"),
+            Capability::Supported {
+                assumed: false,
+                from: Some("firmware_version")
+            },
+            "{firmware}"
+        );
+        // The other modes still come from MMDVM-Host's list.
+        assert_eq!(
+            of(Radio::Mmdvm(Some(&info)), "DMR"),
+            Capability::supported(true)
+        );
+    }
+    assert_eq!(of(Radio::Mmdvm(None), "M17"), Capability::Unknown);
+}
+
+#[test]
+fn m17_on_a_modem_whose_version_doesnt_name_it_needs_the_override() {
+    let new =
+        ferrospot_config::load_toml(include_str!("../../../../examples/m17-mmdvm.toml")).unwrap();
+    let applied = example();
+    let full = full_protocol_2();
+    let v = check(&new, Some(&applied), Some(&full), false);
+    assert_eq!(paths(&v.errors), ["m17.enabled"]);
+    assert!(v.errors[0].message.contains("doesn't name M17"), "{v:?}");
+    let v = check(&new, Some(&applied), Some(&full), true);
+    assert!(v.errors.is_empty(), "{v:?}");
+    assert_eq!(paths(&v.warnings), ["m17.enabled"]);
+    // A version naming M17: nothing to say.
+    let m17 = report(1, "MMDVM_HS_Hat-v1.6.2-m17", &["DMR"]);
+    assert_eq!(
+        check(&new, Some(&applied), Some(&m17), false),
+        Verdict::default()
     );
 }
 
@@ -397,12 +463,7 @@ fn d_star_on_the_sx1255_is_refused_and_an_old_config_only_warned() {
 fn a_new_snapshot_has_an_unreported_modem() {
     let caps = Snapshot::default().capabilities;
     assert_eq!(caps.0["DMR"], Capability::Unknown);
-    assert_eq!(
-        caps.0["M17"],
-        Capability::UnsupportedBySoftware {
-            needs: "m17_on_mmdvm"
-        }
-    );
+    assert_eq!(caps.0["M17"], Capability::Unknown);
     assert_eq!(
         serde_json::to_value(&caps).unwrap()["YSF"],
         json!({"status": "unknown"})
