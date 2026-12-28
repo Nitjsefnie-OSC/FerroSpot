@@ -81,6 +81,7 @@ allow_local = false
 
 [hostfiles.own]
 m17 = []
+ysf = []
 
 [display]
 type = "none"

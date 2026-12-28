@@ -29,8 +29,15 @@ All features, bugs and development tasks are tracked as
   [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md) and
   says `Closes #N`.
 - Open design questions are `decision` issues. Once the maintainer agrees, the
-  outcome and its reason are recorded in [decisions](decisions.md) and the
-  issue closes.
+  outcome and its reason are recorded as a new file,
+  `docs/decisions/NNNN-slug.md`, with the next free number: first line
+  `# NNNN · Topic`, then `**Decision:**` and `**Why:**` (steps in
+  [decisions](decisions.md#how-to-add-a-decision)). There's no index to
+  edit, so PRs adding decisions don't conflict; the Lint job's
+  `node scripts/decisions.mjs --check` refuses a number taken twice and a
+  name that disagrees with its heading. If another PR merged the number
+  first, renumber the file and its heading (#814). Numbers never change, so
+  "decision 81" stays a stable reference. Then the issue closes.
 
 ## Multi-contributor and multi-agent coordination
 
@@ -432,7 +439,7 @@ conflict between two PRs that each passed alone is caught before it lands.
 | Image | Starts, API answers, UI served, services run as non-root, clean stop | `scripts/smoke-test.sh` |
 | Resources | Memory, idle CPU, SD-card writes, a load phase, image and bundle size, headless image (NFR-1) | `scripts/resource-check.sh`, `scripts/size-check.sh`, `scripts/headless-check.sh`; tests in `scripts/resource-tests.sh` |
 | UX (end to end) | Load budgets on a low-end phone, smooth updates, page memory, accessibility, keyboard, key flows, headless operator journey, the app under `/ferrospot` behind Caddy (#205) | `web/e2e`, `scripts/ux-test.sh` |
-| Simulation | MQTT replay, fake modem, audio; real-hardware captures as fixtures *(planned, decision 8)* | — |
+| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; real-hardware captures as fixtures and audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs` |
 | Hardware | Manual runs on the target board; results recorded in the issue. Untested hardware is labelled "untested". | — |
 
 ## Resource budgets and the headless image

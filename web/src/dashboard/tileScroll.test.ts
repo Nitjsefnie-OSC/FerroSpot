@@ -8,6 +8,7 @@ import {
   measureSlot,
   onTileScroll,
   pagerBounds,
+  scrollAtOnce,
   tileBounds,
   TILE_FLOOR,
   updateMore,
@@ -256,5 +257,22 @@ describe('the DOM side', () => {
     body.scrollTop = 349
     updateMore(body)
     expect(body).not.toHaveAttribute('data-more')
+  })
+})
+
+describe('scrollAtOnce (#842 part A)', () => {
+  it('scrolls the track with behavior instant, past its smooth scrolling', () => {
+    const track = document.createElement('div')
+    const scrollTo = vi.fn()
+    track.scrollTo = scrollTo as unknown as HTMLElement['scrollTo']
+    scrollAtOnce(track, 780)
+    expect(scrollTo).toHaveBeenCalledWith({ left: 780, behavior: 'instant' })
+  })
+
+  it('sets scrollLeft where the browser has no scrollTo', () => {
+    const track = document.createElement('div')
+    Object.defineProperty(track, 'scrollTo', { value: undefined })
+    scrollAtOnce(track, 390)
+    expect(track.scrollLeft).toBe(390)
   })
 })

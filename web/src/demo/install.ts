@@ -70,12 +70,20 @@ export function resetDemoLayout(): void {
   demoLayout = null
   demoDefaultLayout = null
   demoLayoutFile = null
+  demoEnforced = false
 }
 
 /** `?demo-layout-file` (#426 part B6b): the config names a default layout
  * file, `[dashboard] default_layout`; `=damaged` for one that isn't used. */
 let demoLayoutFile: 'ok' | 'damaged' | null = null
 const DEMO_LAYOUT_PATH = '/config/layout.json'
+
+/** `?demo-enforced` (#426 part B6c): `[dashboard] disable_user_layouts`. */
+let demoEnforced = false
+
+export function setDemoEnforced(on: boolean): void {
+  demoEnforced = on
+}
 
 export function setDemoLayoutFile(value: string | null): void {
   demoLayoutFile = value === null ? null : value === 'damaged' ? 'damaged' : 'ok'
@@ -312,6 +320,8 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
         return demoAuth === 'signed-in' ? json(demoLayout) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/layout/default':
         return json(demoDefaultLayout ?? (demoLayoutFile === 'ok' ? { version: 2 } : null))
+      case '/api/v1/layout/policy':
+        return json({ user_layouts_disabled: demoEnforced })
       case '/api/v1/layout/default/source':
         return demoAuth === 'signed-in' ? json(demoLayoutSource()) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/gps':
@@ -364,6 +374,7 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
     } catch {
       return json({ error: 'Not a layout.' }, 400)
     }
+    if (path === '/api/v1/me/layout' && demoEnforced) return json({ error: "This hotspot's layout is set by its owner.", code: 'user_layouts_disabled' }, 403)
     if (path === '/api/v1/me/layout') demoLayout = doc
     else demoDefaultLayout = doc
     return new Response(null, { status: 204 })
@@ -703,6 +714,7 @@ export function installDemo() {
   if (params.has('demo-fresh')) setDemoFresh(true)
   if (params.has('demo-parrot')) setDemoParrot(params.get('demo-parrot'))
   if (params.has('demo-layout-file')) setDemoLayoutFile(params.get('demo-layout-file'))
+  if (params.has('demo-enforced')) setDemoEnforced(true)
   if (params.has('demo-off')) setDemoOff((params.get('demo-off') ?? '').split(',').filter(Boolean))
   const realFetch = window.fetch.bind(window)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {

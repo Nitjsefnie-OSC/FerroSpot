@@ -7,6 +7,7 @@ import { resetAuth } from '../auth/session.ts'
 import { DEMO_CONFIG, demoConfigResponse, demoDmrFix, resetDemoConfig } from '../demo/config.ts'
 import type { DmrFix } from './api.ts'
 import { DmrFixBlock } from './DmrFix.tsx'
+import { PLACEHOLDER } from './model.ts'
 import { parseToml, type Value } from './toml.ts'
 import Settings from './Settings.tsx'
 import { CHECK_DELAY_MS, editor, resetEditor, setValue } from './store.ts'
@@ -161,6 +162,24 @@ describe('Settings → Station', () => {
     expect(editor.get().saved).toMatchObject({ station: { dmr_id: 1234567 }, dmr: { networks: [{ essid: 1 }] } })
     expect(editor.get().draft).toBe(editor.get().saved)
     expect(editor.get().dmrFix).toBeUndefined()
+  })
+
+  it('masks a password typed with it once the fixed config is applied (#508)', async () => {
+    const TYPED = 'fake-secret-for-tests-only'
+    await typed('123456701')
+    act(() => setValue(['dmr', 'networks', 0, 'password'], TYPED))
+    fireEvent.click(screen.getByRole('radio', { name: 'Use the suggested IDs' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Review and apply' }))
+    const sheet = screen.getByRole('dialog', { name: 'Review changes' })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Apply' }))
+    await within(sheet).findByRole('status')
+    expect(calls.find((c) => c.method === 'PUT')!.body).toContain(TYPED)
+    // The fixed copy is what is saved, its password as the placeholder.
+    const e = editor.get()
+    expect(e.saved).toMatchObject({ station: { dmr_id: 1234567 }, dmr: { networks: [{ essid: 1, password: PLACEHOLDER }] } })
+    expect(e.draft).toBe(e.saved)
+    expect(JSON.stringify(e)).not.toContain(TYPED)
   })
 
   it('goes back to Keep when the draft no longer has that fix', async () => {

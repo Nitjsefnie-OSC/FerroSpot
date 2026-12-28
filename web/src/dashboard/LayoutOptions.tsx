@@ -10,22 +10,11 @@ import Sheet from '../Sheet.tsx'
 import { useAuth } from '../auth/session.ts'
 import { DefaultConfirm, DefaultOptions, type DefaultChange } from './DefaultOptions.tsx'
 import { resetDefault, setDefault } from './layoutDefault.ts'
-import { exportText, fileName } from './layoutFile.ts'
+import { DEFAULT_FILE, download, exportText, fileName } from './layoutFile.ts'
 import type { LayoutShare as Share } from './layoutShare.ts'
-import { currentLayout, EMPTY, type LayoutDoc } from './layoutSync.ts'
+import { currentLayout, defaultFault, EMPTY, layoutEnforced, reloadDefault, type LayoutDoc } from './layoutSync.ts'
+import { useStore } from '../store.ts'
 
-/** *Export the default*'s file name (docs/ux.md B6-9). */
-const DEFAULT_FILE = 'ferrospot-default-layout'
-
-/** Download `text` as the file `name`. */
-function download(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(url), 0)
-}
 
 const ERRORS = {
   notLayout: 'dashboard.import.notLayout',
@@ -39,9 +28,12 @@ const FAULTS = {
   failed: 'dashboard.default.failed',
 } as const
 
-/** The line under the toolbar after an import: *Undo import*, or the error. */
+/** The line under the toolbar after an import: *Undo import*, or the error;
+ * while the default is enforced, also why an edit didn't reach it. */
 export function ImportResult({ share }: { share: Share }) {
   const { shown } = share
+  const enforced = useStore(layoutEnforced, (v) => v)
+  const fault = useStore(defaultFault, (v) => v)
   return (
     <>
       {/* An alert is said as it appears. No text from the file. */}
@@ -50,9 +42,14 @@ export function ImportResult({ share }: { share: Share }) {
           {t(shown.error ? ERRORS[shown.error] : FAULTS[shown.fault!])}
         </p>
       )}
+      {enforced && fault && !shown?.fault && (
+        <p key={`save-${fault.n}`} className="dash-note dash-alert" role="alert">
+          {t(FAULTS[fault.outcome])}
+        </p>
+      )}
       {shown?.undo && (
         <p className="dash-note">
-          {t('dashboard.import.done')}{' '}
+          {t(enforced ? 'dashboard.import.doneEnforced' : 'dashboard.import.done')}{' '}
           <button type="button" className="button ghost" ref={share.undoButton} onClick={share.undo}>
             {t('dashboard.import.undo')}
           </button>
@@ -66,12 +63,16 @@ export function ImportResult({ share }: { share: Share }) {
  * `onExport` gets the layout to write (`undefined`: this one). */
 function Options({
   admin,
+  enforced,
   onExport,
   onImport,
   onAsk,
   onHealth,
 }: {
   admin: boolean
+  /** The default is enforced (B6-36): the admin's group only, which
+   * imports into the default. */
+  enforced: boolean
   onExport: (version: string, doc?: LayoutDoc | null) => void
   onImport: () => void
   onAsk: (change: DefaultChange, toFile: boolean) => void
@@ -81,14 +82,20 @@ function Options({
   const version = health.state === 'ok' ? health.data.version : ''
   return (
     <>
-      <h2 className="dash-options-heading">{t('dashboard.options.yours')}</h2>
-      <button type="button" className="button ghost" onClick={() => onExport(version)}>
-        {t('dashboard.options.export')}
-      </button>
-      <button type="button" className="button ghost" onClick={onImport}>
-        {t('dashboard.options.import')}
-      </button>
-      {admin && <DefaultOptions onExport={(doc) => onExport(version, doc)} onAsk={onAsk} onHealth={onHealth} />}
+      {!enforced && (
+        <>
+          <h2 className="dash-options-heading">{t('dashboard.options.yours')}</h2>
+          <button type="button" className="button ghost" onClick={() => onExport(version)}>
+            {t('dashboard.options.export')}
+          </button>
+          <button type="button" className="button ghost" onClick={onImport}>
+            {t('dashboard.options.import')}
+          </button>
+        </>
+      )}
+      {admin && (
+        <DefaultOptions onExport={(doc) => onExport(version, doc)} onAsk={onAsk} onHealth={onHealth} onImport={enforced ? onImport : undefined} />
+      )}
     </>
   )
 }
@@ -136,6 +143,7 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
   }
   const auth = useAuth()
   const admin = auth.status === 'signed-in' && auth.user.role === 'admin'
+  const enforced = useStore(layoutEnforced, (v) => v)
   const [asking, setAsking] = useState<{ change: DefaultChange; toFile: boolean } | null>(null)
   const stopAsking = useCallback(() => setAsking(null), [])
   /** `doc`: the hotspot's default (`null`: the built-in layout). */
@@ -161,7 +169,10 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
     if (ask?.change === 'set') share.changed(await setDefault(currentLayout()), t('dashboard.default.setDone'))
     else {
       const source = t(ask?.toFile ? 'dashboard.default.toFile' : 'dashboard.default.toBuiltIn')
-      share.changed(await resetDefault(), t('dashboard.default.resetDone', { source }))
+      const outcome = await resetDefault()
+      // Enforced: the screen shows the default, so it shows the reset one.
+      if (outcome === 'done') await reloadDefault()
+      share.changed(outcome, t('dashboard.default.resetDone', { source }))
     }
   }
   // *System health* in the source line (B6-28): the card, where the row is.
@@ -169,7 +180,7 @@ export function LayoutOptions({ share, sheet, tell }: { share: Share; sheet: boo
     leave()
     document.querySelector('[data-card="health"]')?.scrollIntoView({ block: 'nearest' })
   }
-  const options = <Options admin={admin} onExport={onExport} onImport={onImport} onAsk={onAsk} onHealth={onHealth} />
+  const options = <Options admin={admin} enforced={enforced} onExport={onExport} onImport={onImport} onAsk={onAsk} onHealth={onHealth} />
   return (
     <div className="dash-options-wrap">
       <button type="button" className="button ghost" ref={share.opener} aria-expanded={open} onClick={() => setOpen(!open)}>

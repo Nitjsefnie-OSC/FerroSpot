@@ -307,6 +307,40 @@ for (const scheme of ['light', 'dark'] as const) {
       })
     }
   })
+
+  // #426 part B6c (B6-43): the enforced default's note for a viewer, and an
+  // admin editing the default. The policy is answered in the browser, as in
+  // layout-enforced.e2e.ts, so no other test sees the key on.
+  test(`axe on the enforced layout, ${scheme} mode`, { annotation: issue(426) }, async ({ browser, page }) => {
+    const enforce = (p: Page) => p.route('**/api/v1/layout/policy', (r) => r.fulfill({ json: { user_layouts_disabled: true } }))
+    await test.step('viewer note', async () => {
+      const anon = await browser.newContext({ storageState: { cookies: [], origins: [] }, colorScheme: scheme })
+      try {
+        const viewer = await anon.newPage()
+        await enforce(viewer)
+        await viewer.goto(TARGETS.sim)
+        await expect(viewer.getByText("This hotspot's layout is set by its owner.")).toBeVisible()
+        await axe(viewer, { soft: true })
+      } finally {
+        await anon.close()
+      }
+    })
+    await page.emulateMedia({ colorScheme: scheme })
+    await enforce(page)
+    await page.goto(TARGETS.sim)
+    await waitForCalls(page, 2)
+    await test.step('admin editing the default', async () => {
+      await page.getByRole('button', { name: 'Edit layout' }).click()
+      await expect(page.getByText("You're editing the hotspot's layout. Everyone sees your changes.")).toBeVisible()
+      await axe(page, { soft: true })
+    })
+    await test.step('admin layout options', async () => {
+      await page.getByRole('button', { name: 'Layout options' }).click()
+      await expect(page.getByRole('dialog', { name: 'Layout options' })).toBeVisible()
+      await axe(page, { soft: true })
+      await page.keyboard.press('Escape')
+    })
+  })
 }
 
 const TAB_ID = 'data-ux-tab'
