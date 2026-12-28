@@ -88,10 +88,12 @@ services:
       # WARNING: FSP_ALLOWED_HOSTS is ONLY a DNS-rebinding check (Host header
       # validation), NOT access control (that is the login). Behind a reverse
       # proxy, allow its hostname in the Host header (requests with any other
-      # Host are refused, see docs/architecture.md). A LAN listen needs it too,
-      # even when browsers use the hotspot's IP address directly: list that
-      # address and/or name (comma-separated, an entry without a port matches
-      # any port), or every request gets a 403 naming the host to add:
+      # Host are refused, see docs/architecture.md). The hotspot's own host
+      # name and <name>.local are allowed without it. A LAN listen needs it
+      # for anything else, also when browsers use the hotspot's IP address
+      # directly: list that address and/or name (comma-separated, an entry
+      # without a port matches any port), or the request gets a 403 naming
+      # the host to add:
       # FSP_ALLOWED_HOSTS: ferrospot.example.lan
       # FSP_ALLOWED_HOSTS: 192.168.1.50,hotspot.lan
       # Embedded MQTT broker (see README "MQTT"). Loopback by default; the

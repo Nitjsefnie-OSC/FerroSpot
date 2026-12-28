@@ -287,13 +287,19 @@ async fn main() -> anyhow::Result<()> {
     // First run: print the setup code once the server is about to answer.
     auth.ensure_setup_code();
 
-    let allow = Arc::new(host::Allowlist::new(listen, &args.allowed_hosts));
+    // The hotspot's own name and `<name>.local` pass the `Host` check by
+    // default (decision 127); a name that can't be read adds nothing.
+    let own_name = host::own_name::read(std::path::Path::new("/proc"));
+    let allow = Arc::new(
+        host::Allowlist::new(listen, &args.allowed_hosts)
+            .with_own_name(listen.port(), own_name.as_deref()),
+    );
     if allow.allows_any() {
         tracing::warn!("FSP_ALLOWED_HOSTS=*: Host header check disabled");
     } else if args.listen.ip().is_unspecified() && args.allowed_hosts.trim().is_empty() {
-        tracing::warn!(
-            "listening on all interfaces but FSP_ALLOWED_HOSTS is empty: only loopback Host names are accepted"
-        );
+        let hint =
+            "only loopback Host names and this host's own name are accepted, not its IP address";
+        tracing::warn!("listening on all interfaces but FSP_ALLOWED_HOSTS is empty: {hint}");
     }
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);

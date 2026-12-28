@@ -334,14 +334,16 @@ curl -fsSL -o ~/.config/containers/systemd/ferrospot.container \
 
 Never edit `ferrospot.container` itself: put your settings in a drop-in, so
 a newer copy can replace it unchanged. This one opens the web UI to the LAN.
-`FSP_ALLOWED_HOSTS` lists every address and name you will type in the
-browser (comma-separated, no port needed):
+The Pi's own name works without a setting: `http://hotspot.local:8080` if
+you called it `hotspot` in step 2. `FSP_ALLOWED_HOSTS` lists every other
+address and name you will type in the browser, such as the Pi's IP address
+(comma-separated, no port needed):
 
 ```sh
 cat > ~/.config/containers/systemd/ferrospot.container.d/10-local.conf <<'EOF'
 [Container]
 Environment=FSP_LISTEN=0.0.0.0:8080
-Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.local
+Environment=FSP_ALLOWED_HOSTS=10.0.0.50
 # Only until the admin account exists (step 5):
 Environment=FSP_ALLOW_UNAUTHENTICATED_NETWORK=1
 EOF
@@ -495,8 +497,15 @@ The dashboard is at `http://<name or address>:8080`. To find the Pi:
 - **Not there at all?** A Zero 2 W takes a minute or two to start. A phone
   on a guest network often can't see other devices: use the main network.
 
-**Allow the name or address you type.** FerroSpot only answers to the names
-and addresses in `FSP_ALLOWED_HOSTS`. Any other one gets a page that says
+**The Pi's own name works as it is.** FerroSpot answers to the Pi's host
+name and to that name with `.local` after it (`hotspot` and
+`hotspot.local`), on its own port, without a setting. It reads the name when
+it starts, so after renaming the Pi, restart FerroSpot.
+
+**Allow any other name or address you type.** For anything else, such as the
+Pi's IP address or a name your router gives it (`hotspot.lan`), FerroSpot
+only answers to the names and addresses in `FSP_ALLOWED_HOSTS`. Any other
+one gets a page that says
 *FerroSpot doesn't answer to this address yet*, with the name it got and the
 line to add. Put every name and address you use in your drop-in, separated
 by commas, without a port. Only add a name or address you use for this
@@ -505,12 +514,12 @@ the page shows, don't add it.
 
 ```sh
 sudo -iu ferrospot nano .config/containers/systemd/ferrospot.container.d/10-local.conf
-# Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.local
+# Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.lan
 sudo systemctl --machine=ferrospot@.host --user daemon-reload
 sudo systemctl --machine=ferrospot@.host --user restart ferrospot
 ```
 
-With compose it is `FSP_ALLOWED_HOSTS: 10.0.0.50,hotspot.local` under
+With compose it is `FSP_ALLOWED_HOSTS: 10.0.0.50,hotspot.lan` under
 `environment:`, then `podman compose up -d`. The check protects the
 dashboard from DNS rebinding, a trick that lets a web page on another site
 reach devices on your network, so never use `FSP_ALLOWED_HOSTS=*`: it turns
@@ -574,8 +583,10 @@ These are the problems hit on the test beds, with their fixes.
 **The browser shows *FerroSpot doesn't answer to this address yet* (403;
 API clients get `unexpected Host header "<host>"; add it to
 FSP_ALLOWED_HOSTS if this is intended`).** The address or name in the
-browser's address bar isn't in `FSP_ALLOWED_HOSTS`. This applies to direct
-access by IP address too. Add it in `10-local.conf`, `daemon-reload` and
+browser's address bar isn't the Pi's own name (`hotspot.local`) and isn't in
+`FSP_ALLOWED_HOSTS`. This applies to direct access by IP address too. If the
+page shows the Pi's own name after you renamed the Pi, restart FerroSpot.
+Otherwise add it in `10-local.conf`, `daemon-reload` and
 restart ([5.1](#51-find-the-hotspot-on-your-network)). Never use
 `FSP_ALLOWED_HOSTS=*`: it turns off the DNS-rebinding check.
 
