@@ -68,7 +68,10 @@ function mockViewport(px: number, reducedMotion = false, tall = 900) {
   })
 }
 
-const started = (agoS: number) => new Date(Date.now() - agoS * 1000).toISOString()
+/** When this file was loaded: the calls below start before it, and a test that reads their age pins the clock
+ * here (#836), as the file's later tests run long after. */
+const LOADED = Date.now()
+const started = (agoS: number) => new Date(LOADED - agoS * 1000).toISOString()
 
 const CALLS: Call[] = [
   { mode: 'DMR', source: 'rf', slot: 2, from: 'N0CALL', from_id: 1234567, to: 'TG 91', started: started(3), ber_pct: 0.4, rssi_dbm: -63, state: 'start' },
@@ -97,6 +100,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   act(() => {
     displayPref.set(DISPLAY_DEFAULTS)
     setStationLookup(undefined)
@@ -295,6 +299,7 @@ describe('cards (desktop)', () => {
   })
 
   it('shows the last caller and how long ago when idle', () => {
+    vi.useFakeTimers({ now: LOADED, toFake: ['Date'] })
     render(<App />)
     feed({ ...SNAP, last_heard: CALLS.slice(1) })
     const now = screen.getByRole('region', { name: 'Now' })
@@ -514,6 +519,7 @@ describe('activity noise reduction (#178)', () => {
   })
 
   it("labels the sparklines' latest reading, unit, range and BER limit (#130)", () => {
+    vi.useFakeTimers({ now: LOADED, toFake: ['Date'] })
     render(<App />)
     feed()
     const radio = screen.getByRole('region', { name: 'Radio' })
