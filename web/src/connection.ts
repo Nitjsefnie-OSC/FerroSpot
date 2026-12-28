@@ -51,6 +51,8 @@ export interface Link {
   skewMs?: number
   /** FerroSpot version on the hotspot, from the heartbeat. */
   version?: string
+  /** Its commit, from the heartbeat (#420). */
+  revision?: string
   /** No event for `STALE_INTERVALS` intervals: values may be out of date. */
   stale: boolean
   /** No event for `OFFLINE_MS`: the stream is being reopened, contact is lost
@@ -134,6 +136,7 @@ function touched(link: Link, beat?: Heartbeat | null): Link {
       next.intervalMs = Math.min(MAX_INTERVAL_MS, Math.max(1_000, beat.interval_ms))
       next.skewMs = beat.server_ms - now
       next.version = beat.version
+      next.revision = beat.revision
     }
   }
   return next
@@ -291,6 +294,15 @@ function stop() {
   setStreamUp(() => false)
   // Nobody is subscribed now, so nobody needs telling.
   store.set(INITIAL)
+}
+
+/** This browser has a new session (a password change, #701), and the server
+ * ends the old one's stream: open it again now on the new session, as a
+ * planned reopen, so no lost-contact banner shows meanwhile. */
+export function reopenStream(): void {
+  if (stream === undefined) return
+  reopening = store.get().feed.stream === 'open'
+  stream.reopen()
 }
 
 /** The Activity page needs the whole last hour of calls: reopen the stream

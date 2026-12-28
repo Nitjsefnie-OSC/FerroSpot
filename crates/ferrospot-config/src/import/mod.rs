@@ -12,13 +12,19 @@
 //! tool that recognises it and inflates the files that tool reads (#497).
 //! The adapters themselves are #499 and #500.
 //!
-//! This part maps nothing: later parts (#494–#498) fill the report in.
+//! [`mmdvmhost`] maps the `mmdvmhost` file onto a draft config (#494);
+//! [`dmrgateway`] and [`ysfgateway`] add the DMR networks and the YSF
+//! settings to it (#495); later parts (#496–#498) map the other gateways
+//! and apply the draft.
 //! Formats come from the tools' own sources only (clean room, AGENTS.md).
 
 pub mod adapter;
 pub mod archive;
+pub mod dmrgateway;
+pub mod mmdvmhost;
 pub mod reader;
 pub mod report;
+pub mod ysfgateway;
 
 pub use adapter::{Adapter, Backup, BackupFile, unpack};
 pub use archive::{Archive, ArchiveError};

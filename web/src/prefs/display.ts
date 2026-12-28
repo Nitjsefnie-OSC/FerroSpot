@@ -3,7 +3,7 @@
 // The theme keeps its own key (`theme.ts`, read before the first paint) and
 // is offered in the same sheet.
 import { useCallback } from 'react'
-import { clock, logClock } from '../format.ts'
+import { clock, logClock, shortTime } from '../format.ts'
 import { STATION_LOOKUP_FALLBACK, type LookupSite } from '../lookup.ts'
 import { createPref, oneOf, parseJsonPref, serializeJsonPref, usePref, type PrefStorage } from './store.ts'
 
@@ -128,6 +128,12 @@ export function useClock(): (iso: string) => string {
   return useCallback((iso: string) => clock(iso, style === '12h', zone === 'utc'), [style, zone])
 }
 
+/** `shortTime()` (hour and minute) in the chosen style and time zone. */
+export function useShortTime(): (t: number) => string {
+  const [{ clock: style, zone }] = useDisplayPrefs()
+  return useCallback((t: number) => shortTime(t, style === '12h', zone === 'utc'), [style, zone])
+}
+
 /** `logClock()` in the chosen style and time zone, and whether that is UTC. */
 export function useLogClock(): [(t: number) => string, boolean] {
   const [{ clock: style, zone }] = useDisplayPrefs()
@@ -142,6 +148,14 @@ export const windowMs = (w: WindowPref): number => WINDOWS.find(([id]) => id ===
 export function cardRows(rows: RowsPref, variant: 'full' | 'compact'): number {
   const auto = variant === 'compact' ? 6 : 8
   return rows === 'auto' ? auto : rows
+}
+
+/** The calls the Activity card lists at its pager `size` (#811), from the
+ * `rows` it lists at Normal: Compact the last 3, whatever the *Rows*
+ * setting; Tall twice as many, at most 20. */
+export function sizedRows(rows: number, size: 'compact' | 'normal' | 'tall'): number {
+  if (size === 'compact') return 3
+  return size === 'tall' ? Math.min(2 * rows, 20) : rows
 }
 
 /** "1.5 s" for a threshold, as the filters word it. */

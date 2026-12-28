@@ -53,6 +53,7 @@ use crate::feed::{CommandError, Feed, Snapshot};
 mod dmr;
 mod dstar;
 mod m17;
+pub mod m17_probe;
 pub mod profile;
 mod ysf;
 
@@ -183,12 +184,20 @@ pub enum Plan {
     /// Run `call` on a blocking thread, for a gateway with its own control
     /// protocol (D-Star's remote control over UDP). `what` names the change
     /// for the audit line and the answer; `call` returns what to run on the
-    /// feed afterwards (the new link state), or a sentence for the user.
+    /// feed afterwards (the new link state), or why not. `keep`, once the
+    /// call went through, is saved as the startup link without restarting
+    /// the gateway (M17, #819: [`crate::apply::apply_m17_live_link`]).
     Call {
         what: String,
-        call: Box<dyn FnOnce() -> Result<Then, String> + Send>,
+        call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
+        keep: Option<Keep>,
     },
 }
+
+/// The config text with the new startup link in it, made from the config
+/// text on disk (`None`: it can't be changed). Run under `apply_lock`, so a
+/// config saved since the request was planned isn't overwritten.
+pub type Keep = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// A refused request: the status and a plain-language sentence with a next
 /// step.
@@ -220,6 +229,12 @@ pub trait Provider: Sync {
     fn call_mode(&self) -> &'static str;
     /// Whether the mode is on in `config`.
     fn enabled(&self, config: &Config) -> bool;
+    /// Whether its gateway holds a change until no call is on air (M17,
+    /// #819): a live change then needs no `confirm`, since it cuts nothing
+    /// off.
+    fn holds_until_idle(&self) -> bool {
+        false
+    }
     /// What it can do with this config (only asked while it is enabled).
     fn capabilities(&self, ctx: &Context<'_>) -> Capabilities;
     /// Its link state, from the live snapshot.
@@ -232,6 +247,7 @@ pub fn routes() -> Router<Arc<State>> {
     Router::new()
         .api_route(PATH, get(list))
         .api_route(MODE_PATH, post(change))
+        .api_route(m17_probe::PATH, post(m17_probe::test))
         .layer(axum::extract::DefaultBodyLimit::max(BODY_LIMIT))
 }
 
@@ -391,7 +407,7 @@ pub(crate) async fn run(
         let reason = caps.reason.as_deref().unwrap_or(NO_CONFIG);
         return refuse(StatusCode::CONFLICT, reason);
     }
-    if caps.how == How::Live && !request.confirm {
+    if caps.how == How::Live && !request.confirm && !provider.holds_until_idle() {
         let busy = state.feed.busy_modes(crate::apply::idle::HANG_TIME);
         if busy.contains(provider.call_mode()) {
             let answer = json!({
@@ -443,7 +459,9 @@ pub(crate) async fn run(
             )
                 .into_response()
         }
-        Plan::Call { what, call } => run_call(state, provider, request, what, call).await,
+        Plan::Call { what, call, keep } => {
+            run_call(state, provider, request, what, call, keep).await
+        }
         Plan::Config { toml } => {
             let audit = format!(
                 "link control: {} {:?} target={:?}: config change when idle",
@@ -463,14 +481,15 @@ pub(super) async fn run_call(
     provider: &dyn Provider,
     request: &LinkRequest,
     what: String,
-    call: Box<dyn FnOnce() -> Result<Then, String> + Send>,
+    call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
+    keep: Option<Keep>,
 ) -> Response {
     let done = tokio::task::spawn_blocking(call)
         .await
-        .unwrap_or_else(|_| Err(CALL_FAILED.to_owned()));
+        .unwrap_or_else(|_| Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CALL_FAILED)));
     let then = match done {
         Ok(then) => then,
-        Err(message) => return refuse(StatusCode::SERVICE_UNAVAILABLE, &message),
+        Err(r) => return refuse(r.status, &r.message),
     };
     then(&state.feed);
     let audit = format!(
@@ -480,16 +499,116 @@ pub(super) async fn run_call(
         request.target.as_deref().unwrap_or("")
     );
     tracing::info!(target: "ferrospot::audit", "{audit}");
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({
-            "mode": provider.mode(),
-            "action": request.action,
-            "how": How::Live,
-            "sent": [what],
-        })),
-    )
-        .into_response()
+    let mut answer = json!({
+        "mode": provider.mode(),
+        "action": request.action,
+        "how": How::Live,
+        "sent": [what],
+    });
+    if let Some(keep) = keep {
+        answer["kept"] = json!(kept(&keep_link(state, keep).await));
+    }
+    (StatusCode::ACCEPTED, Json(answer)).into_response()
+}
+
+/// Save a live change as the startup link (#819), under the same locks as
+/// any apply. A save that restarts a service (a file that differs in more
+/// than the link) first waits until no call it would cut off is on air, as
+/// an apply "when idle" does (#179); still busy after that wait, nothing is
+/// saved. The live change stands either way, so a failure is reported
+/// (`kept: false`) rather than refused.
+async fn keep_link(state: &Arc<State>, keep: Keep) -> Result<crate::apply::Report, String> {
+    let restarts = {
+        let _guard = state.apply_lock.lock().await;
+        let st = Arc::clone(state);
+        let keep = Arc::clone(&keep);
+        blocking(move || {
+            let text = saved_text(&st.paths, &keep)?;
+            Ok(crate::apply::m17_live_link_restarts(&text, &st.paths)?)
+        })
+        .await?
+    };
+    wait_to_restart(state, &restarts).await?;
+    let _guard = state.apply_lock.lock().await;
+    let _serial = state.serial_lock.lock().await;
+    let st = Arc::clone(state);
+    let report = blocking(move || {
+        // Read again: the config may have been saved while this waited.
+        let text = saved_text(&st.paths, &keep)?;
+        Ok(crate::apply::apply_m17_live_link(
+            &text,
+            &st.paths,
+            st.services.as_ref(),
+        )?)
+    })
+    .await?;
+    // Other open pages read the new startup link.
+    crate::stream::applied(state, &report);
+    Ok(report)
+}
+
+/// Why a save didn't happen.
+type Why = Box<dyn std::error::Error + Send + Sync>;
+
+/// The config on disk with the startup link `keep` makes.
+fn saved_text(paths: &crate::apply::Paths, keep: &Keep) -> Result<String, &'static str> {
+    std::fs::read_to_string(&paths.config)
+        .ok()
+        .and_then(|text| keep(&text))
+        .ok_or("the settings file can't be read or changed")
+}
+
+/// `f` on a blocking thread.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Why> + Send + 'static,
+) -> Result<T, String> {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(done) => done.map_err(|e| e.to_string()),
+        Err(_) => Err("saving it panicked".to_owned()), // coverage: ignore only a panic in the blocking apply reaches this
+    }
+}
+
+/// Wait until restarting `restarts` cuts off no call (#179), at most
+/// `state.idle.bound`; why not.
+async fn wait_to_restart(state: &Arc<State>, restarts: &[&'static str]) -> Result<(), String> {
+    if restarts.is_empty() {
+        return Ok(());
+    }
+    let permit = state.idle_waits.try_acquire();
+    let outcome = if permit.is_ok() {
+        let mut shutdown = state.shutdown.clone();
+        crate::apply::idle::restart_when_idle(
+            &state.feed,
+            "link",
+            restarts,
+            state.idle,
+            &mut shutdown,
+        )
+        .await
+    } else {
+        crate::apply::idle::Outcome::Busy(vec!["too many changes waiting".to_owned()])
+    };
+    match outcome {
+        crate::apply::idle::Outcome::Idle { .. } => Ok(()),
+        not => Err(format!(
+            "it would restart {} while a call is on air: {not:?}",
+            restarts.join(", ")
+        )),
+    }
+}
+
+/// Whether the startup link was saved; logs why not, and the restarts.
+fn kept(saved: &Result<crate::apply::Report, String>) -> bool {
+    match saved {
+        Ok(report) => {
+            tracing::info!(restarted = ?report.restarted, restart_errors = ?report.restart_errors, "link control: saved the startup link");
+            true
+        }
+        Err(e) => {
+            tracing::warn!("link control: the live link wasn't saved as the startup link: {e}");
+            false
+        }
+    }
 }
 
 /// A [`Plan::Call`] that panicked.

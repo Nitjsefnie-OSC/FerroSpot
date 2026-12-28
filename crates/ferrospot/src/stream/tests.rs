@@ -183,6 +183,7 @@ fn calls_that_appear_ended_or_change_later_are_sent_too() {
         rssi_dbm: None,
         state: "end".into(),
         late_entry: false,
+        to_name: None,
         position: None,
     };
     after.last_heard.push_front(call.clone());
@@ -212,7 +213,12 @@ fn broker_connection_is_a_health_event() {
     assert_eq!(events[0].0, Kind::Health);
     assert_eq!(
         events[0].1,
-        json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION"), "broker_connected": true })
+        json!({
+            "status": "ok",
+            "version": format!("{}-dev+unknown", env!("CARGO_PKG_VERSION")),
+            "revision": null,
+            "broker_connected": true,
+        })
     );
 }
 
@@ -253,6 +259,25 @@ fn under_voltage_is_a_health_event() {
     );
     let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
     assert_eq!(data["health"]["under_voltage"], "seen");
+    assert!(data["health"].get("default_layout").is_none());
+
+    // A default layout file that isn't used (#426 part B6b): one event when
+    // it changes, kept in later ones and in the snapshot, gone once fixed.
+    let bad = json!({ "problem": "damaged", "path": "/config/layout.json" });
+    hub.set_default_layout(Some(bad.clone()));
+    hub.set_default_layout(Some(bad.clone()));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["default_layout"], bad);
+    assert_eq!(events[0].1["under_voltage"], "seen");
+    let (_, data) = hub.snapshot(
+        &Snapshot::default(),
+        Topics::parse(None).expect("default topics"),
+    );
+    let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
+    assert_eq!(data["health"]["default_layout"], bad);
+    hub.set_default_layout(None);
+    assert!(drain(&mut rx)[0].1.get("default_layout").is_none());
 }
 
 #[test]
@@ -425,6 +450,7 @@ fn long_call(i: usize) -> crate::feed::Call {
         rssi_dbm: Some(-50),
         state: "end".into(),
         late_entry: false,
+        to_name: None,
         position: None,
     }
 }
@@ -577,6 +603,50 @@ async fn open(app: &Router, req: Request<Body>) -> Body {
         "no-cache, no-transform"
     );
     res.into_body()
+}
+
+/// A service that backs off or waits for its reflector says so in the
+/// stream's `services.run`, with only the fields that apply (#742).
+#[tokio::test]
+async fn the_stream_says_why_a_service_is_paused() {
+    use crate::system::tests::{status, write_status};
+    let t = TempLayout::new("stream-pause");
+    let scan = t.root.join("service");
+    std::fs::create_dir_all(&t.paths.rendered_dir).unwrap();
+    for (svc, ini) in [
+        ("m17-gateway", "m17-gateway.ini"),
+        ("ysfgateway", "YSFGateway.ini"),
+    ] {
+        write_status(&scan, svc, &status(100, 0));
+        std::fs::write(t.paths.rendered_dir.join(ini), "").unwrap();
+    }
+    // Far in the future, so the back-off hasn't ended when the stream reads it.
+    let next_try = 4_000_000_000_u64;
+    std::fs::write(
+        scan.join("ysfgateway/backoff"),
+        format!("5 64 {next_try}\n"),
+    )
+    .unwrap();
+    std::fs::write(scan.join("m17-gateway/reflector-wait"), "M17-SEC\n").unwrap();
+    let mut st = state(&t);
+    st.services = Arc::new(crate::apply::S6::new(scan));
+    let app = router(st);
+    let mut body = open(&app, get(PATH)).await;
+    let f = next(&mut body).await.unwrap();
+    let run = f.data["services"]["run"].as_array().unwrap();
+    let entry = |name: &str| run.iter().find(|s| s["name"] == name).unwrap().clone();
+    let ysf = entry("ysfgateway");
+    assert_eq!(ysf["state"], "backing_off", "{ysf}");
+    assert_eq!(ysf["next_try"], next_try);
+    assert_eq!(ysf["delay_secs"], 64);
+    assert!(ysf.get("reflector").is_none(), "{ysf}");
+    let m17 = entry("m17-gateway");
+    assert_eq!(m17["state"], "waiting_for_reflector", "{m17}");
+    assert_eq!(m17["reflector"], "M17-SEC");
+    assert!(
+        m17.get("next_try").is_none() && m17.get("delay_secs").is_none(),
+        "{m17}"
+    );
 }
 
 #[tokio::test]

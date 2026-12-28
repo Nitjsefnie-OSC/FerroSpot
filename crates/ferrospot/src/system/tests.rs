@@ -13,7 +13,7 @@ use crate::apply::S6;
 use crate::apply::tests::{Recorder, TempLayout};
 
 /// A status file: up since `stamp` with `pid`, last exit `wstat`.
-fn status(pid: u64, wstat: u16) -> [u8; 35] {
+pub(crate) fn status(pid: u64, wstat: u16) -> [u8; 35] {
     let mut b = [0u8; 35];
     let stamp: u64 = (1 << 62) + 37 + 1_797_563_000;
     b[0..8].copy_from_slice(&stamp.to_be_bytes());
@@ -23,7 +23,7 @@ fn status(pid: u64, wstat: u16) -> [u8; 35] {
     b
 }
 
-fn write_status(scan: &Path, svc: &str, bytes: &[u8]) {
+pub(crate) fn write_status(scan: &Path, svc: &str, bytes: &[u8]) {
     let dir = scan.join(svc).join("supervise");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("status"), bytes).unwrap();
@@ -176,6 +176,46 @@ async fn get_json(app: axum::Router) -> (StatusCode, Value) {
     let code = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     (code, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// The System page's entry says why a service is paused (#742): the next
+/// try and delay of a back-off, the reflector m17-gateway waits for.
+#[tokio::test]
+async fn the_endpoint_says_why_a_service_is_paused() {
+    let t = TempLayout::new("sys-pause");
+    let scan = t.root.join("service");
+    std::fs::create_dir_all(&t.paths.rendered_dir).unwrap();
+    for (svc, ini) in [
+        ("m17-gateway", "m17-gateway.ini"),
+        ("ysfgateway", "YSFGateway.ini"),
+    ] {
+        write_status(&scan, svc, &status(100, 0));
+        std::fs::write(t.paths.rendered_dir.join(ini), "").unwrap();
+    }
+    // Far in the future, so the back-off hasn't ended when the page reads it.
+    let next_try = 4_000_000_000_u64;
+    std::fs::write(
+        scan.join("ysfgateway/backoff"),
+        format!("5 64 {next_try}\n"),
+    )
+    .unwrap();
+    std::fs::write(scan.join("m17-gateway/reflector-wait"), "M17-SEC\n").unwrap();
+    let s6: Arc<dyn crate::apply::Services> = Arc::new(S6::new(scan));
+    let (code, body) = get_json(crate::app::router(State::new(t.paths.clone(), s6))).await;
+    assert_eq!(code, StatusCode::OK);
+    let services = body["services"].as_array().unwrap();
+    let entry = |name: &str| services.iter().find(|s| s["name"] == name).unwrap().clone();
+    let ysf = entry("ysfgateway");
+    assert_eq!(ysf["state"], "backing_off", "{ysf}");
+    assert_eq!(
+        (ysf["next_try"].as_u64(), ysf["delay_secs"].as_u64()),
+        (Some(next_try), Some(64))
+    );
+    assert!(ysf.get("reflector").is_none(), "{ysf}");
+    let m17 = entry("m17-gateway");
+    assert_eq!(m17["state"], "waiting_for_reflector", "{m17}");
+    assert_eq!(m17["reflector"], "M17-SEC");
+    assert!(m17.get("next_try").is_none(), "{m17}");
 }
 
 #[tokio::test]

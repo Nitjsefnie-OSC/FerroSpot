@@ -10,6 +10,11 @@
 //! and given to m17-gateway as its `OverrideHostFile`, which it looks a name
 //! up in before `HostFile`. m17-gateway takes a hostname as the address and
 //! resolves it when it links, so nothing is resolved here.
+//!
+//! YSF is the second ([`ysf`], `ysf`, part D1): YSFGateway reads one host
+//! file and needs an address, so the hotspot builds the merged list itself.
+
+pub mod ysf;
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -124,7 +129,7 @@ fn fault(kind: LineKind, message: impl Into<String>, value: Option<&str>) -> Fau
 
 /// Why `s` can't be a reflector's address: it must be an IPv4 or IPv6
 /// address, or a hostname (letters, digits and `-` in dot-separated labels).
-fn check_address(s: &str) -> Result<(), &'static str> {
+pub fn check_address(s: &str) -> Result<(), &'static str> {
     if let Ok(ip) = s.parse::<IpAddr>() {
         return if ip.is_unspecified() {
             Err("the address can't be all zeros")
@@ -175,31 +180,9 @@ fn is_linkable_name(name: &str) -> bool {
 /// One line of an M17 list: `NAME ADDRESS PORT`, then nothing or a `#`
 /// comment. `Ok(None)` for a blank line or a comment.
 fn m17_line(line: &str) -> Result<Option<M17Reflector>, Fault> {
-    if line.len() > MAX_LINE_BYTES || line.chars().any(|c| c.is_control() && c != '\t') {
-        return Err(fault(
-            LineKind::Size,
-            format!("must be one line of at most {MAX_LINE_BYTES} characters"),
-            None,
-        ));
-    }
-    let mut parts = line.split_whitespace();
-    let Some(name) = parts.next().filter(|n| !n.starts_with('#')) else {
+    let Some((name, address, port)) = fields(line, "M17-ABC 192.0.2.10 17000")? else {
         return Ok(None);
     };
-    let (Some(address), Some(port)) = (parts.next(), parts.next()) else {
-        return Err(fault(
-            LineKind::Shape,
-            "needs a name, an address and a port, like M17-ABC 192.0.2.10 17000",
-            None,
-        ));
-    };
-    if parts.next().is_some_and(|rest| !rest.starts_with('#')) {
-        return Err(fault(
-            LineKind::Shape,
-            "has text after the port; a comment starts with #",
-            None,
-        ));
-    }
     if !is_linkable_name(name) {
         return Err(fault(
             LineKind::Name,
@@ -211,27 +194,77 @@ fn m17_line(line: &str) -> Result<Option<M17Reflector>, Fault> {
         ));
     }
     check_address(address).map_err(|why| fault(LineKind::Address, why, Some(address)))?;
-    let port = port
-        .parse::<u16>()
-        .ok()
-        .filter(|p| *p != 0)
-        .ok_or_else(|| {
-            fault(
-                LineKind::Port,
-                format!("the port {port} must be a number from 1 to 65535"),
-                Some(port),
-            )
-        })?;
     Ok(Some(M17Reflector {
         name: name.to_owned(),
         address: address.to_owned(),
-        port,
+        port: check_port(port)?,
     }))
+}
+
+/// The `NAME ADDRESS PORT` of a line, then nothing or a `#` comment, after
+/// [`check_size`]. `Ok(None)` for a blank line or a comment. `example` is a
+/// whole line of the list, for the message.
+fn fields<'a>(line: &'a str, example: &str) -> Result<Option<(&'a str, &'a str, &'a str)>, Fault> {
+    check_size(line)?;
+    let mut parts = line.split_whitespace();
+    let Some(name) = parts.next().filter(|n| !n.starts_with('#')) else {
+        return Ok(None);
+    };
+    let (Some(address), Some(port)) = (parts.next(), parts.next()) else {
+        return Err(fault(
+            LineKind::Shape,
+            format!("needs a name, an address and a port, like {example}"),
+            None,
+        ));
+    };
+    if parts.next().is_some_and(|rest| !rest.starts_with('#')) {
+        return Err(fault(
+            LineKind::Shape,
+            "has text after the port; a comment starts with #",
+            None,
+        ));
+    }
+    Ok(Some((name, address, port)))
+}
+
+/// A port from 1 to 65535.
+fn check_port(port: &str) -> Result<u16, Fault> {
+    port.parse::<u16>().ok().filter(|p| *p != 0).ok_or_else(|| {
+        fault(
+            LineKind::Port,
+            format!("the port {port} must be a number from 1 to 65535"),
+            Some(port),
+        )
+    })
 }
 
 /// Your own M17 reflectors, from the lines of `[hostfiles.own] m17`, or what
 /// is wrong with each bad line. A name may be listed once.
 pub fn parse_m17(lines: &[String]) -> Result<Vec<M17Reflector>, Vec<LineError>> {
+    parse_list(lines, |_, text| m17_line(text), |r| r.name.clone())
+}
+
+/// A size or control-character fault in `line`, the first check of every
+/// list.
+fn check_size(line: &str) -> Result<(), Fault> {
+    if line.len() > MAX_LINE_BYTES || line.chars().any(|c| c.is_control() && c != '\t') {
+        return Err(fault(
+            LineKind::Size,
+            format!("must be one line of at most {MAX_LINE_BYTES} characters"),
+            None,
+        ));
+    }
+    Ok(())
+}
+
+/// The lines of a list, each read by `one` with its number (from 1); `key`
+/// says which entries are the same one, which may be listed once (in any
+/// case).
+fn parse_list<T>(
+    lines: &[String],
+    one: impl Fn(usize, &str) -> Result<Option<T>, Fault>,
+    key: impl Fn(&T) -> String,
+) -> Result<Vec<T>, Vec<LineError>> {
     if lines.len() > MAX_LINES {
         return Err(vec![LineError {
             line: MAX_LINES + 1,
@@ -241,22 +274,26 @@ pub fn parse_m17(lines: &[String]) -> Result<Vec<M17Reflector>, Vec<LineError>> 
             other_line: None,
         }]);
     }
-    let mut out: Vec<(usize, M17Reflector)> = Vec::new();
+    let mut out: Vec<(usize, String, T)> = Vec::new();
     let mut errors = Vec::new();
     for (i, text) in lines.iter().enumerate() {
         let line = i + 1;
-        match m17_line(text) {
+        match one(line, text) {
             Ok(None) => {}
-            Ok(Some(r)) => match out.iter().find(|(_, o)| o.name == r.name) {
-                Some((first, _)) => errors.push(LineError {
-                    line,
-                    message: format!("{} is already on line {first}", r.name),
-                    kind: LineKind::Repeat,
-                    value: Some(r.name),
-                    other_line: Some(*first),
-                }),
-                None => out.push((line, r)),
-            },
+            Ok(Some(r)) => {
+                let name = key(&r);
+                let same = |(_, other, _): &&(usize, String, T)| other.eq_ignore_ascii_case(&name);
+                match out.iter().find(same) {
+                    Some((first, _, _)) => errors.push(LineError {
+                        line,
+                        message: format!("{name} is already on line {first}"),
+                        kind: LineKind::Repeat,
+                        value: Some(name),
+                        other_line: Some(*first),
+                    }),
+                    None => out.push((line, name, r)),
+                }
+            }
             Err(f) => errors.push(LineError {
                 line,
                 message: f.message,
@@ -267,23 +304,32 @@ pub fn parse_m17(lines: &[String]) -> Result<Vec<M17Reflector>, Vec<LineError>> 
         }
     }
     if errors.is_empty() {
-        Ok(out.into_iter().map(|(_, r)| r).collect())
+        Ok(out.into_iter().map(|(_, _, r)| r).collect())
     } else {
         Err(errors)
     }
 }
 
 /// The checks on `[hostfiles.own]`, each bad line as `line N: why` with its
-/// [`LineDetail`] beside it.
+/// [`LineDetail`] beside it, on `hostfiles.own.<list>`.
 pub(crate) fn validate(config: &Config, errors: &mut Vec<ValidationError>) {
-    const PATH: &str = "hostfiles.own.m17";
-    let Err(bad) = parse_m17(&config.hostfiles.own.m17) else {
-        return;
-    };
+    let own = &config.hostfiles.own;
+    let lists = [
+        ("hostfiles.own.m17", parse_m17(&own.m17).err()),
+        ("hostfiles.own.ysf", ysf::parse_ysf(&own.ysf).err()),
+    ];
+    for (path, bad) in lists {
+        if let Some(bad) = bad {
+            report(path, &bad, errors);
+        }
+    }
+}
+
+fn report(path: &str, bad: &[LineError], errors: &mut Vec<ValidationError>) {
     for e in bad.iter().take(MAX_ERRORS) {
         errors.push(ValidationError {
             list_line: Some(e.detail()),
-            ..ValidationError::new(PATH, format!("line {}: {}", e.line, e.message))
+            ..ValidationError::new(path, format!("line {}: {}", e.line, e.message))
         });
     }
     if let Some(more) = bad.len().checked_sub(MAX_ERRORS).filter(|m| *m > 0) {
@@ -295,7 +341,7 @@ pub(crate) fn validate(config: &Config, errors: &mut Vec<ValidationError>) {
                 other_line: None,
                 count: Some(more),
             }),
-            ..ValidationError::new(PATH, format!("{more} more lines have errors"))
+            ..ValidationError::new(path, format!("{more} more lines have errors"))
         });
     }
 }

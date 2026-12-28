@@ -554,6 +554,8 @@ fn state_label(state: RunState) -> &'static str {
         RunState::WaitingForConfig => "waiting_for_config",
         RunState::Off => "off",
         RunState::WaitingForNetwork => "waiting_for_network",
+        RunState::BackingOff => "backing_off",
+        RunState::WaitingForReflector => "waiting_for_reflector",
         RunState::Restarting => "restarting",
         RunState::Stopping => "stopping",
         RunState::Stopped => "stopped",
@@ -589,7 +591,11 @@ impl Metrics {
 
         w.family(&BUILD_INFO);
         let revision = v.build.commit.as_deref().unwrap_or("unknown");
-        w.sample(&BUILD_INFO, &[v.build.version, revision, v.build.arch], 1.0);
+        w.sample(
+            &BUILD_INFO,
+            &[&v.build.version, revision, v.build.arch],
+            1.0,
+        );
         for (family, value) in [
             (&CPU, v.process.cpu_seconds),
             (&RSS, v.process.rss_bytes),

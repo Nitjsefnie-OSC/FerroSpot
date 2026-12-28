@@ -152,6 +152,17 @@ echo "ok: m17-gateway audio present"
 	ls /usr/share/doc/m17-gateway/patches/*.patch >/dev/null' ||
 	fail "missing m17-gateway licence or patch notice in /usr/share/doc/m17-gateway"
 echo "ok: m17-gateway licence and patches present"
+# The pinned m17-gateway must accept what FerroSpot renders for it (#839):
+# its own -check-config on the golden file for each modem type. They link
+# to no reflector, so an empty host file will do (CI's image bundles none).
+golden="$(dirname "$0")/../crates/ferrospot-config/tests/golden"
+for ini in m17-gateway.ini m17-gateway-mmdvm.ini; do
+	out=$(sed 's|^HostFile=.*|HostFile=/tmp/m17-check-hosts.txt|' "$golden/$ini" |
+		"$engine" exec -i "$name" sh -c ': >/tmp/m17-check-hosts.txt &&
+		cat >/tmp/m17-check.ini && m17-gateway -config /tmp/m17-check.ini -check-config' 2>&1) ||
+		fail "m17-gateway -check-config refuses ${ini}: ${out}"
+done
+echo "ok: m17-gateway accepts the rendered files"
 
 ENGINE=$engine sh "$(dirname "$0")/mqtt-acl-test.sh" "$name" "${MQTT_PORT:-18830}" ||
 	fail "MQTT ACL checks"
@@ -168,10 +179,13 @@ wait_api() {
 # Older versions kept rendered INI files, with passwords, in /data. An upgrade
 # must delete them, and only them. The same restart checks that with an external
 # broker the embedded one never starts: its directory is created at its start.
+# No download of the reflector lists either: CI asks no real server (#741).
 external='[mqtt]
 mode = "external"
 host = "127.0.0.1"
-port = 9'
+port = 9
+[hostfiles.reflectors]
+enabled = false'
 {
 	"$engine" exec "$name" cat /usr/share/ferrospot/examples/ferrospot.toml
 	echo "$external"

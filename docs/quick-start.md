@@ -282,6 +282,41 @@ startup = "US-KCWide"       # <country>-<name> from YSFHosts.json, or an FCS roo
 Every setting and its limits: README, *Configuration*, and the JSON Schema
 at `GET /api/v1/config/schema`.
 
+**Optional: a dashboard layout for a new hotspot.** On a hotspot laid out
+the way you like, use *Edit layout* → *Layout options* → *Export the
+default* (or *Export layout*). Put that file next to the config and name
+it in `[dashboard]`, so everyone who hasn't made their own layout starts
+with it (docs/ux.md, *The default from the config file*):
+
+```toml
+[dashboard]
+default_layout = "/config/layout.json"   # ~/ferrospot/config/layout.json on the host
+disable_user_layouts = false              # true: everyone sees this layout
+```
+
+With `disable_user_layouts = true` the default is enforced: nobody but an
+admin can change the layout, and an admin's edits change the default.
+People's own layouts are kept and come back when it's off again (docs/ux.md,
+*Enforced layout*). Off when not set.
+
+With cloud-init, add the file to `write_files` next to `ferrospot.toml`
+(the path is the host's; the container sees `/config/layout.json`). The
+`chown` below then hands it to the container with the config:
+
+```yaml
+write_files:
+  - path: /home/ferrospot/ferrospot/config/layout.json
+    owner: ferrospot:ferrospot
+    permissions: "0644"
+    defer: true
+    content: |
+      {"kind": "ferrospot-layout", "layout": {"version": 2, "phone": null}}
+```
+
+A file the hotspot can't use doesn't stop it: System health shows
+*Default layout · Not used* with the reason, and the built-in layout is
+used.
+
 Then hand the directories to the container's user. After this, edit the file
 with `podman unshare nano ~/ferrospot/config/ferrospot.toml`:
 
@@ -639,6 +674,29 @@ Raspberry Pi OS turns the memory cgroup off; add `cgroup_enable=memory` to
 
 ## 8. Updates, backups and going back
 
+**Versions.** FerroSpot follows semantic versions (decision 86). No release
+is tagged yet: until `v0.1.0` every image is a development build from `main`,
+and it says so. *About*, the status sheet and `GET /api/v1/about` show the
+version first and the commit after it, for example *FerroSpot 0.1.0-dev.42
+(fbe8c29)*: build 42 after the last release tag (or after the first commit,
+while there is none) of the coming 0.1.0. A release candidate reads
+*0.1.0-rc.1*, a release *0.1.0*.
+
+Which image tag to follow:
+
+| Tag | What it gets you |
+|---|---|
+| `:main` | Every merge, as it lands: development builds. What the test beds run, and today the only choice. |
+| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. |
+| `:0.1.0`, `:0.1.0-rc.1` | Exactly that release or candidate; never changes. |
+| `:sha-<commit>` | Exactly that build of `main`; never changes. |
+
+To pin a version, or to roll back to one, see *Going back to an earlier
+image* below: put the tag in `90-pin.conf`, for example
+`Image=ghcr.io/gx1400/ferrospot:0.1.0` once that release exists. A 0.x MINOR
+step (0.1 to 0.2) may need you to change your config, and its release notes
+say how; a PATCH step never does.
+
 **Updates.** With steps 4.3 and 4.4 the hotspot checks hourly for a new
 `ghcr.io/gx1400/ferrospot:main` and restarts with it. The few updates that
 change how an existing install behaves are listed in the
@@ -695,6 +753,7 @@ check: keep the `AutoUpdate=registry` in your drop-in until you replace it
 | Path | What | Secret |
 |---|---|---|
 | `ferrospot/config/ferrospot.toml` (mode 600) | Your configuration | yes: the network passwords |
+| `ferrospot/config/layout.json` | The dashboard's default layout, if `[dashboard] default_layout` names it | no |
 | `ferrospot/data/secrets/` (mode 600 files) | Admin accounts (`accounts.json`) and the internal broker passwords | yes |
 | `ferrospot/data/tls/` | The self-signed HTTPS key, if you use one | yes |
 | `.config/containers/systemd/` | The quadlet and your drop-ins | no |

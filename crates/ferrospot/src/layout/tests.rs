@@ -18,13 +18,36 @@ use crate::auth::{Auth, Identity, LocalAccounts, PasswordParams};
 
 const PW: &str = "correct horse battery";
 
-fn full() -> Value {
+pub(super) fn full() -> Value {
+    json!({
+        "version": 2,
+        "desktop": {
+            "items": [
+                { "id": "activity", "x": 0, "y": 0, "w": 6, "h": 17 },
+                { "id": "now", "x": 6, "y": 0, "w": 6, "h": 13 },
+                { "id": "m17-messages", "x": 6, "y": 13, "w": 6, "h": 8 },
+            ],
+            "hidden": ["health"],
+        },
+        "desktop_narrow": {
+            "items": [{ "id": "now", "x": 0, "y": 0, "w": 8, "h": 500 }],
+            "hidden": [],
+        },
+        "tablet": { "pages": [["now", "activity"], ["radio", "satellites"]], "hidden": ["services"] },
+        "phone": { "pages": [["activity"], ["now"]], "hidden": [] },
+        "folded": { "collapsed": ["health", "future-card"] },
+    })
+}
+
+/// A layout saved before #426: the desktop grid's order only.
+fn full_v1() -> Value {
     json!({
         "version": 1,
         "desktop": {
             "order": ["activity", "now", "satellites", "radio", "modes", "networks", "services", "health"],
             "hidden": ["health", "m17-messages"],
         },
+        "desktop_narrow": null,
         "tablet": { "pages": [["now", "activity"], ["radio", "satellites"]], "hidden": ["services"] },
         "phone": { "pages": [["activity"], ["now"]], "hidden": [] },
         "folded": { "collapsed": ["health", "future-card"] },
@@ -39,15 +62,25 @@ fn err_of(v: Value) -> String {
 fn a_full_layout_with_unknown_cards_is_accepted_as_it_is() {
     let doc = parse(full()).unwrap();
     // Ids this build doesn't know keep their places.
-    assert_eq!(doc.desktop.as_ref().unwrap().order[2], "satellites");
+    let items = doc.desktop.as_ref().unwrap().items.as_ref().unwrap();
+    assert_eq!(items[2].id, "m17-messages");
     assert_eq!(serde_json::to_value(&doc).unwrap(), full());
+    assert_eq!(parse_new(full()), Ok(doc));
+    // A version 1 file still reads, as it is.
+    let old = parse(full_v1()).unwrap();
+    assert_eq!(
+        old.desktop.as_ref().unwrap().order.as_ref().unwrap()[2],
+        "satellites"
+    );
+    assert_eq!(serde_json::to_value(&old).unwrap(), full_v1());
     // Everything but the version may be left out or null: the defaults.
-    let bare = parse(json!({ "version": 1, "desktop": null })).unwrap();
+    let bare = parse(json!({ "version": 2, "desktop": null })).unwrap();
     assert_eq!(
         bare,
         Doc {
-            version: 1,
+            version: 2,
             desktop: None,
+            desktop_narrow: None,
             tablet: None,
             phone: None,
             folded: None,
@@ -55,9 +88,9 @@ fn a_full_layout_with_unknown_cards_is_accepted_as_it_is() {
     );
     assert_eq!(
         serde_json::to_value(&bare).unwrap(),
-        json!({ "version": 1, "desktop": null, "tablet": null, "phone": null, "folded": null })
+        json!({ "version": 2, "desktop": null, "desktop_narrow": null, "tablet": null, "phone": null, "folded": null })
     );
-    let folded = parse(json!({ "version": 1, "folded": { "open_on_problems": [] } })).unwrap();
+    let folded = parse(json!({ "version": 2, "folded": { "open_on_problems": [] } })).unwrap();
     assert_eq!(
         serde_json::to_value(folded.folded).unwrap(),
         json!({ "open_on_problems": [] })
@@ -66,8 +99,8 @@ fn a_full_layout_with_unknown_cards_is_accepted_as_it_is() {
 
 #[test]
 fn other_versions_and_shapes_are_refused() {
-    assert!(err_of(json!({})).contains("needs \"version\": 1"));
-    for v in [json!(2), json!("1"), json!(0), json!(1.5), json!(null)] {
+    assert!(err_of(json!({})).contains("needs \"version\": 2"));
+    for v in [json!(3), json!("2"), json!(0), json!(1.5), json!(null)] {
         let e = err_of(json!({ "version": v }));
         assert!(e.contains("is not supported"), "{v}: {e}");
     }
@@ -81,6 +114,83 @@ fn other_versions_and_shapes_are_refused() {
     );
     assert!(
         err_of(json!({ "version": 1, "folded": { "collapsed": [1] } })).contains("Not a layout")
+    );
+}
+
+#[test]
+fn version_2_grids_keep_cells_and_version_1_grids_an_order() {
+    let grid = |version: u64, grid: Value| json!({ "version": version, "desktop": grid });
+    let cell = |id: &str, x: u32, y: u32, w: u32, h: u32| json!({ "id": id, "x": x, "y": y, "w": w, "h": h });
+    let items = |cells: Value| json!({ "items": cells, "hidden": [] });
+    // Each kind in its own version only.
+    assert_eq!(
+        err_of(grid(2, json!({ "order": [], "hidden": [] }))),
+        "desktop: version 2 keeps \"items\"."
+    );
+    assert_eq!(
+        err_of(grid(2, json!({ "items": [], "order": [], "hidden": [] }))),
+        "desktop: version 2 keeps \"items\"."
+    );
+    assert_eq!(
+        err_of(grid(1, items(json!([])))),
+        "desktop: version 1 keeps \"order\"."
+    );
+    assert_eq!(
+        err_of(grid(1, json!({ "hidden": [] }))),
+        "desktop: version 1 keeps \"order\"."
+    );
+    let narrow_v1 = json!({ "version": 1, "desktop_narrow": items(json!([])) });
+    assert_eq!(err_of(narrow_v1), "desktop_narrow needs version 2.");
+    // Cells: whole numbers from 0 to MAX_CELL, at least one cell wide and high.
+    assert!(
+        parse(grid(
+            2,
+            items(json!([
+                cell("now", 0, 0, 1, 1),
+                cell("x", 500, 500, 500, 500)
+            ]))
+        ))
+        .is_ok()
+    );
+    for bad in [
+        cell("now", 0, 0, 0, 1),
+        cell("now", 0, 0, 1, 0),
+        cell("now", 501, 0, 1, 1),
+        cell("now", 0, 0, 1, 501),
+    ] {
+        let e = err_of(grid(2, items(json!([bad]))));
+        assert_eq!(
+            e,
+            "desktop.items: \"now\" needs a cell of 0 to 500, at least 1 wide and high."
+        );
+    }
+    for bad in [
+        json!({ "id": "now", "x": -1, "y": 0, "w": 1, "h": 1 }),
+        json!({ "id": "now", "x": 0.5, "y": 0, "w": 1, "h": 1 }),
+        json!({ "id": "now", "x": 0, "y": 0, "w": 1 }),
+        json!({ "id": "now", "x": 0, "y": 0, "w": 1, "h": 1, "z": 1 }),
+    ] {
+        assert!(err_of(grid(2, items(json!([bad])))).starts_with("Not a layout"));
+    }
+    // Ids as in every list, in the narrow grid too.
+    let e = err_of(grid(
+        2,
+        items(json!([cell("now", 0, 0, 1, 1), cell("now", 1, 0, 1, 1)])),
+    ));
+    assert_eq!(e, "desktop.items: \"now\" is listed twice.");
+    let e =
+        err_of(json!({ "version": 2, "desktop_narrow": items(json!([cell("Now", 0, 0, 1, 1)])) }));
+    assert!(
+        e.starts_with("desktop_narrow.items: \"Now\" is not a card id"),
+        "{e}"
+    );
+    let e =
+        err_of(json!({ "version": 2, "desktop_narrow": { "items": [], "hidden": ["a", "a"] } }));
+    assert_eq!(e, "desktop_narrow.hidden: \"a\" is listed twice.");
+    // A PUT takes version 2 only.
+    assert_eq!(
+        parse_new(full_v1()).unwrap_err(),
+        "Layout version 1 is from an older dashboard; reload the page, then save again."
     );
 }
 
@@ -121,6 +231,50 @@ fn card_ids_are_checked_for_shape_and_listed_once() {
     assert_eq!(e, "folded.open_on_problems: \"a\" is listed twice.");
     let e = err_of(json!({ "version": 1, "folded": { "collapsed": ["B"] } }));
     assert!(e.starts_with("folded.collapsed"), "{e}");
+}
+
+#[test]
+fn card_sizes_are_optional_and_checked() {
+    // #811: a pager's card heights; unknown card ids keep theirs.
+    let sized = json!({
+        "version": 1,
+        "phone": {
+            "pages": [["now", "activity"]],
+            "hidden": [],
+            "sizes": { "now": "compact", "satellites": "tall", "future-card": "compact" },
+        },
+        "tablet": { "pages": [], "hidden": [], "sizes": {} },
+    });
+    let doc = serde_json::to_value(parse(sized.clone()).unwrap()).unwrap();
+    assert_eq!(doc["phone"], sized["phone"]);
+    assert_eq!(doc["tablet"], sized["tablet"]);
+    // Left out (every layout from before #811) it stays left out.
+    let phone = parse(full()).unwrap().phone.unwrap();
+    assert_eq!(phone.sizes, None);
+    assert!(!serde_json::to_string(&phone).unwrap().contains("sizes"));
+
+    let bad = |sizes: Value| {
+        err_of(json!({ "version": 1, "phone": { "pages": [], "hidden": [], "sizes": sizes } }))
+    };
+    assert_eq!(
+        bad(json!({ "now": "huge" })),
+        "phone.sizes.now: \"huge\" is not a card size (\"compact\" or \"tall\")."
+    );
+    // Normal is stored as nothing, never by name.
+    assert!(bad(json!({ "now": "normal" })).starts_with("phone.sizes.now: \"normal\""));
+    assert_eq!(
+        bad(json!({ "radio": 2 })),
+        "phone.sizes.radio: 2 is not a card size (\"compact\" or \"tall\")."
+    );
+    assert!(bad(json!({ "Now": "tall" })).starts_with("phone.sizes: \"Now\" is not a card id"));
+    let many: serde_json::Map<String, Value> = (0..=MAX_IDS)
+        .map(|i| (format!("c{i}"), json!("tall")))
+        .collect();
+    assert_eq!(
+        bad(Value::Object(many)),
+        format!("phone.sizes: more than {MAX_IDS} cards.")
+    );
+    assert!(bad(json!(["now"])).starts_with("Not a layout"));
 }
 
 #[test]
@@ -187,7 +341,8 @@ async fn writes_are_atomic_and_private_and_damage_reads_as_none() {
     // A damaged file, or one of another version, is ignored.
     for text in [
         "{ not json",
-        r#"{"version":2}"#,
+        r#"{"version":3}"#,
+        r#"{"version":2,"desktop":{"order":[],"hidden":[]}}"#,
         r#"{"version":1,"phone":{"pages":[["A"]],"hidden":[]}}"#,
     ] {
         std::fs::write(&file, text).unwrap();
@@ -209,15 +364,15 @@ async fn writes_are_atomic_and_private_and_damage_reads_as_none() {
 
 // --- Through the router -------------------------------------------------------
 
-struct Signed {
-    app: Router,
-    auth: Arc<Auth>,
-    t: TempLayout,
-    cookie: String,
-    csrf: String,
+pub(super) struct Signed {
+    pub(super) app: Router,
+    pub(super) auth: Arc<Auth>,
+    pub(super) t: TempLayout,
+    pub(super) cookie: String,
+    pub(super) csrf: String,
 }
 
-async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
+pub(super) async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -230,7 +385,11 @@ async fn send(app: &Router, req: Request<Body>) -> (StatusCode, Value) {
 
 /// An app whose admin `admin` is signed in.
 async fn app(tag: &str) -> Signed {
-    let t = TempLayout::new(tag);
+    app_in(TempLayout::new(tag)).await
+}
+
+/// The same, on the files already in `t` (a config, a layout file).
+pub(super) async fn app_in(t: TempLayout) -> Signed {
     let auth = Arc::new(Auth::new(Box::new(LocalAccounts::in_memory(
         PasswordParams::TEST,
     ))));
@@ -292,7 +451,7 @@ fn session_of(auth: &Auth, username: &str) -> (String, String) {
     (format!("fsp_session={id}"), s.csrf_token)
 }
 
-fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
+pub(super) fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     let mut b = Request::get(path);
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, c);
@@ -300,7 +459,7 @@ fn get(path: &str, cookie: Option<&str>) -> Request<Body> {
     b.body(Body::empty()).unwrap()
 }
 
-fn put(
+pub(super) fn put(
     path: &str,
     cookie: Option<&str>,
     csrf: Option<&str>,
@@ -314,6 +473,80 @@ fn put(
         b = b.header("x-csrf-token", c);
     }
     b.body(body.into()).unwrap()
+}
+
+pub(super) fn delete(path: &str, cookie: Option<&str>, csrf: Option<&str>) -> Request<Body> {
+    let mut b = Request::delete(path);
+    if let Some(c) = cookie {
+        b = b.header(header::COOKIE, c);
+    }
+    if let Some(c) = csrf {
+        b = b.header("x-csrf-token", c);
+    }
+    b.body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn an_admin_resets_the_default_and_nobody_else_can() {
+    let a = app("layout-reset").await;
+    let (c, x) = (Some(a.cookie.as_str()), Some(a.csrf.as_str()));
+    let set = send(&a.app, put(DEFAULT_PATH, c, x, full().to_string())).await;
+    assert_eq!(set.0, StatusCode::NO_CONTENT);
+
+    // A viewer, a missing or wrong CSRF token, a cross-site page: refused,
+    // and the default stays.
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, None, None)).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for csrf in [None, Some("nope")] {
+        assert_eq!(
+            send(&a.app, delete(DEFAULT_PATH, c, csrf)).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut req = delete(DEFAULT_PATH, c, x);
+    req.headers_mut()
+        .insert("sec-fetch-site", "cross-site".parse().unwrap());
+    assert_eq!(send(&a.app, req).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(&a.app, get(DEFAULT_PATH, None)).await.1, full());
+
+    // The admin: gone, the built-in layout again; an account's own stays.
+    let mine = send(&a.app, put(ME_PATH, c, x, full().to_string())).await;
+    assert_eq!(mine.0, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, c, x)).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        send(&a.app, get(DEFAULT_PATH, None)).await,
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(send(&a.app, get(ME_PATH, c)).await.1, full());
+    // Resetting with none set is a reset too.
+    assert_eq!(
+        send(&a.app, delete(DEFAULT_PATH, c, x)).await.0,
+        StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn a_default_that_cannot_be_removed_is_a_server_error() {
+    crate::app::security_tests::capture_logs();
+    let a = app("layout-reset-unwritable").await;
+    // The layouts directory is a file: nothing under it can be removed.
+    std::fs::write(&a.t.paths.layouts_dir, "").unwrap();
+    let (status, body) = send(&a.app, delete(DEFAULT_PATH, Some(&a.cookie), Some(&a.csrf))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        body["error"],
+        "Could not reset the default layout. Open System → Logs to see why, then try again."
+    );
+    let logs = crate::app::security_tests::take_logs();
+    assert!(
+        logs.contains("cannot reset the default dashboard layout"),
+        "{logs}"
+    );
 }
 
 #[tokio::test]
@@ -380,12 +613,13 @@ async fn the_policy_rows_hold_for_each_kind_of_caller() {
     );
 
     // The admin sets the default; a viewer reads it.
-    let default = json!({ "version": 1, "desktop": { "order": ["activity"], "hidden": [] } });
+    let cell = json!({ "id": "activity", "x": 0, "y": 0, "w": 12, "h": 17 });
+    let default = json!({ "version": 2, "desktop": { "items": [cell], "hidden": [] } });
     let r = send(&a.app, put(DEFAULT_PATH, c, x, default.to_string())).await;
     assert_eq!(r.0, StatusCode::NO_CONTENT);
     let (status, got) = send(&a.app, get(DEFAULT_PATH, None)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(got["desktop"]["order"], json!(["activity"]));
+    assert_eq!(got["desktop"]["items"][0]["w"], 12);
     // A cross-site page can't write one either (the origin guard).
     let mut req = put(ME_PATH, c, x, body());
     req.headers_mut()
@@ -406,7 +640,7 @@ async fn each_account_has_its_own_layout() {
     let a = app("layout-isolation").await;
     let (oc, ox) = other_session(&a.auth);
     let mine = full();
-    let theirs = json!({ "version": 1, "phone": { "pages": [["health"]], "hidden": [] } });
+    let theirs = json!({ "version": 2, "phone": { "pages": [["health"]], "hidden": [] } });
     let r = send(
         &a.app,
         put(ME_PATH, Some(&a.cookie), Some(&a.csrf), mine.to_string()),
@@ -442,13 +676,18 @@ async fn bad_bodies_are_refused_with_reasons() {
     let (c, x) = (Some(a.cookie.as_str()), Some(a.csrf.as_str()));
     for path in [ME_PATH, DEFAULT_PATH] {
         let (status, body) =
-            send(&a.app, put(path, c, x, json!({ "version": 2 }).to_string())).await;
+            send(&a.app, put(path, c, x, json!({ "version": 3 }).to_string())).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
         assert_eq!(
-            body["error"], "Layout version 2 is not supported; this hotspot reads version 1.",
+            body["error"], "Layout version 3 is not supported; this hotspot reads version 2.",
             "{path}"
         );
-        let dup = json!({ "version": 1, "desktop": { "order": ["now", "now"], "hidden": [] } });
+        // An older dashboard's layout is read from a file, never taken.
+        let (status, body) = send(&a.app, put(path, c, x, full_v1().to_string())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        assert!(body["error"].as_str().unwrap().contains("reload the page"));
+        let cell = json!({ "id": "now", "x": 0, "y": 0, "w": 1, "h": 1 });
+        let dup = json!({ "version": 2, "desktop": { "items": [cell, cell], "hidden": [] } });
         let (status, body) = send(&a.app, put(path, c, x, dup.to_string())).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(body["error"].as_str().unwrap().contains("listed twice"));
@@ -523,6 +762,10 @@ async fn without_a_session_the_handlers_refuse_too() {
         send(&app, put(DEFAULT_PATH, None, None, full().to_string()))
             .await
             .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&app, delete(DEFAULT_PATH, None, None)).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(

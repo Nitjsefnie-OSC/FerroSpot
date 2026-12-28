@@ -116,6 +116,7 @@ allow_local = false
 
 [hostfiles.own]
 m17 = []
+ysf = []
 
 [display]
 type = "oled"
@@ -164,3 +165,6 @@ server = "rotate.aprs2.net"
 port = 14580
 tls = false
 filter = ""
+
+[links]
+allow_local = false
