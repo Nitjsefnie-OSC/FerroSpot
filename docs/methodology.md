@@ -281,7 +281,9 @@ once and reused (#255, decision 47):
   for amd64, arm64 and armv7 and pushes it as
   `ghcr.io/gx1400/ferrospot-g4klx:<hash>`. `<hash>` (`scripts/g4klx-pin.sh hash`)
   covers every input: the `upstream/` submodule commits, `.gitmodules`,
-  `container/build-g4klx.sh`, `container/oled/`, the `xx` line and the whole
+  `container/build-g4klx.sh`, `container/oled/`, `container/m17/` (`go.mod`,
+  `go.sum`, `patches/`; Markdown files aren't inputs, so a wording edit
+  rebuilds nothing, #708), the `xx` line and the whole
   `g4klx-source` stage (base image digest, packages, steps). It runs on `main`
   only, and only when that tag is not published yet; it pushes by digest,
   attests provenance (plus BuildKit's SBOM and provenance) and tags the
