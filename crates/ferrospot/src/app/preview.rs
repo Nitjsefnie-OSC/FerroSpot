@@ -34,10 +34,16 @@ pub(super) async fn config_preview(
     }
     // `?fix=dmr_id` previews the DMR ID fix a refused answer offered (#490).
     let body = super::confirmed_fix(query.as_deref(), body);
+    preview_body(&state, body).await
+}
+
+/// The preview's answer for the candidate config `body`: also what link
+/// control's `"preview": true` answers for the config it would apply (#610).
+pub(crate) async fn preview_body(state: &Arc<State>, body: Bytes) -> Response {
     let sent = body.clone();
     // Read the files as no apply is half-way through writing them.
     let _guard = state.apply_lock.lock().await;
-    let st = Arc::clone(&state);
+    let st = Arc::clone(state);
     let result = tokio::task::spawn_blocking(move || {
         let text = std::str::from_utf8(&body).unwrap_or_default();
         preview::preview(text, &st.paths)

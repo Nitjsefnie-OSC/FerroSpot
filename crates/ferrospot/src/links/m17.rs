@@ -109,6 +109,8 @@ impl Provider for M17 {
         let link = match request.action {
             Action::Unlink => None,
             Action::Link => Some(target(ctx, request.target.as_deref().unwrap_or(""))?),
+            // A link is already the config's reflector: nothing more to keep.
+            Action::Keep => return Err(Refusal::no_keep(self.call_mode())),
         };
         // The startup link with the change in it: the restart path applies
         // it. The live path saves it once m17-gateway has taken the change,
@@ -118,12 +120,7 @@ impl Provider for M17 {
             ctx.config_text,
             link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),
         )
-        .ok_or_else(|| {
-            Refusal::new(
-                StatusCode::CONFLICT,
-                "The hotspot's settings file can't be changed from here. Fix it in Settings first.",
-            )
-        })?;
+        .ok_or_else(Refusal::settings_file)?;
         if let Some(socket) = live(ctx) {
             let saved = link.clone();
             let keep: super::Keep = std::sync::Arc::new(move |text: &str| {
