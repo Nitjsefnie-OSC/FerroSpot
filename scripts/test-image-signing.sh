@@ -7,8 +7,10 @@
 #   - accepts every digest image-sign.sh signed, by tag and by digest,
 #   - refuses an image signed with another key,
 #   - still accepts a signed image once an attestation bundle is attached,
-# that image-verify-signed.sh refuses to run without the policy installed, and
-# that it must run before the attestation is attached (see the last cases).
+# that image-verify-signed.sh refuses to run without the policy installed,
+# that `cosign verify --key` passes on the tag while no bundle is attached,
+# and why image.yml keeps the attestation out of the registry (see the last
+# cases).
 # Keyless signing needs the workflow's identity, so only the publish job
 # exercises it.
 #
@@ -167,14 +169,19 @@ refused "policy: an image signed with another key is refused" "signature verific
 refused "verify: an image signed with another key fails" "signature verification failed" verify bad
 refused "sign: no key, nothing signed" "COSIGN_PRIVATE_KEY is empty" \
 	"$here/image-sign.sh" "$repo" "$(cat "$tmp/unsigned.digest")" < "$tmp/unsigned.tsv"
+# The hand check host prep documents, on the tag (the index), as published:
+# image.yml keeps the provenance attestation out of the registry (decision
+# 141), so the index has no bundle and its signatures are seen.
+# shellcheck disable=SC2086 # flags are separate words on purpose
+accepted "cosign: the tag verifies by key with no bundle attached" \
+	"$cosign" verify --key "$tmp/signing/cosign.pub" $COSIGN_VERIFY_FLAGS "$repo:good"
 
-# The publish job's provenance attestation is a sigstore bundle stored with
-# the index. Podman doesn't read it, so the policy still accepts the image.
-# cosign 2.6 does: once a digest has a bundle, `cosign verify` checks only
-# bundles and no longer sees the signatures image-sign.sh attached. That is
-# why image.yml attests after image-verify-signed.sh, and why host prep's hand
-# check names a platform image. If the last case here starts to pass, cosign
-# has changed and both can be simplified.
+# Why the attestation stays out of the registry: there it would be a
+# sigstore bundle stored with the index. Podman doesn't read it, so the
+# policy still accepts the image. cosign 2.6 does: once a digest has a
+# bundle, `cosign verify` checks only bundles and no longer sees the
+# signatures image-sign.sh attached. If the last case here starts to pass,
+# cosign has changed and decision 141 can be revisited.
 attest() { # <tag>: attach a bundle to the index, signed by a key the policy doesn't name
 	echo '{}' > "$tmp/predicate.json"
 	COSIGN_PASSWORD=throwaway "$cosign" attest --yes --new-bundle-format \

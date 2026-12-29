@@ -810,24 +810,29 @@ podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
 You can check a signature by hand on any machine with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 2.x, against the key or against the workflow that built it (the second
-signature each image carries, recorded in sigstore's public log). Check the
-digest of the image the hotspot pulled, which the first line reads on the
-hotspot, not the `:main` tag:
+signature each image carries, recorded in sigstore's public log):
 
 ```sh
-digest=$(podman image inspect --format '{{.Digest}}' ghcr.io/gx1400/ferrospot:main)
-cosign verify --key deploy/signing/cosign.pub "ghcr.io/gx1400/ferrospot@$digest"
-cosign verify "ghcr.io/gx1400/ferrospot@$digest" \
+cosign verify --key deploy/signing/cosign.pub ghcr.io/gx1400/ferrospot:main
+cosign verify ghcr.io/gx1400/ferrospot:main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/gx1400/FerroSpot/.github/workflows/image.yml@refs/heads/main
 ```
 
-The tag names the multi-platform index, which also carries the build's
-provenance attestation. cosign 2.6 and later check only that attestation
-when a digest has one, so against the tag the first command fails
-(`no matching attestations`) and the second doesn't check the signature.
-Podman doesn't read the attestation, so the check on the hotspot is
-unaffected.
+To check the image the hotspot runs rather than the newest one, put
+`@$(podman image inspect --format '{{.Digest}}' ghcr.io/gx1400/ferrospot:main)`
+in place of `:main`, on the hotspot. The build's provenance (which workflow
+run, from which commit) is in GitHub's attestation store, not next to the
+image, and the [GitHub CLI](https://cli.github.com/) checks it:
+
+```sh
+gh attestation verify oci://ghcr.io/gx1400/ferrospot:main -R gx1400/FerroSpot
+```
+
+Signed images published before #896 also carry that attestation in the
+registry, and cosign 2.6 and later then check only it: against those tags
+the first `cosign verify` fails (`no matching attestations`). Check one of
+their platform digests instead (decision 141).
 
 ## Later phases
 
