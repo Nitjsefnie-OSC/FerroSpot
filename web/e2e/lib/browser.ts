@@ -47,8 +47,16 @@ export async function recordTimings(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as { __ux: { lcp: number; longTasks: LongTask[] } }
     w.__ux = { lcp: 0, longTasks: [] }
+    // Not the status bar's live line (#571): it is drawn again whenever a
+    // simulated call starts or ends, seconds after the load, and on a page
+    // with little text it would otherwise be the largest paint. A load
+    // left at 0 fails (paintedLcp in metrics.ts): the status bar's entries
+    // still raise the bar a later paint has to beat to get an entry.
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) w.__ux.lcp = e.startTime
+      for (const e of list.getEntries()) {
+        const el = (e as PerformanceEntry & { element?: Element | null }).element
+        if (!el?.closest('.status-bar')) w.__ux.lcp = e.startTime
+      }
     }).observe({ type: 'largest-contentful-paint', buffered: true })
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
