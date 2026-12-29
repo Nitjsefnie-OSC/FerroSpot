@@ -1343,7 +1343,7 @@ fn static_cache_control(served: &str) -> &'static str {
 
 /// Whether the request's `Accept-Encoding` allows gzip: `gzip`, or else `*`,
 /// listed without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     let mut gzip = None;
     let mut any = None;
     let items = headers
