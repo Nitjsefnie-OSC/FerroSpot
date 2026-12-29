@@ -97,6 +97,7 @@ test.describe('on a phone', () => {
     expect(await page.content()).not.toContain(KEY)
     await expect(page.getByRole('status').filter({ hasText: /change/ }).first()).toBeVisible()
     // Only the config API's check and preview are sent it, in the body.
+    await expect.poll(() => carried.length).toBeGreaterThan(0)
     for (const url of carried) expect(url).toMatch(/^\/api\/v1\/config\/(validate|preview)$/)
   })
 })

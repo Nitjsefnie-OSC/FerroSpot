@@ -346,6 +346,12 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode; entry?: Doc; 
     setEditing(still)
     if (!still) setVisible(false)
   }
+  // *Change* opened, then *Server* moved off BrandMeister with nothing
+  // typed: back to *Saved (hidden)* and *Remove key* only (#508 line 21).
+  if (editing && stored && p.spec.secret?.remove && p.spec.secret.removeOnly?.(p.entry)) {
+    setEditing(false)
+    setVisible(false)
+  }
   // The button that takes focus when the one clicked goes away.
   const next = useRef<HTMLButtonElement>(null)
   // Focus was in the control: if what held it went away (an apply ended

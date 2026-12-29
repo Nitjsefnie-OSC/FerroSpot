@@ -126,6 +126,24 @@ describe('Settings → Network logins: BrandMeister API key', () => {
     expect(within(box).getByRole('button', { name: 'Remove key' })).toHaveFocus()
   })
 
+  it('closes an open, empty Change when Server moves off BrandMeister', async () => {
+    setDemoConfig(WITH_KEY)
+    render(<Settings page="networks" />)
+    await screen.findByLabelText('Server')
+    fireEvent.click(within(field()!).getByRole('button', { name: 'Change' }))
+    expect(within(field()!).getByText('Type the new one')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Server'), { target: { value: 'tgif.network' } })
+    const box = field()!
+    expect(within(box).getByText('Saved (hidden)')).toBeInTheDocument()
+    expect(within(box).queryByRole('button', { name: 'Change' })).toBeNull()
+    expect(within(box).queryByRole('button', { name: 'Keep the saved one' })).toBeNull()
+    expect(within(box).getByRole('button', { name: 'Remove key' })).toBeInTheDocument()
+    expect(box.querySelector('.cfg-help')).toBeNull()
+    // Back on BrandMeister: Change again, not the box.
+    fireEvent.change(screen.getByLabelText('Server'), { target: { value: '3104.master.brandmeister.network' } })
+    expect(within(field()!).getByRole('button', { name: 'Change' })).toBeInTheDocument()
+  })
+
   it('says where the key goes behind its (i), in every state', async () => {
     setDemoConfig(WITH_KEY)
     render(<Settings page="networks" />)
