@@ -19,6 +19,7 @@ import { m17HourAt, m17SnapshotAt } from './m17.ts'
 import { demoM17Request, setDemoM17Variant, withDemoM17Link } from './m17Links.ts'
 import { DEMO_RADIO_ID, hourAt, snapshotAt, waitsAt } from './scenario.ts'
 import { demoSystem } from './system.ts'
+import { demoHttps, demoHttpsState, type DemoHttpsState } from './https.ts'
 import { decodeSetupDraft, type SetupDraft } from '../setup/api.ts'
 import { PASSWORD_PATH, ruleBreak, type RuleBreak } from '../auth/password.ts'
 import './demo.css'
@@ -179,6 +180,14 @@ export function setDemoOff(modes: readonly string[]): void {
   demoOff = modes
 }
 
+/** `?demo-https=degraded` (or off, starting, selfsigned, error): the HTTPS
+ * state Settings → Security shows (#100); on with own files otherwise. */
+let demoHttpsAt: DemoHttpsState = 'on'
+
+export function setDemoHttps(state: DemoHttpsState): void {
+  demoHttpsAt = state
+}
+
 function withDemoOff(s: Snapshot): Snapshot {
   if (demoOff.length === 0 || !s.modes) return s
   const modes = { ...s.modes }
@@ -316,6 +325,8 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
         return json(demoAuth === 'signed-in' ? demoAbout : { ...demoAbout, updates: undefined })
       case '/api/v1/auth/settings':
         return json({ anonymous_view: demoAnonymous })
+      case '/api/v1/https':
+        return demoAuth === 'signed-in' ? json(demoHttps(demoHttpsAt, now)) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/me/layout':
         return demoAuth === 'signed-in' ? json(demoLayout) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/layout/default':
@@ -716,6 +727,7 @@ export function installDemo() {
   if (params.has('demo-layout-file')) setDemoLayoutFile(params.get('demo-layout-file'))
   if (params.has('demo-enforced')) setDemoEnforced(true)
   if (params.has('demo-off')) setDemoOff((params.get('demo-off') ?? '').split(',').filter(Boolean))
+  if (params.has('demo-https')) setDemoHttps(demoHttpsState(params.get('demo-https')))
   const realFetch = window.fetch.bind(window)
   window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : null

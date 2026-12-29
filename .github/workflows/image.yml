@@ -539,17 +539,18 @@ jobs:
           cp deploy/signing/policy.json ~/.config/containers/policy.json
           cp deploy/signing/registries.d/ferrospot.yaml ~/.config/containers/registries.d/ferrospot.yaml
           scripts/image-verify-signed.sh deploy/signing "$IMAGE" "$DIGEST" < platforms.tsv
-      # After the signature check, not before it: the attestation is a
-      # sigstore bundle stored with the index, and once a digest has one,
-      # cosign 2.6 checks only bundles and no longer sees the index's two
-      # signatures (scripts/test-image-signing.sh shows it). Podman ignores
-      # the bundle, so hosts are unaffected either way.
+      # The attestation goes to GitHub's attestation store only (decision
+      # 141; check it with `gh attestation verify`). Pushed to the registry
+      # it would be a sigstore bundle on the index, and once a digest has
+      # one, cosign 2.6 checks only bundles and no longer sees the index's
+      # two signatures (scripts/test-image-signing.sh shows it), so
+      # `cosign verify --key` on the tag would fail.
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
-          push-to-registry: true
+          push-to-registry: false
       - name: Tag the scanned digest
         env:
           TAGS: ${{ steps.meta.outputs.tags }}

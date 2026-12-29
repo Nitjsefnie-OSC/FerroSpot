@@ -86,7 +86,7 @@ expect "keys in order" is "memory_peak_mib limit_memory idle_cpu_percent steady_
 
 begin "budget and baseline files parse"
 for k in limit_memory limit_cpus limit_pids memory_steady_mib memory_peak_mib ferrospot_rss_mib \
-	idle_cpu_percent steady_cpu_percent writes_per_10min_kib load_sse_clients load_put_kib \
+	idle_cpu_percent ci_idle_cpu_allowance_percent steady_cpu_percent writes_per_10min_kib load_sse_clients load_put_kib \
 	soak_growth_mib idle_seconds steady_seconds; do
 	expect "budgets has $k" quiet conf_get "$root/docs/resource-budgets.toml" "$k"
 done
@@ -127,6 +127,41 @@ expect "within: equal" within 128 128
 expect "within: above fails" fails within 128.1 128
 expect "within: none passes" within 999 none
 expect "within: empty passes" within 999 ""
+expect "plus" is 1.5 plus 1.0 0.5
+expect "plus zero keeps the budget" is 1 plus 1.0 0
+
+begin "ci_allowance (#908)"
+expect "CI=true gets the allowance" is 0.5 env CI=true sh -c '. "$1"; ci_allowance 0.5' _ "$root/scripts/lib/resource-lib.sh"
+expect "CI unset gets none" is 0 env -u CI sh -c '. "$1"; ci_allowance 0.5' _ "$root/scripts/lib/resource-lib.sh"
+expect "CI=false gets none" is 0 env CI=false sh -c '. "$1"; ci_allowance 0.5' _ "$root/scripts/lib/resource-lib.sh"
+expect "CI=0 gets none" is 0 env CI=0 sh -c '. "$1"; ci_allowance 0.5' _ "$root/scripts/lib/resource-lib.sh"
+
+begin "measure_twice (#908)"
+# A stub measurement: prints the next line of a file of values, one per call.
+mt_vals=$work/mt.vals
+mt_calls=$work/mt.calls
+next_val() {
+	n=$(($(cat "$mt_calls") + 1))
+	echo "$n" >"$mt_calls"
+	sed -n "${n}p" "$mt_vals"
+}
+mt() { # <limit> <values...>: run measure_twice on the stub; print output, exit and calls
+	lim=$1
+	shift
+	printf '%s\n' "$@" >"$mt_vals"
+	echo 0 >"$mt_calls"
+	out=$(measure_twice "$lim" next_val) && rc=0 || rc=$?
+	echo "$out rc=$rc calls=$(cat "$mt_calls")"
+}
+expect "within: one window" is "0.46 rc=0 calls=1" mt 1.5 0.46 9
+expect "equal to the limit: one window" is "1.5 rc=0 calls=1" mt 1.5 1.5 9
+expect "noisy window, then within: passes, both shown" is "1.62 0.44 rc=0 calls=2" mt 1.5 1.62 0.44
+expect "over twice: fails, both shown" is "1.62 1.7 rc=1 calls=2" mt 1.5 1.62 1.7
+expect "never a third window" is "2 3 rc=1 calls=2" mt 1.5 2 3 0.1
+expect "a failed measurement is an error, not a pass" is "rc=2" \
+	sh -c '. "$1"; measure_twice 1 false >/dev/null; echo "rc=$?"' _ "$root/scripts/lib/resource-lib.sh"
+
+begin arithmetic
 expect "growth +10%" is 10.0 growth_percent 110 100
 expect "growth -25%" is -25.0 growth_percent 75 100
 expect "growth with zero baseline fails" fails growth_percent 1 0

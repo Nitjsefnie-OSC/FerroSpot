@@ -68,7 +68,7 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
   const [{ help: helpPref }] = useDisplayPrefs()
   const schema = editor.schema!
   const setting = settingAt(schema, path, editor.draft)
-  if (!setting || setting.kind === 'table' || (spec.when && !spec.when(editor.draft, entry))) return null
+  if (!setting || setting.kind === 'table' || (spec.when && !spec.when(editor.draft, entry, getIn(editor.saved, path)))) return null
   // Groups of its own per slot, with their own hints (#510).
   if (spec.control === 'talkgroups') return <Talkgroups path={path} editor={editor} />
   if (spec.control === 'login') return <LoginId path={path} editor={editor} errors={errors} />
@@ -87,6 +87,14 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
   const m = fieldMeta({ spec, setting, kind, value, saved: getIn(editor.saved, path), fresh: !!fresh })
   const help = spec.helpFor?.(entry) ?? spec.help
   const hint = help && `${id}-help`
+  // A secret that says so shows its help only beside a box (#508): the
+  // control draws it, and puts it in the box's description.
+  const boxHelp = kind === 'secret' && spec.secret?.boxHelp && help
+  const helpLine = help && (
+    <span className="detail cfg-help" id={hint}>
+      {t(help)}
+    </span>
+  )
   // Detailed: the tip's text is one more line of help; Brief: the (i).
   // Neither on slot fields, which have no label line; a secret draws its own.
   const tipKey = kind === 'slots' ? undefined : spec.tip
@@ -101,13 +109,13 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
   const Warning = spec.warning
   const warn = Warning && `${id}-warn`
   const After = spec.after
-  const describedBy = [unit, hint, tipLine, warned, warn, was, dflt, err].filter(Boolean).join(' ') || undefined
+  const describedBy = [unit, boxHelp ? undefined : hint, tipLine, warned, warn, was, dflt, err].filter(Boolean).join(' ') || undefined
   const props: ControlProps = { id, spec, path, setting, value, describedBy, invalid: shown.length > 0, onLeave: () => setLeft(true), editor }
   let control: ReactNode
   if (kind === 'boolean') control = <Switch {...props} />
   else if (kind === 'choice') control = <Choice {...props} />
   else if (kind === 'integer' || kind === 'number') control = <NumberInput {...props} />
-  else if (kind === 'secret') control = <Secret {...props} label={label} tip={tip} />
+  else if (kind === 'secret') control = <Secret {...props} label={label} tip={tip} entry={entry} help={boxHelp ? { id: hint!, line: helpLine } : undefined} />
   else if (kind === 'slots') control = <Slots {...props} label={label} />
   else if (kind === 'string') control = <TextInput {...props} />
   else return null // coverage: ignore no page lists a value list without a control; such a setting is kept as it is
@@ -133,11 +141,7 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
           )}
         </span>
       )}
-      {help && (
-        <span className="detail cfg-help" id={hint}>
-          {t(help)}
-        </span>
-      )}
+      {!boxHelp && helpLine}
       {tipLine && (
         <span className="detail cfg-help" id={tipLine}>
           {t(tipKey!)}
@@ -325,8 +329,9 @@ function TextInput(p: ControlProps) {
 /** Write-only (docs/ux.md "Forms"): a stored secret shows "Saved (hidden)"
  * and *Change*, never the value; the API keeps it while the placeholder is
  * sent back (decision 36). With `secret.remove` in its spec, *Remove* leaves
- * it out of the draft, which clears it on apply. */
-function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
+ * it out of the draft, which clears it on apply; `secret.removeOnly` takes
+ * *Change* away, and `p.help` is the help line, drawn only beside a box. */
+function Secret(p: ControlProps & { label: string; tip: ReactNode; entry?: Doc; help?: { id: string; line: ReactNode } }) {
   const stored = p.value === PLACEHOLDER
   const [editing, setEditing] = useState(false)
   const [visible, setVisible] = useState(false)
@@ -340,6 +345,12 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
     const still = typed && getIn(p.editor.saved, p.path) === PLACEHOLDER
     setEditing(still)
     if (!still) setVisible(false)
+  }
+  // *Change* opened, then *Server* moved off BrandMeister with nothing
+  // typed: back to *Saved (hidden)* and *Remove key* only (#508 line 21).
+  if (editing && stored && p.spec.secret?.remove && p.spec.secret.removeOnly?.(p.entry)) {
+    setEditing(false)
+    setVisible(false)
   }
   // The button that takes focus when the one clicked goes away.
   const next = useRef<HTMLButtonElement>(null)
@@ -400,7 +411,8 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
     )
   }
   if (stored && !editing) {
-    const change = (
+    const fixed = remove && p.spec.secret?.removeOnly?.(p.entry)
+    const change = fixed ? null : (
       <button type="button" className="button" ref={next} aria-describedby={described} onClick={() => setEditing(true)}>
         {t('settings.secret.change')}
       </button>
@@ -417,7 +429,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
             // Wraps as one under "Saved (hidden)" on a phone.
             <span className="cfg-secret-actions">
               {change}
-              <button type="button" className="button ghost" aria-describedby={described} onClick={() => swap(() => setValue(p.path, undefined))}>
+              <button type="button" className="button ghost" ref={fixed ? next : undefined} aria-describedby={described} onClick={() => swap(() => setValue(p.path, undefined))}>
                 {t(remove)}
               </button>
             </span>
@@ -447,7 +459,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
         <input
           {...common(p)}
           ref={box}
-          aria-describedby={[stateId, p.describedBy].filter(Boolean).join(' ')}
+          aria-describedby={[stateId, p.help?.id, p.describedBy].filter(Boolean).join(' ')}
           type={visible ? 'text' : 'password'}
           autoComplete={p.spec.autoComplete ?? 'new-password'}
           spellCheck={false}
@@ -455,7 +467,11 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
           className={p.spec.mono ? 'mono' : undefined}
           // The saved one is replaced only once something is typed.
           autoFocus={editing}
-          onChange={(e) => setValue(p.path, e.target.value === '' ? (editing ? PLACEHOLDER : undefined) : e.target.value)}
+          onChange={(e) => {
+            // A pasted key often ends in a space or a line break.
+            const typed = p.spec.secret?.trim ? e.target.value.trim() : e.target.value
+            setValue(p.path, typed === '' ? (editing ? PLACEHOLDER : undefined) : typed)
+          }}
         />
         <button
           type="button"
@@ -468,6 +484,7 @@ function Secret(p: ControlProps & { label: string; tip: ReactNode }) {
         </button>
         {editing && keep}
       </span>
+      {p.help?.line}
     </>
   )
 }

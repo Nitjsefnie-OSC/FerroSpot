@@ -28,6 +28,7 @@ import { HOSTFILE_FIELDS } from './hostfiles/rows.ts'
 import { CantRunWarning } from './RadioModes.tsx'
 import StationIdWarning from './StationIdWarning.tsx'
 import { StationDmrFix } from './DmrFix.tsx'
+import ApiKeyStatus from './dmr/ApiKeyStatus.tsx'
 import FrequencySection from './radio/FrequencySection.tsx'
 import StartupSection from './ysf/StartupSection.tsx'
 import { preloadStartupPicker } from './ysf/pickerChunk.ts'
@@ -75,12 +76,16 @@ export interface FieldSpec {
    * RadioID's word on a DMR ID or a BrandMeister API key's check. */
   warning?: ComponentType<import('./Fields.tsx').WarningProps>
   /** A secret's words where *password* doesn't fit: its *Show* button, and
-   * *Remove*, which only a secret that names it offers (#508). */
-  secret?: { show: Key; remove: Key }
+   * *Remove*, which only a secret that names it offers (#508). `boxHelp`:
+   * the help shows only beside a box, not under a saved secret; `trim`:
+   * spaces around what is typed are dropped; `removeOnly`: no *Change* for
+   * a saved one while it holds. */
+  secret?: { show: Key; remove: Key; boxHelp?: boolean; trim?: boolean; removeOnly?: (entry?: Doc) => boolean }
   /** A block of its own under the field's error, e.g. the DMR ID fix. */
   after?: ComponentType<{ editor: import('./store.ts').Editor }>
   /** Shown only while this holds, e.g. beacon timing only for timed beacons. */
-  when?: (doc: Doc, entry?: Doc) => boolean
+  /** `saved` is the field's own saved value. */
+  when?: (doc: Doc, entry?: Doc, saved?: import('./toml.ts').Value) => boolean
   autoComplete?: string
   /** The schema's default means "not given" (0° latitude), not a value to
    * reset to: no *Reset to default*. */
@@ -331,6 +336,25 @@ export const PAGES: readonly PageSpec[] = [
               helpFor: passwordHelp,
               advice: passwordAdvice,
               autoComplete: 'new-password',
+            },
+            // Write-only (#508, decision 116), BrandMeister only; on another
+            // network while it holds one, only so that it can be removed.
+            {
+              path: 'api_key',
+              label: 'settings.networks.apiKey',
+              help: 'settings.networks.apiKeyHelp',
+              tip: 'settings.networks.apiKeyTip',
+              mono: true,
+              autoComplete: 'off',
+              secret: {
+                show: 'settings.networks.apiKeyShow',
+                remove: 'settings.networks.apiKeyRemove',
+                boxHelp: true,
+                trim: true,
+                removeOnly: (entry) => !isBrandMeister(entry?.address),
+              },
+              warning: ApiKeyStatus,
+              when: (_doc, entry, saved) => isBrandMeister(entry?.address) || entry?.api_key !== undefined || saved !== undefined,
             },
             // The suffix select, the login it gives and a login of its own
             // (#622, LoginId.tsx); `id` is drawn there and listed only for its
