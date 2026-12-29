@@ -7,7 +7,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { BUDGETS } from './budgets.ts'
 import { emulatePhone, openRoute, readTimings, recordTimings, report, waitForCalls } from './lib/browser.ts'
-import { LOAD_SAMPLES, longestTask, median } from './lib/metrics.ts'
+import { longestTask, sampleWithRetry, timeBudgets, timeMisses, type LoadSample } from './lib/metrics.ts'
 import { ROUTES } from './routes.ts'
 import { TARGETS } from './targets.ts'
 
@@ -115,9 +115,9 @@ test('a picked translation costs the first load nothing measurable', async ({ br
   const [first] = await translations(probe)
   await probe.close()
   test.skip(!first, 'no translation in the build yet')
-  const lcp: number[] = []
-  const longest: number[] = []
-  for (let n = 1; n <= LOAD_SAMPLES; n++) {
+  // The CI allowance and one retry of a miss, as in perf.e2e.ts (decision 142, #908).
+  const b = timeBudgets(BUDGETS.load, !!process.env.CI, BUDGETS.ciTimeAllowance)
+  const sample = async (): Promise<LoadSample> => {
     const context = await browser.newContext()
     try {
       const page = await context.newPage()
@@ -130,14 +130,15 @@ test('a picked translation costs the first load nothing measurable', async ({ br
       await expect(page.locator('html')).toHaveAttribute('lang', new RegExp(`^${first!.code}`))
       await page.waitForTimeout(2_000)
       const t = await readTimings(page)
-      lcp.push(t.lcp)
-      longest.push(longestTask(t.longTasks))
+      return { lcp: t.lcp, tti: 0, longest: longestTask(t.longTasks), total: 0 }
     } finally {
       await context.close()
     }
   }
-  report('LCP with a translation, median', median(lcp), ' ms')
-  report('longest task with a translation, median', median(longest), ' ms')
-  expect.soft(median(lcp), 'largest contentful paint, median (ms)').toBeLessThanOrEqual(BUDGETS.load.lcpMs)
-  expect.soft(median(longest), 'longest main-thread task, median (ms)').toBeLessThanOrEqual(BUDGETS.load.longTaskMs)
+  const run = await sampleWithRetry(sample, (m) => timeMisses(m, b, ['lcp', 'longest']))
+  if (run.retried) report('LCP with a translation, first median', run.first.lcp, ' ms')
+  report('LCP with a translation, median', run.final.lcp, ' ms')
+  report('longest task with a translation, median', run.final.longest, ' ms')
+  expect.soft(run.final.lcp, 'largest contentful paint, median (ms)').toBeLessThanOrEqual(b.lcpMs)
+  expect.soft(run.final.longest, 'longest main-thread task, median (ms)').toBeLessThanOrEqual(b.longTaskMs)
 })
