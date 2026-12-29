@@ -2,7 +2,7 @@
 # Unit tests for the repo's shell scripts: the container helpers in
 # rootfs/usr/local/lib/ferrospot/, the mosquitto s6 run script,
 # scripts/upstream-refs.sh, scripts/gha-cache-prune.sh (stub gh),
-# scripts/ci-changes.sh, scripts/ci-ok.sh and
+# scripts/ci-changes.sh, scripts/ci-ok.sh, scripts/ux-shard.sh (stub lister) and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
 # this repo's own img/screenshots/captured/ entries), the auto-update
@@ -1547,6 +1547,10 @@ changes "a script change" 'scripts/smoke-test.sh'
 expect "code (no trailing newline)" has "$out" "code=true"
 expect "no UX" has "$out" "ux=false"
 
+changes "the UX shard split (#911)" 'scripts/ux-shard.sh'
+expect "code" has "$out" "code=true"
+expect "UX" has "$out" "ux=true"
+
 changes "the Dockerfile" 'Dockerfile
 '
 expect "code" has "$out" "code=true"
@@ -1638,6 +1642,30 @@ unbuilt="rust=skipped cargo-deny=skipped web=skipped diff-coverage=skipped image
 	ciok "an argument without a result" pull_request true true $always ux=
 	expect "exits 2" status_is 2
 	expect "says which" has "$out" "not a job=result argument: ux="
+
+	# The UX suite runs as shards plus a report job (#911).
+	ciok "shards and report green" pull_request true true $always $built ux=success ux-report=success
+	expect "passes" status_is 0
+
+	ciok "a failed shard fails though the report merged" pull_request true true $always $built ux=failure ux-report=success
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: failure -> fail"
+
+	ciok "a failed report fails (a test in no shard)" pull_request true true $always $built ux=success ux-report=failure
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux-report: failure -> fail"
+
+	ciok "the report skipped though the shards passed" pull_request true true $always $built ux=success ux-report=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux-report: skipped -> fail"
+
+	ciok "both skipped: no UX change" pull_request true false $always $built ux=skipped ux-report=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux-report: skipped -> ok (its inputs didn't change)"
+
+	ciok "both skipped in the merge queue" merge_group true true $always $built ux=skipped ux-report=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux-report: skipped -> ok (pull requests only)"
 }
 
 begin "ci-ok: no arguments"
@@ -1653,6 +1681,99 @@ expect "found the needs list" test -n "$needs"
 for job in $needs; do
 	expect "$job" has "$root/.github/workflows/ci.yml" "$job=\${{ needs.$job.result }}"
 done
+
+# --- scripts/ux-shard.sh (#911) ----------------------------------------------
+# A stub lister stands in for `playwright test --list`: call k prints
+# $sb/list.k (call 1 is the whole suite, calls 2 to 5 are shards 1 to 4), in
+# Playwright's format, and records its arguments.
+
+# shard_lists <all> <s1> <s2> <s3> <s4>: each a space-separated list of tests.
+shard_lists() {
+	k=1
+	for l in "$@"; do
+		: >"$sb/list.$k"
+		echo "Listing tests:" >>"$sb/list.$k"
+		for t in $l; do
+			printf '  %s.e2e.ts:1:1 › %s works\n' "$t" "$t" >>"$sb/list.$k"
+		done
+		echo "Total: 0 tests in 0 files" >>"$sb/list.$k"
+		k=$((k + 1))
+	done
+	echo 0 >"$sb/calls"
+	stub fake-playwright 'n=$(($(cat "$SB/calls") + 1)); echo "$n" >"$SB/calls"; echo "$*" >>"$SB/args"; cat "$SB/list.$n" 2>/dev/null || true'
+}
+uxshard() {
+	rc=0
+	SB=$sb PLAYWRIGHT="$sb/bin/fake-playwright" sh "$root/scripts/ux-shard.sh" "$@" >"$out" 2>&1 </dev/null || rc=$?
+}
+
+begin "ux-shard: every test in exactly one shard"
+shard_lists "a b c d e" "a" "b c" "d" "e"
+uxshard --check
+expect "exits 0" status_is 0
+expect "counts each shard" has "$out" "shard 2: 2 tests"
+expect "says all are covered" has "$out" "ok: all 5 tests, each in exactly one of 4 shards"
+expect "lists the whole suite first, without filters" has "$sb/args" "test --list"
+expect "lists shard 2 with its file filter and perf's settings pages left out" \
+	has "$sb/args" '/(p|q|r|sc)[^/]*\.e2e\.ts$ --grep-invert perf\.e2e\.ts .*\(/settings/'
+expect "lists shard 3 with perf's settings pages only" \
+	has "$sb/args" '/([e-o][^/]*|perf)\.e2e\.ts$ --grep-invert perf\.e2e\.ts (?!.*\(/settings/)'
+
+begin "ux-shard: a test in no shard fails"
+shard_lists "a b c d e" "a" "b" "d" "e"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the test" has "$out" "c.e2e.ts:1:1 › c works"
+expect "says why" has "$out" "in no shard"
+
+begin "ux-shard: a test in two shards fails"
+shard_lists "a b c" "a" "b" "c" "a"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the test" has "$out" "a.e2e.ts:1:1 › a works"
+expect "says why" has "$out" "in more than one shard"
+
+begin "ux-shard: an empty shard fails"
+shard_lists "a b" "a b" "" "x" "y"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the shard" has "$out" "shard 2 has no tests"
+
+begin "ux-shard: no tests listed fails"
+shard_lists "" "" "" "" ""
+uxshard --check
+expect "exits 1" status_is 1
+expect "says so" has "$out" "Playwright listed no tests"
+
+begin "ux-shard: usage"
+shard_lists "a"
+uxshard
+expect "no arguments exits 2" status_is 2
+expect "prints the usage" has "$out" "Usage:"
+uxshard img 5
+expect "a shard past 4 exits 2" status_is 2
+uxshard img
+expect "an image without a shard exits 2" status_is 2
+uxshard --list
+expect "--list without a shard exits 2" status_is 2
+uxshard --check extra
+expect "--check with an argument exits 2" status_is 2
+
+begin "ux-shard: --list prints one shard"
+shard_lists "x y" "x y"
+echo 1 >"$sb/calls"
+uxshard --list 1
+expect "exits 0" status_is 0
+expect "prints its tests" has "$out" "y.e2e.ts:1:1 › y works"
+expect "with shard 1's filter" has "$sb/args" '/[a-d][^/]*\.e2e\.ts$'
+
+# The real suite, where web/node_modules is installed (a local run; in CI the
+# UX suite's report job runs --check itself).
+if [ -d "$root/web/node_modules/@playwright/test" ]; then
+	begin "ux-shard: this repo's tests are each in exactly one shard"
+	run sh "$root/scripts/ux-shard.sh" --check
+	expect "exits 0" status_is 0
+fi
 
 # --- scripts/upstream-refs.sh -------------------------------------------
 

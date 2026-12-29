@@ -398,14 +398,22 @@ would have let them merge (#211 merged that way with a real regression).
   about 21 minutes after a push that reaches the suite, where it took about
   8.5 (image, then the smoke test at 4.8). No runner time is added: the
   suite already ran on those pull requests. Pull requests that don't touch
-  its inputs, and docs-only ones, are as fast as before.
-- **One job, not shards (#718).** Splitting it across runners was tried on
-  #715 and dropped. In two shards it passed; in three, the shard that began
-  at `pressed.e2e.ts` failed `scroll.e2e.ts`'s Activity checks, because a
-  new instance has too few calls for that page to scroll, where the unsplit
-  suite reaches the file after about 10 minutes of traffic. Until each file
-  passes on a fresh instance, a split passes or fails by where the cut
-  falls. `perf.e2e.ts` alone is 6.7 of the suite's 16 minutes of test time.
+  its inputs, and docs-only ones, are as fast as before. Since the suite
+  runs in four shards (#911, next point), `CI OK` reports about 10 minutes
+  after such a push: on #913 the shards took 5.5 to 6.6 minutes and the
+  suite 7.0 from the first shard's start to the merged report, against 21.0
+  for the single job, for about 3 more runner-minutes.
+- **Four shards, cut by hand (#911).** By late December the suite took
+  about 21 minutes in one job. Playwright's own `--shard` splits by test
+  count, which would put all of `perf.e2e.ts` (about 7.5 of 20 minutes) and
+  a quarter of the rest in one shard, so `scripts/ux-shard.sh` cuts by
+  measured time instead, and splits `perf.e2e.ts` in two by test title. A
+  first try on #715 failed (#718): a shard that began at `pressed.e2e.ts`
+  failed `scroll.e2e.ts`'s Activity checks, because a new instance has too
+  few calls for that page to scroll. So `scroll.e2e.ts` runs after `perf`'s
+  minutes of traffic in shard 2, as it did in the single job. Until every
+  file passes on a fresh instance (#718), moving a cut can move such a
+  failure.
 - **No retries, no changed budgets.** A failure from runner noise (#671: the
   first-load budget on a slow runner, about 1 run in 20 in that sample) is
   handled by re-running the job, and fixed in the page, not in the check.
@@ -577,21 +585,36 @@ the run as the `rust-lcov` and `web-lcov` artifacts (14 days).
 The end-to-end UX suite (#95; NFR-1, NFR-11) runs the real image with the
 simulator and drives it with headless Chromium (Playwright). CI runs it on
 every PR that touches `web/`, `crates/`, `rootfs/` or the `Dockerfile`
-(`ci.yml`, job `ux`, on the image that workflow builds once;
+(`ci.yml`, jobs `ux` and `ux-report`, on the image that workflow builds once;
 [required](#the-ux-suite-is-required) through `CI OK`), and a 10-minute
 memory run weekly (`.github/workflows/ux.yml`); the Playwright report is
 uploaded as the `playwright-report` artifact.
+
+In CI the suite runs as four shards, each on its own runner with its own
+instances and still one test at a time (#911). `scripts/ux-shard.sh` says
+which files run in which shard; `UX suite (report)` merges the shards' blob
+reports into the one `playwright-report` artifact and fails if a test is in
+no shard or in two. Shards go by file name, so a new e2e file needs no edit,
+unless its name starts with something other than a lowercase letter. A failed
+shard doesn't stop the others, and *Re-run failed jobs* repeats only that
+shard (and the report).
 
 Run it locally (Docker or Podman; Node only for `npm ci`):
 
 ```sh
 docker build -t ferrospot:dev .
 (cd web && npm ci)
-scripts/ux-test.sh ferrospot:dev                       # everything, about 5 minutes
+scripts/ux-test.sh ferrospot:dev                       # everything, about 20 minutes
 scripts/ux-test.sh ferrospot:dev e2e/a11y.e2e.ts       # one file
 scripts/ux-test.sh ferrospot:dev -g 'operator journey' # by title
+scripts/ux-shard.sh ferrospot:dev 3                    # one CI shard
+scripts/ux-test.sh ferrospot:dev --shard=2/4           # Playwright's own split, by test count
+scripts/ux-shard.sh --check                            # every test in one shard
 UX_SOAK_SECONDS=600 scripts/ux-test.sh ferrospot:dev e2e/smooth.e2e.ts
 ```
+
+`scripts/ux-test.sh` passes every argument after the image to `playwright
+test`.
 
 Open `web/playwright-report/index.html` for the results; each test lists its
 measurements (LCP, time to interactive, bytes, frame gaps, heap, axe findings).
