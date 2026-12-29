@@ -398,7 +398,11 @@ would have let them merge (#211 merged that way with a real regression).
   about 21 minutes after a push that reaches the suite, where it took about
   8.5 (image, then the smoke test at 4.8). No runner time is added: the
   suite already ran on those pull requests. Pull requests that don't touch
-  its inputs, and docs-only ones, are as fast as before.
+  its inputs, and docs-only ones, are as fast as before. Since the suite
+  runs in four shards (#911, next point), `CI OK` reports about 10 minutes
+  after such a push: on #913 the shards took 5.5 to 6.6 minutes and the
+  suite 7.0 from the first shard's start to the merged report, against 21.0
+  for the single job, for about 3 more runner-minutes.
 - **Four shards, cut by hand (#911).** By late December the suite took
   about 21 minutes in one job. Playwright's own `--shard` splits by test
   count, which would put all of `perf.e2e.ts` (about 7.5 of 20 minutes) and
