@@ -17,6 +17,8 @@ import {
   formatBytes,
   longestTask,
   QUIET_WINDOW_MS,
+  onCi,
+  retryNote,
   sampleWithRetry,
   timeBudgets,
   timeMisses,
@@ -79,10 +81,10 @@ test.describe('first load on a low-end phone', () => {
       test.slow()
       // The timing budgets apply to the median of the loads (decision 23,
       // #253), with the CI allowance on a runner (decision 142, #908).
-      const b = { ...BUDGETS.load, ...timeBudgets(BUDGETS.load, !!process.env.CI, BUDGETS.ciTimeAllowance) }
+      const b = { ...BUDGETS.load, ...timeBudgets(BUDGETS.load, onCi(process.env.CI), BUDGETS.ciTimeAllowance) }
       const run = await sampleWithRetry((n) => sampleLoad(browser, route, n), (m) => timeMisses(m, b))
       const { samples, final: m } = run
-      if (run.retried) report('LCP, first median', run.first.lcp, ' ms')
+      if (run.retried) report('retry', retryNote(run.first, b))
       report('LCP', m.lcp, ' ms')
       report('interactive', m.tti ?? Number.NaN, ' ms')
       report('longest task', m.longest, ' ms')

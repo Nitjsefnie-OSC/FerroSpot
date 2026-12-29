@@ -7,7 +7,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { BUDGETS } from './budgets.ts'
 import { emulatePhone, openRoute, readTimings, recordTimings, report, waitForCalls } from './lib/browser.ts'
-import { longestTask, sampleWithRetry, timeBudgets, timeMisses, type LoadSample } from './lib/metrics.ts'
+import { longestTask, onCi, retryNote, sampleWithRetry, timeBudgets, timeMisses, type LoadSample } from './lib/metrics.ts'
 import { ROUTES } from './routes.ts'
 import { TARGETS } from './targets.ts'
 
@@ -116,7 +116,7 @@ test('a picked translation costs the first load nothing measurable', async ({ br
   await probe.close()
   test.skip(!first, 'no translation in the build yet')
   // The CI allowance and one retry of a miss, as in perf.e2e.ts (decision 142, #908).
-  const b = timeBudgets(BUDGETS.load, !!process.env.CI, BUDGETS.ciTimeAllowance)
+  const b = timeBudgets(BUDGETS.load, onCi(process.env.CI), BUDGETS.ciTimeAllowance)
   const sample = async (): Promise<LoadSample> => {
     const context = await browser.newContext()
     try {
@@ -136,7 +136,7 @@ test('a picked translation costs the first load nothing measurable', async ({ br
     }
   }
   const run = await sampleWithRetry(sample, (m) => timeMisses(m, b, ['lcp', 'longest']))
-  if (run.retried) report('LCP with a translation, first median', run.first.lcp, ' ms')
+  if (run.retried) report('retry with a translation', retryNote(run.first, b, ['lcp', 'longest']))
   report('LCP with a translation, median', run.final.lcp, ' ms')
   report('longest task with a translation, median', run.final.longest, ' ms')
   expect.soft(run.final.lcp, 'largest contentful paint, median (ms)').toBeLessThanOrEqual(b.lcpMs)

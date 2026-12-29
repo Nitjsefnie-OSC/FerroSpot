@@ -169,3 +169,24 @@ export async function sampleWithRetry(
   for (let n = LOAD_SAMPLES + 1; n <= 2 * LOAD_SAMPLES; n++) samples.push(await sample(n))
   return { first, final: medianLoad(samples), retried: true, samples }
 }
+
+/** Whether this run is on CI: `CI` set to anything but empty, `0` or
+ * `false` (GitHub sets `true`). */
+export function onCi(value: string | undefined): boolean {
+  return value !== undefined && !['', '0', 'false'].includes(value.trim().toLowerCase())
+}
+
+type Check = 'lcp' | 'interactive' | 'longest'
+
+/** What a retry is reported with (#908): which budgets the first median
+ * missed, and the first median of each measured check, so the log shows both
+ * values without reading every sample. */
+export function retryNote(first: LoadSample, b: TimeBudgets, checks: readonly Check[] = ['lcp', 'interactive', 'longest']): string {
+  const ms = (v: number | undefined) => (v === undefined ? 'never' : `${Math.round(v)} ms`)
+  const value: Record<Check, string> = {
+    lcp: `LCP ${ms(first.lcp)}`,
+    interactive: `interactive ${ms(first.tti)}`,
+    longest: `longest task ${ms(first.longest)}`,
+  }
+  return `missed ${timeMisses(first, b, checks).join(', ')}; first medians: ${checks.map((c) => value[c]).join(', ')}`
+}
