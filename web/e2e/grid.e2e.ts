@@ -13,7 +13,7 @@ import { resetLayout } from './auth.ts'
 import { issue, TARGETS } from './targets.ts'
 
 const LAYOUT_KEY = 'ferrospot.dashboard.layout.desktop'
-const DEFAULT_ORDER = ['activity', 'now', 'radio', 'networks', 'modes', 'services', 'health']
+const DEFAULT_ORDER = ['now', 'activity', 'radio', 'networks', 'modes', 'services', 'health']
 
 test.beforeEach(({ request }) => resetLayout(request, TARGETS.sim))
 test.afterEach(({ request }) => resetLayout(request, TARGETS.sim))
@@ -131,20 +131,22 @@ for (const width of [1024, 1280, 1440]) {
   })
 }
 
-/** The maintainer's width rule on the default layout: the pair under
- * Activity fills its width exactly, and everything in a half is as wide as
- * the half. Reading order is the DOM order. */
+/** The maintainer's rules on the default layout: Now is the first card and
+ * the top-left one (#898); the pair under Activity fills its width exactly,
+ * and everything in a half is as wide as the half. Reading order is the DOM
+ * order. */
 function expectDefaultArrangement(all: readonly Box[]) {
   expect(all.map((b) => b.id)).toEqual(DEFAULT_ORDER)
-  const [activity, now, radio, networks, modes, services, health] = DEFAULT_ORDER.map((id) => box(all, id))
+  const [now, activity, radio, networks, modes, services, health] = DEFAULT_ORDER.map((id) => box(all, id))
+  for (const b of all) expect([b.left >= now!.left, b.top >= now!.top]).toEqual([true, true])
   expect(networks!.left).toBe(activity!.left)
   expect(modes!.right).toBe(activity!.right)
   expect(networks!.top).toBe(modes!.top)
   expect(networks!.bottom).toBe(modes!.bottom)
   expect(modes!.left).toBeGreaterThan(networks!.right)
   expect([services!.left, services!.right]).toEqual([activity!.left, activity!.right])
-  for (const right of [radio!, health!]) expect([right.left, right.right]).toEqual([now!.left, now!.right])
-  expect(now!.left).toBeGreaterThan(activity!.right)
+  for (const left of [radio!, health!]) expect([left.left, left.right]).toEqual([now!.left, now!.right])
+  expect(activity!.left).toBeGreaterThan(now!.right)
   expect(now!.top).toBe(activity!.top)
   expect(radio!.top).toBeGreaterThan(now!.bottom)
   expect(networks!.top).toBeGreaterThan(activity!.bottom)
@@ -267,7 +269,7 @@ test('the keyboard moves and resizes a card on its handles; the move is kept, ce
   await expect(done).not.toHaveAttribute('aria-pressed')
   await expect(page.getByRole('button', { name: /^Move .* (up|down)$/ })).toHaveCount(0)
   // Tab from Done reaches the first card's move handle.
-  const handle = page.getByRole('button', { name: 'Move Activity' })
+  const handle = page.getByRole('button', { name: 'Move Now' })
   await page.keyboard.press('Tab')
   await expect(handle).toBeFocused()
   await expect(handle).toHaveAccessibleDescription('Arrow keys move one cell. Shift and arrow keys change the size.')
@@ -275,15 +277,15 @@ test('the keyboard moves and resizes a card on its handles; the move is kept, ce
   expect(Math.min(size!.width, size!.height)).toBeGreaterThanOrEqual(24)
   expect(await handle.evaluate((el) => getComputedStyle(el).touchAction)).toBe('none')
   await page.keyboard.press('Shift+ArrowLeft')
-  await expect(said(page)).toContainText('Activity: column 1, row 1, 5 wide, 17 tall')
+  await expect(said(page)).toContainText('Now: column 1, row 1, 5 wide, 13 tall')
   await page.keyboard.press('ArrowRight')
-  await expect(said(page)).toContainText('Activity: column 2, row 1, 5 wide, 17 tall')
+  await expect(said(page)).toContainText('Now: column 2, row 1, 5 wide, 13 tall')
   await expect(handle).toBeFocused()
   await page.keyboard.press('Shift+ArrowDown')
-  await expect(said(page)).toContainText(/^Activity: column 2, row 1, 5 wide, 18 tall; \d cards moved down/)
-  expect(await cell(page, 'activity')).toEqual({ id: 'activity', x: 1, y: 0, w: 5, h: 18 })
+  await expect(said(page)).toContainText(/^Now: column 2, row 1, 5 wide, 14 tall; \d cards moved down/)
+  expect(await cell(page, 'now')).toEqual({ id: 'now', x: 1, y: 0, w: 5, h: 14 })
   await page.keyboard.press('ArrowUp')
-  await expect(said(page)).toContainText('Activity is at the edge')
+  await expect(said(page)).toContainText('Now is at the edge')
   await expect(handle).toBeFocused()
   // The resize handle is last in its card, at the end corner, and takes the arrows alone.
   const resize = page.getByRole('button', { name: 'Resize Networks' })
@@ -296,7 +298,7 @@ test('the keyboard moves and resizes a card on its handles; the move is kept, ce
   await page.keyboard.press('ArrowLeft')
   await expect(said(page)).toContainText('Networks is at its smallest size')
   await page.keyboard.press('ArrowDown')
-  await expect(said(page)).toContainText(/^Networks: column 1, row \d+, 3 wide, 9 tall/)
+  await expect(said(page)).toContainText(/^Networks: column 7, row \d+, 3 wide, 9 tall/)
   await expect(resize).toBeFocused()
   expect(await findings(page)).toEqual([])
   // The save that carries the next move (earlier ones may still be on their way).
@@ -305,16 +307,16 @@ test('the keyboard moves and resizes a card on its handles; the move is kept, ce
       r.url().endsWith('/api/v1/me/layout') &&
       r.request().method() === 'PUT' &&
       r.status() === 204 &&
-      (r.request().postDataJSON() as { desktop: { items: { id: string }[] } }).desktop.items[1]?.id === 'radio',
+      (r.request().postDataJSON() as { desktop: { items: { id: string }[] } }).desktop.items[0]?.id === 'radio',
   )
   await page.getByRole('button', { name: 'Reset layout' }).click()
   await page.getByRole('button', { name: 'Move Radio' }).press('ArrowUp')
   await done.click()
   await saved
   const moved = await boxes(page)
-  expect(moved.map((b) => b.id).slice(0, 2)).toEqual(['activity', 'radio'])
+  expect(moved.map((b) => b.id).slice(0, 2)).toEqual(['radio', 'activity'])
   expect(box(moved, 'now').top).toBeGreaterThan(box(moved, 'radio').bottom)
-  expect(await cell(page, 'radio')).toEqual({ id: 'radio', x: 6, y: 0, w: 6, h: 18 })
+  expect(await cell(page, 'radio')).toEqual({ id: 'radio', x: 0, y: 0, w: 6, h: 18 })
   await page.reload()
   await expect(page.getByRole('region', { name: 'Now' })).toBeVisible()
   await expect.poll(() => boxes(page)).toEqual(moved)
@@ -331,17 +333,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await open.click()
     const dialog = page.getByRole('dialog', { name: 'Position and size: Now' })
     await expect(dialog.getByRole('button', { name: 'Column, smaller' })).toBeFocused()
-    // At the grid's end edge and in the top row.
-    await expect(dialog.getByRole('button', { name: 'Column, larger' })).toHaveAttribute('aria-disabled', 'true')
+    // In the first column and the top row.
+    await expect(dialog.getByRole('button', { name: 'Column, smaller' })).toHaveAttribute('aria-disabled', 'true')
     await expect(dialog.getByRole('button', { name: 'Row, smaller' })).toHaveAttribute('aria-disabled', 'true')
     expect(await findings(page)).toEqual([])
     await dialog.getByRole('button', { name: 'Width, smaller' }).click()
-    await expect(said(page)).toContainText('Now: column 7, row 1, 5 wide, 13 tall')
+    await expect(said(page)).toContainText('Now: column 1, row 1, 5 wide, 13 tall')
     await dialog.getByRole('button', { name: 'Height, larger' }).click()
     await dialog.getByRole('button', { name: 'Column, larger' }).click()
     await dialog.getByRole('button', { name: 'Row, larger' }).click()
-    await expect(said(page)).toContainText('Now: column 8, row 19, 5 wide, 14 tall')
-    await expect(dialog.locator('.grid-place-value')).toHaveText(['8', '19', '5', '14'])
+    await expect(said(page)).toContainText('Now: column 2, row 19, 5 wide, 14 tall')
+    await expect(dialog.locator('.grid-place-value')).toHaveText(['2', '19', '5', '14'])
     // The box is over the cards under it, not behind them.
     const done = dialog.getByRole('button', { name: 'Done' })
     await done.scrollIntoViewIfNeeded()
@@ -440,19 +442,19 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Move Networks', exact: true }).focus()
       await page.keyboard.press('Shift+ArrowRight')
       await page.keyboard.press('Shift+ArrowRight')
-      await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText(/^Networks: column 1, row \d+, 4 wide/)
+      await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText(/^Networks: column 5, row \d+, 4 wide/)
       const span = (id: string) => page.locator(`[data-card="${id}"]`).evaluate((el) => (el as HTMLElement).style.gridColumn)
-      expect(await span('networks')).toBe('1 / span 4')
+      expect(await span('networks')).toBe('5 / span 4')
       // Wider: the wide layout, untouched (Networks a quarter), and no note.
       await page.setViewportSize({ width: 1280, height: 800 })
       await expect(grid).toHaveAttribute('data-breakpoint', 'desktop')
       await expect(note).toHaveCount(0)
-      expect(await span('networks')).toBe('1 / span 3')
+      expect(await span('networks')).toBe('7 / span 3')
       // Back in a narrow window after a reload, its own layout is kept.
       await page.setViewportSize({ width: 1024, height: 768 })
       await page.reload()
       await expect(grid).toHaveAttribute('data-breakpoint', 'desktopNarrow')
-      expect(await span('networks')).toBe('1 / span 4')
+      expect(await span('networks')).toBe('5 / span 4')
     })
   })
 }

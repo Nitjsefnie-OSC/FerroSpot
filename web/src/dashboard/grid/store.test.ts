@@ -43,18 +43,31 @@ describe('grid layout store (#426)', () => {
     }
     // Narrower cards wrap their content: Activity and the pair under it
     // are taller there, and the pair still ends on one line.
-    expect(at(narrow.items, 'activity')).toEqual(card('activity', 0, 0, 4, 19))
-    expect(at(narrow.items, 'networks')).toEqual(card('networks', 0, 19, 2, 9))
-    expect(at(narrow.items, 'modes')).toEqual(card('modes', 2, 19, 2, 9))
-    expect(at(narrow.items, 'services')).toEqual(card('services', 0, 28, 4, 13))
+    expect(at(narrow.items, 'activity')).toEqual(card('activity', 4, 0, 4, 19))
+    expect(at(narrow.items, 'networks')).toEqual(card('networks', 4, 19, 2, 9))
+    expect(at(narrow.items, 'modes')).toEqual(card('modes', 6, 19, 2, 9))
+    expect(at(narrow.items, 'services')).toEqual(card('services', 4, 28, 4, 13))
     expect(at(narrow.items, 'satellites')!.h).toBe(24)
     // Now doesn't wrap: it keeps its rows.
-    expect(at(narrow.items, 'now')).toEqual(card('now', 4, 0, 4, 13))
+    expect(at(narrow.items, 'now')).toEqual(card('now', 0, 0, 4, 13))
+  })
+
+  it('puts Now first and top-left in every default layout (#898)', () => {
+    // The maintainer's rule: Now is always the first card and the top-left
+    // one. Any other card first in a default fails here.
+    const breakpoints = Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]
+    expect(breakpoints.length).toBeGreaterThan(1)
+    for (const bp of breakpoints) {
+      const [first, ...rest] = defaultGrid(GRID_SPECS, bp).items
+      expect(first).toMatchObject({ id: 'now', x: 0, y: 0 })
+      for (const i of rest) expect(i.y > 0 || i.x > 0).toBe(true)
+    }
+    expect(DEFAULT_ITEMS[0]).toMatchObject({ id: 'now', x: 0, y: 0 })
   })
 
   it('places cards that have no default slot in the first free spot', () => {
     const specs = { now: GRID_SPECS.now!, extra: { w: 6, h: 2, minW: 1, minH: 1 } }
-    expect(defaultGrid(specs, 'desktop').items).toEqual([card('extra', 0, 0, 6, 2), card('now', 6, 0, 6, 13)])
+    expect(defaultGrid(specs, 'desktop').items).toEqual([card('now', 0, 0, 6, 13), card('extra', 6, 0, 6, 2)])
   })
 
   it('round-trips a layout through storage', () => {
