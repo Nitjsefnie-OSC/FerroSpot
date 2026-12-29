@@ -37,6 +37,14 @@ export const BUDGETS = {
     firstLoadBytes: 1 * MiB,
   },
 
+  /** How much more time a shared CI runner gets on the load budgets above
+   * (decision 142, #908): their LCP, time to interactive and longest task,
+   * times 1.10, only when `CI` is set. The device budgets above are what a
+   * phone is held to, and stay as they are; bytes get no allowance, since
+   * they don't depend on the runner. A median over budget loads as many
+   * again before it fails (`lib/metrics.ts` `sampleWithRetry`). */
+  ciTimeAllowance: 0.1,
+
   /** Live feed, with the simulator running. */
   live: {
     /** A new simulated call is on screen within this time of the simulator starting it. */

@@ -134,7 +134,10 @@ router answers has a row.
 | `GET /api/v1/status`, `/status/stream`, `/stream`, `/services` | Viewers (see below) and signed-in users |
 | `GET /api/v1/about` | Viewers get the build facts only; signed-in users also the update settings and the last check |
 | `GET /api/v1/layout/default` (#296) | Viewers and signed-in users: the station's default dashboard layout |
-| `GET`/`PUT /api/v1/me/layout`, `PUT /api/v1/layout/default` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's); the default needs an admin |
+| `GET`/`PUT /api/v1/me/layout` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's). While `[dashboard] disable_user_layouts` is on (#426 part B6c), `PUT` answers `403` with `"code": "user_layouts_disabled"` for every account, admins included (an admin's edits go to the default); the saved files stay |
+| `GET /api/v1/layout/policy` (#426 part B6c) | Viewers and signed-in users: `{"user_layouts_disabled": bool}`, so the web app knows which layout to draw |
+| `PUT`/`DELETE /api/v1/layout/default` (#296, #426) | An admin (`Access::Admin`, the only such rows with the one below; tested): set the layout everyone without their own sees, or remove it (*Reset the default*), so the config file's or the built-in layout is the default again. Another role's session gets `403` from the route check and from the handler |
+| `GET /api/v1/layout/default/source` (#426 part B6b) | An admin (`Access::Admin`): where the default comes from and the `[dashboard] default_layout` path, which names a file inside the container, so no viewer gets it |
 | `GET`/`PUT /api/v1/config`, `GET /api/v1/config/status`, `/config/schema`, `POST /config/validate`, `/config/preview` | Signed in |
 | `GET /api/v1/hostfiles/ysf-reflectors` (the YSF startup picker's list, #353) | Signed in |
 | `GET /api/v1/hostfiles/dmr-talkgroups` (BrandMeister talkgroup names, #603) | Signed in |
@@ -163,14 +166,30 @@ reflectors (`"own": []`, #740); their names stay in the reflector list.
 
 ### Format and storage
 
-- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys; a gitleaks rule is added to this repo.
+- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys: `.gitleaks.toml` adds a rule for the key's shape to the default rules, so CI's secret scan refuses a real key in this repository (tests make theirs at run time). `scripts/gitleaks-rule-test.sh` checks the rule in CI's secret-scan job: it finds a key made at run time, also right after a letter or an escaped `\n`, and nothing that only starts with `fsp_`.
 - The secret is **shown once** when the key is created. FerroSpot stores only `HMAC-SHA256(server_pepper, secret)`. The secret is random and high-entropy, so a fast keyed hash is enough. The pepper lives in `/data`, outside the config file. Comparisons are constant-time.
-- Each key records its name, creator, creation time, **expiry** (default 90 days; "never" must be chosen explicitly and is flagged), scopes, radios (on a hub), optional allowed source addresses (CIDR), last-used time and address, and its revoked state.
+- Each key records its name, creator, creation time, **expiry** (default 90 days; "never" must be chosen explicitly and is flagged), scopes, radios (on a hub), optional allowed source addresses (CIDR), and last-used time and address. A revoked key is removed.
 - Keys are excluded from backups (#12); after a restore you create them again. Revoking a key takes effect immediately.
+
+### The key store (#183)
+
+Built: `crates/ferrospot/src/auth/keys.rs` makes, lists, revokes and checks keys. **Nothing reads an `Authorization` header yet**, so no key can be made or used on a running hotspot; the bearer check, the scope on each route and the key endpoints are the next part of #183, then the audit log and the per-setting check.
+
+- **Files.** `/data/secrets/api-keys.json` holds, per key, the fields above and the hex `HMAC-SHA256(pepper, secret)`; never the secret. The pepper is 32 random bytes, in hex, in `api-keys.pepper` beside it, made with the first key. Both are 0600 in the 0700 directory and written atomically.
+- **The key.** `fsp_`, the key id (8 hex digits), `_`, then the secret (43 base64url characters). `create` returns it once; it is not kept, logged or in any debug output. The log names a created or revoked key by its id.
+- **Checking a key.** The shape first, then the HMAC against the stored one in constant time (an unknown key id costs the same HMAC and comparison). Only when the secret matched: the expiry, the allowed addresses, and the creator. So a caller without the secret can't learn whether a key exists, has expired or is limited to addresses. The reason for a refusal is for the log and the audit record; every refusal gets the same answer.
+- **Never more than the creator.** A key can't be made with a scope its creator lacks, and at each use its rights are its scopes ∩ what the creator's account may do now. A key whose creator is gone, or is left with none of the key's scopes, is refused.
+- **Expiry** is 1 to 3650 days (90 unless chosen), or never. An expired key is refused and stays listed until it is removed.
+- **Allowed addresses:** up to 16 addresses or ranges (`192.168.1.0/24`, `fd00::/8`); empty means any. With a list, a request whose client address is unknown is refused. Behind a reverse proxy the address is the one the proxy resolver gives (decision 68).
+- **Revoking removes the key** from memory first, so it is refused from that moment even if the file can't be written (the caller is told: it would be back after a restart). Its history is the audit log's.
+- **Last use** (time and address) is current in memory and reaches the file at most once an hour per key (#93).
+- **Limits (NFR-1):** 64 keys; names of 1 to 64 characters, unique per creator (compared without case).
+- **A lost pepper.** While keys exist and the pepper is missing or malformed, every key is refused and none can be made: a new pepper would orphan the existing keys for good. They stay listed so they can be revoked; once none is left, the next key gets a new pepper. Restoring the pepper file brings the keys back.
+- **A damaged key file** is moved to `api-keys.json.invalid` and the hotspot starts with no keys: unlike the account file, losing it locks nobody out, so it fails closed. A scope name this version doesn't know is dropped from a key, so a file from a newer version grants less, never more.
 
 ### Scopes on a radio (node)
 
-Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of a preset except Admin.
+Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of a preset except Admin. In the code the scopes and presets are `auth::scope` (#183); a test keeps that list and this table in step. Nothing checks a scope yet.
 
 | Scope | Allows |
 |---|---|
@@ -193,7 +212,7 @@ Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of 
 | `backup:create` | Download a backup (secrets encrypted, #12) |
 | ⚠ `backup:restore` | Restore a backup (equal to admin: it replaces everything) |
 | ⚠ `firmware:flash` | Flash modem firmware (#14) |
-| ⚠ `system:update` | Reserved, no endpoint behind it. FerroSpot has no host API (#617, option A): the update check only reports (decision 49), updates arrive through Podman auto-update or a pull (decision 94), and host restart and power-off are not API calls |
+| ⚠ `system:update` | Reserved, no endpoint behind it. FerroSpot has no host API (#617, option A): the update check only reports (decision 49), updates arrive through Podman auto-update or a pull (decision 94), and host restart and power-off are not API calls (decision 125) |
 | ⚠ `auth:manage` | Users, API keys, hub links, security settings, including `[web.tls]` and its `self_signed` switch (whoever controls the certificate controls what browsers and hubs trust) |
 
 `config.*:write` scopes are checked **per changed setting**. The config diff (#40) already says which settings a `PUT` changes, so a key with `config.station:write` can change the callsign but gets `403` for a frequency change in the same request. The response lists every setting it refused.

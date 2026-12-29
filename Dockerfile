@@ -16,7 +16,7 @@
 # source while the pin is stale (an upstream bump not yet published).
 # G4KLX_FROM=source compiles the submodules here instead (local/dev builds).
 ARG G4KLX_FROM=prebuilt
-ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:f69878f0246211c4e10beab7@sha256:537d441359e75baae74889351131e9308f65a9f7fc8b27ccb72be412ff2cc88a
+ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:d596e9e4ea76ff4cde59c21b@sha256:f1c5994b02e93180a78a092cf9c3986979f270913b1a28d553dd810d61d8c74f
 
 FROM --platform=$BUILDPLATFORM docker.io/tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
@@ -105,10 +105,14 @@ RUN cargo fetch --locked \
 # The notices in the format the About page reads (scripts/third-party-notices.mjs).
 FROM --platform=$BUILDPLATFORM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS notices-json
 ARG CARGO_ABOUT_VERSION=0.9.3
-COPY scripts/third-party-notices.mjs /src/
+COPY scripts/third-party-notices.mjs scripts/precompress.mjs /src/
 COPY --from=notices /about.json /src/
+# Plus its gzip copy (rust.json.gz), which the server sends to a browser that
+# takes gzip: about 40 KB instead of 370 KB (#908).
 RUN CARGO_ABOUT_VERSION="${CARGO_ABOUT_VERSION}" node /src/third-party-notices.mjs cargo /src/about.json \
-      /out/usr/share/ferrospot/third-party/rust.json
+      /out/usr/share/ferrospot/third-party/rust.json \
+ && node /src/precompress.mjs /out/usr/share/ferrospot/third-party \
+ && test -s /out/usr/share/ferrospot/third-party/rust.json.gz
 
 # --- Go toolchain for m17-gateway (decision 51), on the build host ---------
 # Its FROM line is an input of the artifact's tag hash too (g4klx-pin.sh).
@@ -167,8 +171,9 @@ RUN mkdir -p /out/usr/local/share/ferrospot \
 # -trimpath and an empty build ID keep the binary reproducible. Its voice
 # clips (link announcements, /INFO) and licence come along, with
 # FerroSpot's patches as the notice of changed source (Apache-2.0 §4(b)).
-# The patches' own tests (gateway commands, echo) run first, on the build
-# host: a patch that applies but no longer works fails the build.
+# The patches' own tests (gateway commands, echo, the control service) run
+# first, on the build host: a patch that applies but no longer works fails
+# the build.
 COPY --from=go /usr/local/go /usr/local/go
 COPY --from=go /go-mod /tmp/go-mod
 ARG TARGETARCH
@@ -177,7 +182,9 @@ ARG M17_REF=unknown
 RUN export PATH="/usr/local/go/bin:$PATH" GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOPROXY=off \
     GOCACHE=/tmp/go-cache GOMODCACHE=/tmp/go-mod CGO_ENABLED=0 \
  && go -C /src/m17/cmd/m17-gateway test -count=1 \
-      -run '^Test(CommandFor|OpenRTXAddresses|Echo|Info(Packet)?StaysLocal)' . \
+      -run '^Test(CommandFor|OpenRTXAddresses|Echo|Info(Packet)?StaysLocal|LinkRequest|UnlinkRequest|SameLinkRequest|HostfileReload|SwitchAnnouncements|SwitchAnnouncedOnce|SwitchMidOverStaysOnOldReflector|ReplacedClientSilenced|NoLinkChangeAfterClose|PutLinkTrailingData|ControlService|ControlStaleSocket|ControlConfig|ControlOff|Ctl|MQTT(Commands|CommandNow|CommandRefusals|EmptyIgnored|AndSocketAgree|CommandsConfig|CommandsDefaultOff|CommandID|CommandNoID|CommandBadID|CommandIDOnRefusal|HandleDoesNotBlock|ConcurrentIDs)|CheckConfig|(Link)?Announcement|(RelayedOver|JoinedOver)CarriesStationID)' . \
+ && go -C /src/m17/inet test -count=1 \
+      -run '^Test(NoAnswerWhilePinged|PingWhileLinkingResendsCONN|ACKNLinksWhilePinged)$' . \
  && GOOS=linux GOARCH="${TARGETARCH}" GOARM="${TARGETVARIANT#v}" \
     go -C /src/m17/cmd/m17-gateway build -trimpath -ldflags="-s -w -buildid=" \
       -o /out/usr/local/bin/m17-gateway . \
@@ -306,6 +313,10 @@ ENTRYPOINT ["/init"]
 
 # What this build is, for the About page (#259): passed in by CI
 # (scripts/upstream-refs.sh). Last, so a new commit changes no earlier layer.
+# FERROSPOT_VERSION (#420) is read at run time like the rest, not compiled
+# in, so a new version rebuilds no Rust or web layer; without it the binary
+# reports its Cargo.toml version as `X.Y.Z-dev+unknown`.
+ARG FERROSPOT_VERSION=unknown
 ARG FERROSPOT_COMMIT=unknown
 ARG FERROSPOT_REFNAME=unknown
 ARG FERROSPOT_BUILD_DATE=unknown
@@ -315,7 +326,8 @@ ARG YSFCLIENTS_REF=unknown
 ARG MMDVM_DISPLAY_REF=unknown
 ARG DSTARGATEWAY_REF=unknown
 ARG M17_REF=unknown
-ENV FSP_BUILD_COMMIT=${FERROSPOT_COMMIT} \
+ENV FSP_BUILD_VERSION=${FERROSPOT_VERSION} \
+    FSP_BUILD_COMMIT=${FERROSPOT_COMMIT} \
     FSP_BUILD_REF=${FERROSPOT_REFNAME} \
     FSP_BUILD_DATE=${FERROSPOT_BUILD_DATE} \
     FSP_BUILD_MMDVMHOST=${MMDVMHOST_REF} \

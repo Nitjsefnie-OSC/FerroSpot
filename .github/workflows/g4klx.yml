@@ -18,6 +18,8 @@ on:
       - .gitmodules
       - container/build-g4klx.sh
       - container/oled/**
+      - container/m17/**
+      - '!container/m17/**/*.md'
       - Dockerfile
       - scripts/g4klx-pin.sh
       - scripts/upstream-refs.sh

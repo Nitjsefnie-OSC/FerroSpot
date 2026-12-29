@@ -261,6 +261,21 @@ describe('Host files (#571, UI criterion 7)', () => {
   })
 })
 
+describe('Network logins → BrandMeister API key (#508, criteria 2, 9 and 10)', () => {
+  it('has exactly the label, line and tip of the criteria, within 100 and 240 characters', () => {
+    const key = shown('networks', 'api_key')
+    expect(key).toEqual({
+      label: 'BrandMeister API key',
+      help: 'Optional. From SelfCare → Profile Settings → API Keys. It opens your whole BrandMeister account.',
+      tip:
+        "FerroSpot sends the key only to BrandMeister's API, over HTTPS, and never shows it again. " +
+        'To stop a key working, revoke it in SelfCare.',
+    })
+    expect(key.help!.length).toBeLessThanOrEqual(100)
+    expect(key.tip!.length).toBeLessThanOrEqual(240)
+  })
+})
+
 describe('Account → New password (#701, criterion 9)', () => {
   it('has the rules behind its (i), within 240 characters', () => {
     const tip = t('settings.account.newTip')

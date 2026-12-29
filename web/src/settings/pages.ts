@@ -28,8 +28,10 @@ import { HOSTFILE_FIELDS } from './hostfiles/rows.ts'
 import { CantRunWarning } from './RadioModes.tsx'
 import StationIdWarning from './StationIdWarning.tsx'
 import { StationDmrFix } from './DmrFix.tsx'
+import ApiKeyStatus from './dmr/ApiKeyStatus.tsx'
 import FrequencySection from './radio/FrequencySection.tsx'
 import StartupSection from './ysf/StartupSection.tsx'
+import { preloadStartupPicker } from './ysf/pickerChunk.ts'
 import ScreenSection from './screen/ScreenSection.tsx'
 import { isNextion, isOled, layout3, ownPort } from './screen/display.ts'
 import { hasRewrites, passwordAdvice, passwordHelp, passwordTip } from './networkLogin.ts'
@@ -46,8 +48,8 @@ export interface FieldSpec {
    * is needed to fill it in (docs/ux.md → Help text). */
   help?: Key
   /** Background behind the label's (i), at most 240 characters; shown
-   * under the field with Help text: Detailed (#569). Not drawn on slot
-   * fields, which have no label line. */
+   * under the field with Help text: Detailed (#569). Neither is drawn on
+   * slot fields, which have no label line. */
   tip?: Key
   /** A tip that depends on the draft, in place of `tip`: a network's
    * password, by network (#571); none for the rest. */
@@ -78,12 +80,20 @@ export interface FieldSpec {
   /** An emptied optional text box stays empty instead of falling back to
    * the default, which would mean something else (a Nextion's own port). */
   keepEmpty?: boolean
-  /** A warning of its own under the help, e.g. RadioID's word on a DMR ID. */
+  /** A line of its own under the help, in the field's description, e.g.
+   * RadioID's word on a DMR ID or a BrandMeister API key's check. */
   warning?: ComponentType<import('./Fields.tsx').WarningProps>
+  /** A secret's words where *password* doesn't fit: its *Show* button, and
+   * *Remove*, which only a secret that names it offers (#508). `boxHelp`:
+   * the help shows only beside a box, not under a saved secret; `trim`:
+   * spaces around what is typed are dropped; `removeOnly`: no *Change* for
+   * a saved one while it holds. */
+  secret?: { show: Key; remove: Key; boxHelp?: boolean; trim?: boolean; removeOnly?: (entry?: Doc) => boolean }
   /** A block of its own under the field's error, e.g. the DMR ID fix. */
   after?: ComponentType<{ editor: import('./store.ts').Editor }>
   /** Shown only while this holds, e.g. beacon timing only for timed beacons. */
-  when?: (doc: Doc, entry?: Doc) => boolean
+  /** `saved` is the field's own saved value. */
+  when?: (doc: Doc, entry?: Doc, saved?: import('./toml.ts').Value) => boolean
   autoComplete?: string
   /** The schema's default means "not given" (0° latitude), not a value to
    * reset to: no *Reset to default*. */
@@ -119,6 +129,9 @@ export interface SectionSpec {
   fields: FieldSpec[]
   /** Draws this section instead of the generic fields (see the top). */
   render?: ComponentType<import('./Fields.tsx').SectionProps>
+  /** Starts the download of a lazy `render`'s chunk as soon as its page
+   * opens, before the config arrives (#671). */
+  preload?: () => Promise<void>
   /** Shown only while this holds, e.g. calibration only for a radio that
    * has some; hiding never touches the values. */
   when?: (doc: Doc) => boolean
@@ -334,6 +347,25 @@ export const PAGES: readonly PageSpec[] = [
               advice: passwordAdvice,
               autoComplete: 'new-password',
             },
+            // Write-only (#508, decision 116), BrandMeister only; on another
+            // network while it holds one, only so that it can be removed.
+            {
+              path: 'api_key',
+              label: 'settings.networks.apiKey',
+              help: 'settings.networks.apiKeyHelp',
+              tip: 'settings.networks.apiKeyTip',
+              mono: true,
+              autoComplete: 'off',
+              secret: {
+                show: 'settings.networks.apiKeyShow',
+                remove: 'settings.networks.apiKeyRemove',
+                boxHelp: true,
+                trim: true,
+                removeOnly: (entry) => !isBrandMeister(entry?.address),
+              },
+              warning: ApiKeyStatus,
+              when: (_doc, entry, saved) => isBrandMeister(entry?.address) || entry?.api_key !== undefined || saved !== undefined,
+            },
             // The suffix select, the login it gives and a login of its own
             // (#622, LoginId.tsx); `id` is drawn there and listed only for its
             // name in the review and the mistakes list.
@@ -354,6 +386,7 @@ export const PAGES: readonly PageSpec[] = [
         title: 'settings.networks.ysfTitle',
         // A searchable list from the host files, free text kept (#353).
         render: StartupSection,
+        preload: preloadStartupPicker,
         fields: [{ path: 'ysf.startup', label: 'settings.networks.startup', help: 'settings.networks.startupHelp', mono: true }],
       },
     ],

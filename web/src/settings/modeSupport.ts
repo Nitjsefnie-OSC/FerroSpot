@@ -37,7 +37,8 @@ function reasonOf(c: Capability | undefined): Reason | undefined {
     if (c.radio === 'sx1255') return 'sx1255'
     if (c.radio === 'mmdvm') return c.firmware ? 'firmwareNamed' : 'firmware'
   }
-  if (c?.status === 'unsupported_by_software' && c.needs === 'm17_on_mmdvm') return 'm17'
+  // `m17_radio`: M17 on the null modem (#838; the wording follows in #838 part B).
+  if (c?.status === 'unsupported_by_software' && (c.needs === 'm17_on_mmdvm' || c.needs === 'm17_radio')) return 'm17'
   return undefined
 }
 

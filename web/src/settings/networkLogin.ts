@@ -9,7 +9,7 @@
 import { useEffect, useRef } from 'react'
 import { isBrandMeister } from '../dashboard/tiles.ts'
 import { useSearch } from '../location.ts'
-import { linkedField, linkedNetwork, linkedSection, linkedSlot } from './loginLink.ts'
+import { linkedField, linkedNetwork, linkedNetworkField, linkedSection, linkedSlot } from './loginLink.ts'
 import { PLACEHOLDER } from './model.ts'
 import type { Key } from './pages.ts'
 import { pathText } from './schema.ts'
@@ -86,35 +86,41 @@ export function passwordAdvice(value: Value | undefined, entry?: Doc): Key[] {
 /** On Settings → Network logins opened from a link that names a network
  * (`?network=BM`, the Networks card's *Auth failed*): once the draft is in,
  * bring that network's password into view and focus it, once per link.
- * With a slot too (`&slot=2`, #510), that slot's talkgroup choice instead. */
+ * With a slot too (`&slot=2`, #510), that slot's talkgroup choice instead;
+ * with `&field=api_key` (#508), its BrandMeister API key. */
 export function useLoginFocus(e: Editor): void {
   const search = useSearch()
   const name = linkedNetwork(search)
   const slot = linkedSlot(search)
+  const named = linkedNetworkField(search)
   const done = useRef<string>(undefined)
   const ready = e.load === 'ready'
   const networks = ready ? e.draft.dmr : undefined
   const list = isTable(networks) && Array.isArray(networks.networks) ? networks.networks : []
   const i = name === undefined ? -1 : list.findIndex((n) => isTable(n) && n.name === name)
   useEffect(() => {
-    const key = `${name}/${slot}`
+    const key = `${name}/${slot}/${named}`
     if (i < 0 || done.current === key) return
     // After the shell has moved focus to the page heading (App.tsx).
     const timer = setTimeout(() => {
       done.current = key
       const at = (field: string) => `[data-path="${pathText(['dmr', 'networks', i, field])}"]`
       const group = slot === undefined ? null : document.querySelector<HTMLElement>(`${at('tg_dyn_rewrite')} [data-slot="${slot}"]`)
-      const field = group ?? document.querySelector<HTMLElement>(at('password'))
+      const field = group ?? document.querySelector<HTMLElement>(at(named ?? 'password'))
       field?.scrollIntoView?.({ block: 'center' })
-      // A radio group takes focus on its checked radio; a password its box
-      // or *Change*, never the (i) beside its label (#571).
-      const target = field?.querySelector<HTMLElement>('input:checked') ?? field?.querySelector<HTMLElement>('input, button:not(.toggletip-button)')
+      // A radio group takes focus on its checked radio; a saved key or
+      // password on *Change* or its box, never on the (i) beside its label
+      // (#571).
+      const target =
+        field?.querySelector<HTMLElement>('input:checked') ??
+        field?.querySelector<HTMLElement>(named ? 'input, .cfg-secret button' : 'input, button:not(.toggletip-button)')
       target?.focus({ preventScroll: true })
     })
     return () => clearTimeout(timer)
-  }, [i, name, slot])
+  }, [i, name, slot, named])
   // A link that names a field (`?focus=station.dmr_id`, a network's *Edit
-  // DMR ID*, #622): that field, once per link, with the draft kept.
+  // DMR ID*, #622; `?focus=dmr.networks[0].api_key`, #508): that field, once
+  // per link, with the draft kept.
   const focus = ready ? linkedField(search) : undefined
   const focused = useRef<string>(undefined)
   useEffect(() => {
@@ -124,7 +130,9 @@ export function useLoginFocus(e: Editor): void {
       focused.current = focus
       const field = document.querySelector<HTMLElement>(`[data-path="${CSS.escape(focus)}"]`)
       field?.scrollIntoView?.({ block: 'center' })
-      field?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true })
+      // A stored secret has no box: its first button (*Change*), not the (i).
+      const target = field?.querySelector<HTMLElement>('input, select') ?? field?.querySelector<HTMLElement>('.cfg-secret button')
+      target?.focus({ preventScroll: true })
     })
     return () => clearTimeout(timer)
   }, [focus])

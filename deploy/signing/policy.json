@@ -1,0 +1,14 @@
+{
+  "default": [{ "type": "insecureAcceptAnything" }],
+  "transports": {
+    "docker": {
+      "ghcr.io/gx1400/ferrospot": [
+        {
+          "type": "sigstoreSigned",
+          "keyData": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUZrd0V3WUhLb1pJemowQ0FRWUlLb1pJemowREFRY0RRZ0FFMGc5VDZDQm1RL3AzdW14YnI5UG1qSDRDVTNTMApqZzdqaDhxWUtmbXA2OVgxaW43TGF5dnhoRG9XSkdwM0dGMk1LeFB4d3JPQVZFSFN1S0Q3bk5EVXNBPT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==",
+          "signedIdentity": { "type": "matchRepository" }
+        }
+      ]
+    }
+  }
+}

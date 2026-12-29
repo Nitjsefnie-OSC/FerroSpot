@@ -5,7 +5,7 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  padding: var(--space-4) var(--space-4);
+  padding: var(--card-pad);
 }
 
 .card h2 {
@@ -175,13 +175,57 @@
 
 .dash-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-2);
   margin-left: auto;
+}
+
+/* A narrow phone wraps whole buttons, never the words inside one (#426). */
+.dash-actions .button {
+  white-space: nowrap;
 }
 
 .dash-toolbar .chips {
   order: 3;
   width: 100%;
+}
+
+/* Every card hidden (#426): a line above Edit layout. */
+.dash-toolbar .dash-empty {
+  inline-size: 100%;
+  margin: 0;
+}
+
+/* Quiet lines while editing the desktop grid (#426): the narrow grid's
+ * note first, then the cards whose mode is off, under Add card. */
+.dash-toolbar .dash-note {
+  order: 5;
+  inline-size: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-toolbar .dash-narrow {
+  order: 2;
+}
+
+/* The default is enforced (#426 part B6c): a quiet line with a lock where
+ * Edit layout was, in the same row; it wraps rather than clips. */
+.dash-enforced {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-enforced svg {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
 }
 
 /* Add card: optional cards this hotspot can't show yet (#296). */
@@ -220,26 +264,47 @@
   margin-inline: var(--space-1);
 }
 
-/* --- Desktop grid: 1, 2, 3 or 4 columns as width allows ------------------- */
+/* --- Desktop grid: cards placed by their stored cells (#426) -------------- */
 
+/* Fluid columns (12, or 8 on a narrow desktop; Dashboard.tsx sets the count)
+ * and rows of a fixed height. Each card's `grid-column` and `grid-row` come
+ * straight from the layout, so nothing is measured or repacked to draw it,
+ * and a card never moves because another one's content grew. */
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: var(--space-4);
-  /* Cards keep their own height: a folded card frees its space (#260). */
-  align-items: start;
+  grid-template-columns: repeat(var(--grid-columns, 12), minmax(0, 1fr));
+  grid-auto-rows: var(--grid-row);
+  gap: var(--card-gap);
 }
 
-/* Packed (dashboard/masonry.ts): each card is placed in the column that is
- * free highest up, spanning as many 4 px rows as it is tall, so cards move
- * up under a folded one and no row is as tall as its tallest card. */
-.grid[data-masonry] {
-  grid-auto-rows: 4px;
-  row-gap: 0;
+/* A card fills its cell; what doesn't fit scrolls inside it (below). */
+.grid > .card-slot {
+  min-height: 0;
+  /* Its own width decides how a card lays out its rows (below). */
+  container: card-slot / inline-size;
 }
 
 .grid .card-slot > .card {
   flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* A card under 20rem wide (a quarter of the grid up to about 1500 px) has no
+ * room for a label beside its status: the status goes under it, by the
+ * card's own width, so it holds at any size a card is given. */
+@container card-slot (max-width: 20rem) {
+  /* Over the cards' own columns (`.networks .status-row`, Services). */
+  .grid > .card-slot .status-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The row's pill is the only place the Networks card names the reflector:
+ * in a cell it wraps rather than ending in an ellipsis. */
+.grid .networks .status-row :is(.badge, .badge-text) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .card-slot {
@@ -248,20 +313,10 @@
   flex-direction: column;
 }
 
-/* The grid only shows from 1024 px, where it has two columns or more.
- * Activity is wide: the next cards fill in beside it. */
-.grid .slot-activity {
-  grid-column: span 2;
-}
-
 .grid[data-editing] .card-slot {
   outline: 1px dashed var(--border-strong);
   outline-offset: 4px;
   border-radius: var(--radius-card);
-}
-
-.card-slot[data-dragging] {
-  opacity: 0.6;
 }
 
 .edit-bar {
@@ -288,13 +343,319 @@
   visibility: hidden;
 }
 
-.drag-handle {
-  cursor: grab;
+/* --- A card's size on the pager (#811) ---------------------------------------
+ * A second row on the edit bar: one segment per size, 44 px each way. Too
+ * narrow for one row (large text, a long language), the segments wrap into
+ * full-width rows rather than cut their words. Selected: bold, a 2 px inset
+ * accent border and a check, not colour alone. No transition: a size
+ * applies at once. */
+.pager .edit-bar {
+  flex-wrap: wrap;
+}
+
+.size-control {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0 0 var(--space-1);
+  padding: 0;
+  border: 0;
+}
+
+.size-segment {
+  position: relative;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--target-touch);
+  min-height: var(--target-touch);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.size-segment + .size-segment {
+  margin-inline-start: -1px;
+}
+
+.size-segment:has(:checked) {
+  z-index: var(--z-raised);
+  font-weight: var(--weight-strong);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.size-segment:has(:focus-visible) {
+  z-index: var(--z-raised);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* Compact cards (#811 part C): the Networks and Services items wrap in a
+ * row; the Now callsign is one type step smaller; Radio leads with its
+ * frequency line. */
+.size-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.size-chips li {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.now-body[data-size='compact'] .now-call {
+  font-size: var(--text-xl);
+}
+
+.dashboard[data-device='phone'] .now .now-body[data-size='compact'] .now-call {
+  margin-top: 0;
+  font-size: var(--text-2xl);
+}
+
+.radio-line {
+  margin: 0 0 var(--space-2);
+}
+
+/* --- Editing the grid without dragging (#426) -------------------------------
+ * The handles are the only parts that keep a touch from scrolling the page. */
+.grid-handle {
   touch-action: none;
 }
 
-.card-slot[data-dragging] .drag-handle {
+.grid[data-editing] .card-slot {
+  position: relative;
+}
+
+/* The resize handle: last in the card, at its end corner (the left one in
+ * RTL), 24 px square (WCAG 2.5.8). */
+.grid-resize {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  width: var(--grid-row);
+  height: var(--grid-row);
+  background: var(--surface);
+}
+
+[dir='rtl'] .grid-resize .icon {
+  transform: scaleX(-1);
+}
+
+.grid .edit-bar [aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* *Position and size* opens under its bar, over the cards below it. */
+.grid .edit-bar {
+  position: relative;
+}
+
+.card-slot[data-placing] {
+  z-index: var(--z-popover);
+}
+
+.grid-place {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  /* Over its own card too, whose header controls are positioned. */
+  z-index: var(--z-popover);
+  display: grid;
+  gap: var(--space-1);
+  margin-block-start: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: var(--text-sm);
+}
+
+/* Layout options (#426 part B6): a popover under its button on the
+ * desktop, built like Position and size; the sheet on phones and tablets. */
+.dash-options-wrap {
+  position: relative;
+}
+
+.dash-options,
+.dash-options-sheet {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+}
+
+.dash-options {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 0;
+  z-index: var(--z-popover);
+  min-inline-size: 14rem;
+  max-inline-size: min(22rem, 90vw);
+  margin-block-start: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.dash-options-heading {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-strong);
+}
+
+/* The admin group's heading starts a group of its own (#426 part B6). */
+.dash-options-heading ~ .dash-options-heading {
+  margin-block-start: var(--space-2);
+}
+
+.dash-options-source {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.dash-options-source code {
+  overflow-wrap: anywhere;
+}
+
+/* *System health* in the source line: a link in the sentence, a full-size
+   target. */
+.dash-options-link {
+  min-height: var(--target-min);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* Confirming a change of the hotspot's default: the Leave dialog's shape. */
+.overlay.dash-confirm-overlay {
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.dash-confirm {
+  width: min(100%, 26rem);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: var(--space-5);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-raised);
+  animation: fade-in var(--motion) var(--ease);
+}
+
+.dash-confirm h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-lg);
+}
+
+.dash-confirm p {
+  margin: 0 0 var(--space-4);
+}
+
+.dash-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.dash-confirm-actions .button {
+  white-space: normal;
+}
+
+.dash-toolbar .dash-alert {
+  color: var(--fg);
+}
+
+.grid-place-row {
+  display: grid;
+  grid-template-columns: minmax(4rem, 1fr) auto 2rem auto;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.grid-place-value {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Dragging the handles (#426) --------------------------------------------
+ * Faint guides show the columns while the wide grid is edited; they carry no
+ * meaning of their own. */
+.grid[data-guides] {
+  /* A column, then a gap; the columns fill the width exactly, so this reads
+   * the same in RTL. */
+  background-image: repeating-linear-gradient(
+    to right,
+    var(--grid-guide) 0 calc((100% - (var(--grid-columns) - 1) * var(--card-gap)) / var(--grid-columns)),
+    transparent 0 calc((100% - (var(--grid-columns) - 1) * var(--card-gap)) / var(--grid-columns) + var(--card-gap))
+  );
+}
+
+/* No card to draw (#426): the guides still show where cards can go. */
+.grid[data-guides]:empty {
+  min-block-size: calc(8 * var(--grid-row));
+}
+
+/* Only empty cells show them: a card's slot (with the gap under its edit
+ * bar) covers its own. */
+.grid[data-guides] > .card-slot {
+  background: var(--page);
+}
+
+.grid-move {
+  cursor: grab;
+}
+
+.grid-resize {
+  cursor: nwse-resize;
+}
+
+[dir='rtl'] .grid-resize {
+  cursor: nesw-resize;
+}
+
+.grid[data-dragging] {
   cursor: grabbing;
+  user-select: none;
+}
+
+/* The dragged card, over the others, follows the pointer. */
+.grid > .card-slot[data-held] {
+  z-index: var(--z-popover);
+  box-shadow: var(--shadow);
+}
+
+/* Where the dragged card will land: dashed, so it isn't told by colour
+ * alone, in the accent (never a fault or warning tone). */
+.grid-placeholder {
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius-card);
+  background: var(--accent-bg);
+  pointer-events: none;
 }
 
 /* --- Phone and tablet: pages that fit the viewport ------------------------ */
@@ -306,7 +667,7 @@
    * around it resolve to now that the document scrolls (decisions 76, 79):
    * the sticky status bar, main's padding and, on a phone, the fixed tab bar. */
   max-height: calc(
-    100dvh - var(--statusbar-h) - env(safe-area-inset-top) - var(--space-3) - var(--space-4) - var(--tabbar-h) -
+    100dvh - var(--statusbar-h) - env(safe-area-inset-top) - var(--page-pad-top) - var(--page-pad) - var(--tabbar-h) -
       env(safe-area-inset-bottom)
   );
   display: flex;
@@ -314,7 +675,7 @@
 }
 
 .dashboard[data-device='tablet'] {
-  max-height: calc(100dvh - var(--statusbar-h) - env(safe-area-inset-top) - var(--space-3) - var(--space-4));
+  max-height: calc(100dvh - var(--statusbar-h) - env(safe-area-inset-top) - var(--page-pad-top) - var(--page-pad));
 }
 
 .dashboard[data-device='phone'] .dash-toolbar,
@@ -390,18 +751,19 @@
 }
 
 /* Tiles scroll within the tile (decision 90, #459): the pager bounds each
- * card (dashboard/tileScroll.ts), and the body under the fixed header takes
- * what is left and scrolls when its content outgrows it. */
-.pager-page > .card-slot > .card.tile {
+ * card (dashboard/tileScroll.ts) and the desktop grid gives each its cell
+ * (#426), and the body under the fixed header takes what is left and scrolls
+ * when its content outgrows it. */
+:is(.pager-page, .grid) > .card-slot > .card.tile {
   display: flex;
   flex-direction: column;
 }
 
-.pager-page .tile > .tile-header {
+:is(.pager-page, .grid) .tile > .tile-header {
   flex: none;
 }
 
-.pager-page .tile > .tile-body {
+:is(.pager-page, .grid) .tile > .tile-body {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -409,7 +771,7 @@
 /* Never sideways, so a swipe on a tile always turns the page. The padding,
  * taken back by the margin, keeps focus rings by the edges inside the
  * scrollport, as `overflow-clip-margin` does unbounded. */
-.pager-page .tile-body-inner {
+:is(.pager-page, .grid) .tile-body-inner {
   overflow-x: hidden;
   overflow-y: auto;
   padding: var(--space-1);
@@ -418,19 +780,19 @@
 
 /* A pull at a scrolled body's top stays in it: no refresh by accident. Only
  * while it scrolls, so elsewhere the pull reaches the browser (decision 76). */
-.pager-page .tile-body-inner[data-overflow] {
+:is(.pager-page, .grid) .tile-body-inner[data-overflow] {
   overscroll-behavior-y: contain;
 }
 
 /* A table that scrolls sideways in its own region (the Satellite list)
  * scrolls down in it too, at most the room the body shows, so its column
  * headings stay in view; the body scrolls to bring it in. */
-.pager-page .tile-body-inner[data-overflow] .table-scroll {
+:is(.pager-page, .grid) .tile-body-inner[data-overflow] .table-scroll {
   max-height: calc(var(--tile-room) - 0.5rem);
 }
 
 /* Column headings stay in view while a table scrolls in a tile. */
-.pager-page .tile-body-inner thead th {
+:is(.pager-page, .grid) .tile-body-inner thead th {
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
@@ -438,7 +800,7 @@
 }
 
 /* More below: a fade at the foot of the body (decision 90). */
-.pager-page .tile-body-inner[data-more]::after {
+:is(.pager-page, .grid) .tile-body-inner[data-more]::after {
   content: '';
   display: block;
   position: sticky;
@@ -450,7 +812,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pager-page .tile-body-inner[data-more]::after {
+  :is(.pager-page, .grid) .tile-body-inner[data-more]::after {
     height: 0;
     margin-top: -1px;
     background: none;
@@ -463,11 +825,52 @@
    * packed them (decision 81): the reading order runs down each column. */
   flex-wrap: wrap;
   align-content: flex-start;
-  gap: var(--space-4);
+  gap: var(--card-gap);
 }
 
 .dashboard[data-device='tablet'] .pager-page > .card-slot {
-  width: calc((100% - var(--space-4)) / 2);
+  width: calc((100% - var(--card-gap)) / 2);
+}
+
+/* The short class (#713, SHORT_QUERY in deviceClass.ts): one column of
+ * cards at their natural height, nothing scrolls inside a card, and the
+ * document scrolls (decision 76). The pager is as tall as the page shown:
+ * the pages beside it take no height, and show only as a swipe brings them
+ * in. Nothing here animates, so the class comes and goes at once. */
+.dashboard[data-short] {
+  height: auto;
+  max-height: none;
+}
+
+.dashboard[data-short] :is(.pager, .pager-track) {
+  flex: none;
+}
+
+.dashboard[data-short] .pager-page {
+  flex-wrap: nowrap;
+  height: auto;
+  overflow: visible;
+  gap: var(--card-gap);
+}
+
+.dashboard[data-short] .pager-page[inert] {
+  height: 0;
+}
+
+.dashboard[data-short] .pager-page > .card-slot {
+  width: auto;
+  max-height: none;
+}
+
+/* More pages than on a phone held upright: at 320 px wide (a desktop at
+ * 400 %) the dots narrow to the 24 px floor rather than widen the page. */
+.dashboard[data-short] .pager-dots {
+  min-width: 0;
+}
+
+.dashboard[data-short] .pager-dots button {
+  flex-shrink: 1;
+  min-width: var(--target-min);
 }
 
 .pager-nav {
@@ -479,20 +882,34 @@
   padding-top: var(--space-2);
 }
 
+/* At large text the dots give way so Previous and Next stay on the screen
+ * (#787): each narrows to a 24 px target, and past that the row scrolls
+ * inside its own box. */
 .pager-dots {
   display: flex;
   gap: var(--space-1);
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.pager-dots::-webkit-scrollbar {
+  display: none;
 }
 
 /* Each dot has a 44 px target around a small visible dot. */
 .pager-dots button {
+  flex: 0 1 auto;
   width: var(--target-fine);
+  min-width: 24px;
   height: var(--target-touch);
   padding: 0;
   border: 0;
   background: none;
   cursor: pointer;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
 }
 
@@ -508,6 +925,7 @@
 
 .pager-dots button[aria-selected='true']::after {
   width: 1.5rem;
+  max-width: 100%;
   background: var(--accent);
 }
 
@@ -1094,8 +1512,13 @@
   white-space: nowrap;
 }
 
-/* Wide card: show target and source columns too. */
-@media (min-width: 1280px) {
+/* Wide card: show target and source columns too. By the card's own width
+ * (#426): on the grid a card is as wide as its layout says, at any window. */
+.grid .calls-box {
+  container-type: inline-size;
+}
+
+@container (min-width: 38rem) {
   .grid :is(.call-row, .calls-head) {
     grid-template-columns: 4.5rem minmax(7rem, 1.4fr) 4.75rem 5.5rem minmax(4rem, 1fr) 3.5rem 4.5rem;
     grid-template-areas: 'time who badge mode to src dur';
@@ -1332,11 +1755,7 @@
   opacity: 0;
 }
 
-/* --- System health: folded while healthy, first and highlighted when not --- */
-
-.grid .slot-health:has([data-degraded]) {
-  order: -1;
-}
+/* --- System health: folded while healthy, highlighted when not ------------- */
 
 .card.system[data-degraded] {
   border-color: var(--warn-fg);

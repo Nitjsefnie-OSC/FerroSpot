@@ -1,0 +1,5 @@
+# Podman looks for the image signatures that cosign stores next to the image
+# in the registry (decision 126). Goes with ../policy.json.
+docker:
+  ghcr.io/gx1400/ferrospot:
+    use-sigstore-attachments: true

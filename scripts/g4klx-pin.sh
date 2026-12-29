@@ -5,7 +5,9 @@
 # Dockerfile's g4klx-source stage builds. Its tag is a hash of every input of
 # that build, so a tag never names two different builds:
 #   - the upstream/ submodule commits and .gitmodules,
-#   - container/build-g4klx.sh and container/oled/,
+#   - container/build-g4klx.sh, container/oled/ and container/m17/ (go.mod,
+#     go.sum, patches/), every file but *.md: no document is a build input,
+#     and a wording edit must not force a rebuild and a re-pin (#708),
 #   - the Dockerfile's xx stage line and its g4klx-source stage (base image
 #     digest, build packages, build steps), comments and blank lines left out.
 # The Dockerfile pins it as
@@ -43,7 +45,7 @@ die() {
 sha256() { sha256sum | cut -d' ' -f1; }
 
 inputs() {
-	echo "g4klx-inputs v1"
+	echo "g4klx-inputs v2"
 	status=$(git submodule status -- upstream) || die "git submodule status failed"
 	[ -n "$status" ] || die "no submodules under upstream/"
 	# "<prefix><sha> <path> (<describe>)": keep sha and path only.
@@ -51,7 +53,7 @@ inputs() {
 		printf 'submodule %s %s\n' "${sha#[-+U ]}" "$path"
 	done | LC_ALL=C sort
 	[ -f .gitmodules ] && printf 'gitmodules %s\n' "$(sha256 <.gitmodules)"
-	find container/build-g4klx.sh container/oled container/m17 -type f | LC_ALL=C sort | while read -r f; do
+	find container/build-g4klx.sh container/oled container/m17 -type f ! -name '*.md' | LC_ALL=C sort | while read -r f; do
 		printf 'file %s %s\n' "$f" "$(sha256 <"$f")"
 	done
 	[ -f "$DOCKERFILE" ] || die "$DOCKERFILE not found"

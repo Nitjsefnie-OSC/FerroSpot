@@ -25,7 +25,7 @@ while IFS= read -r path || [ -n "$path" ]; do
 	code=true
 	case $path in
 	web/* | crates/* | rootfs/* | Dockerfile | examples/simulator.toml | \
-		scripts/ux-test.sh | scripts/run-when-configured-test.sh | \
+		scripts/ux-test.sh | scripts/ux-shard.sh | scripts/run-when-configured-test.sh | \
 		.github/workflows/ci.yml | .github/workflows/ux.yml)
 		ux=true
 		;;

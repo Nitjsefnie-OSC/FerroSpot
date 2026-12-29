@@ -10,6 +10,8 @@ import { M17_SCRIPT, m17SnapshotAt } from './m17.ts'
 import {
   DEMO_M17_HANG_MS,
   DEMO_M17_HOLD_MS,
+  DEMO_M17_LIVE_MS,
+  DEMO_M17_SILENT,
   DEMO_M17_POLL_MS,
   DEMO_M17_REFLECTORS,
   DEMO_M17_RESTART_MS,
@@ -289,5 +291,46 @@ describe('the installed demo', () => {
       vi.useRealTimers()
       document.getElementById('ferrospot-demo-build')?.remove()
     }
+  })
+})
+
+describe('the live M17 hotspot (#819, ?demo-m17=live)', () => {
+  const clock = (start: number) => {
+    let now = start
+    return { now: () => now, sleep: async (ms: number) => void (now += ms) }
+  }
+  const linkXor = JSON.stringify({ action: 'link', target: 'M17-XOR A' })
+
+  it('changes links live: taken at once, held for a call by m17-gateway, and saved as the startup link', async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const list = decodeLinks(await demoLinksResponse('GET', '/api/v1/links', QUIET, undefined, 'm17')!.json())
+    expect(list.find((p) => p.mode === 'm17')?.how).toBe('live')
+    // On air: the answer comes at once, and the link changes once M17 is idle.
+    const c = clock(ON_AIR)
+    const r = await demoHold('POST', '/api/v1/links/m17', linkXor, undefined, c.now, c.sleep)
+    expect(r?.status).toBe(202)
+    expect(await r?.json()).toMatchObject({ how: 'live', action: 'link', kept: true })
+    // Saved as the startup link at once, so it is kept after a restart.
+    expect((await targets(c.now())).current).toEqual({ reflector: 'M17-XOR', module: 'A' })
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: 'M17-XOR' }))
+    expect(link(c.now() + DEMO_M17_LIVE_MS)).toMatchObject({ action: 'linking', reason: 'established', reflector: 'M17-XOR', module: 'A' })
+    // Unlinked stays reported: m17-gateway keeps running.
+    const u = clock(QUIET)
+    await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'unlink' }), undefined, u.now, u.sleep)
+    await vi.waitFor(() => expect(link(u.now() + 60_000)).toMatchObject({ action: 'unlinked', reason: 'remote' }))
+    expect((await targets(u.now())).current).toEqual({ reflector: null, module: null })
+    // A bad request is still refused at once.
+    const bad = await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: 'M17-NOPE A' }), undefined, u.now, u.sleep)
+    expect(bad?.status).toBe(422)
+  })
+
+  it("never gets an answer from M17-EUR, so the panel's Still linking can be seen", async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const c = clock(QUIET)
+    await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: `${DEMO_M17_SILENT} B` }), undefined, c.now, c.sleep)
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: DEMO_M17_SILENT }))
+    expect(link(c.now() + 3_600_000)).toMatchObject({ action: 'linking', reason: 'remote' })
   })
 })
