@@ -105,10 +105,14 @@ RUN cargo fetch --locked \
 # The notices in the format the About page reads (scripts/third-party-notices.mjs).
 FROM --platform=$BUILDPLATFORM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS notices-json
 ARG CARGO_ABOUT_VERSION=0.9.3
-COPY scripts/third-party-notices.mjs /src/
+COPY scripts/third-party-notices.mjs scripts/precompress.mjs /src/
 COPY --from=notices /about.json /src/
+# Plus its gzip copy (rust.json.gz), which the server sends to a browser that
+# takes gzip: about 40 KB instead of 370 KB (#908).
 RUN CARGO_ABOUT_VERSION="${CARGO_ABOUT_VERSION}" node /src/third-party-notices.mjs cargo /src/about.json \
-      /out/usr/share/ferrospot/third-party/rust.json
+      /out/usr/share/ferrospot/third-party/rust.json \
+ && node /src/precompress.mjs /out/usr/share/ferrospot/third-party \
+ && test -s /out/usr/share/ferrospot/third-party/rust.json.gz
 
 # --- Go toolchain for m17-gateway (decision 51), on the build host ---------
 # Its FROM line is an input of the artifact's tag hash too (g4klx-pin.sh).

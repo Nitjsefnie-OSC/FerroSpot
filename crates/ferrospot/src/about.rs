@@ -19,7 +19,8 @@
 //!   request carries a `User-Agent` naming FerroSpot and its version and
 //!   nothing else about the station. The answer is kept in memory only.
 //! - `GET /third-party/rust.json`: the crate notices cargo-about wrote during
-//!   the image build (`about.toml`), served from disk like a static file.
+//!   the image build (`about.toml`), served from disk like a static file,
+//!   as its precompressed `rust.json.gz` when the browser accepts gzip.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,7 +28,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, body::Bytes};
@@ -606,13 +607,28 @@ async fn check_update(State(checker): State<Arc<Checker>>) -> Json<Check> {
     Json(checker.check(false).await)
 }
 
-async fn notices(State(checker): State<Arc<Checker>>) -> Response {
+/// The notices file, or its gzip copy beside it (`rust.json.gz`, written
+/// by the image build with `scripts/precompress.mjs`) when the browser
+/// accepts gzip: about 40 KB instead of 370 KB, which over a phone's weak
+/// Wi-Fi was most of the Attributions page's first load (#908). The Pi
+/// never compresses at run time.
+async fn notices(State(checker): State<Arc<Checker>>, headers: HeaderMap) -> Response {
+    let mut gz = checker.notices.clone().into_os_string();
+    gz.push(".gz");
+    let copy = if crate::app::accepts_gzip(&headers) {
+        tokio::fs::read(&gz).await.ok()
+    } else {
+        None
+    };
+    // The answer depends on Accept-Encoding whenever a copy exists.
+    let vary = (header::VARY, "accept-encoding");
+    let json = (header::CONTENT_TYPE, "application/json");
+    if let Some(bytes) = copy {
+        let encoding = (header::CONTENT_ENCODING, "gzip");
+        return ([json, encoding, vary], Bytes::from(bytes)).into_response();
+    }
     match tokio::fs::read(&checker.notices).await {
-        Ok(bytes) => (
-            [(header::CONTENT_TYPE, "application/json")],
-            Bytes::from(bytes),
-        )
-            .into_response(),
+        Ok(bytes) => ([json, vary], Bytes::from(bytes)).into_response(),
         Err(_) => (
             StatusCode::NOT_FOUND,
             Json(
