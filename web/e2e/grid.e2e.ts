@@ -442,19 +442,19 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await page.getByRole('button', { name: 'Move Networks', exact: true }).focus()
       await page.keyboard.press('Shift+ArrowRight')
       await page.keyboard.press('Shift+ArrowRight')
-      await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText(/^Networks: column 1, row \d+, 4 wide/)
+      await expect(page.locator('.dash-toolbar [role="status"]')).toHaveText(/^Networks: column 5, row \d+, 4 wide/)
       const span = (id: string) => page.locator(`[data-card="${id}"]`).evaluate((el) => (el as HTMLElement).style.gridColumn)
-      expect(await span('networks')).toBe('1 / span 4')
+      expect(await span('networks')).toBe('5 / span 4')
       // Wider: the wide layout, untouched (Networks a quarter), and no note.
       await page.setViewportSize({ width: 1280, height: 800 })
       await expect(grid).toHaveAttribute('data-breakpoint', 'desktop')
       await expect(note).toHaveCount(0)
-      expect(await span('networks')).toBe('1 / span 3')
+      expect(await span('networks')).toBe('7 / span 3')
       // Back in a narrow window after a reload, its own layout is kept.
       await page.setViewportSize({ width: 1024, height: 768 })
       await page.reload()
       await expect(grid).toHaveAttribute('data-breakpoint', 'desktopNarrow')
-      expect(await span('networks')).toBe('1 / span 4')
+      expect(await span('networks')).toBe('5 / span 4')
     })
   })
 }
