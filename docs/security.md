@@ -55,7 +55,7 @@ and physical care.
 | Link tests (#786, `links/m17_probe.rs`) | a signed-in caller (A1 with a password, A3 with link control) using the test to reach machines only the hotspot can, to flood a host, or to knock the running link off by connecting the same callsign again | `POST /api/v1/links/m17/test` sends one M17 `CONN` (then `DISC`) with the station's callsign, from a UDP socket of its own, after the Host files input checks. The address is resolved once and only an address that passed is sent to, never the name again. Each address is held to #741's classifier through the probe's `Reach`, which has no "any": public only, or with `[links] allow_local = true` (decision 134, default off) private and carrier NAT addresses too. Loopback, link-local, metadata and reserved addresses are refused either way, and so is any address of this machine's own, found by trying to bind to it. The reflector m17-gateway is linked to is never sent to (`linked`), by name, port and every address it resolves to; while that link's address can't be known (M17Hosts.txt unreadable, a linked name in neither list, or a `link` message naming no reflector), nothing is sent anywhere (`link_unknown`). One test per 5 s per account (the owner, before an account exists), at most 5 s each. Every test is logged as `ferrospot::audit` with the account, address, port, module and result | the test's `CONN` reaches a public reflector under the owner's callsign: the rig test plan on the PR, and Derek's go before merge |
 | Backup imports (#493 to #501, in progress) | zip bombs, path tricks, secrets in the report | the upload is checked from the zip's directory before anything is inflated: size, entry count, per-file and total size, expansion ratio, names, links, encryption, nested archives; each file is then inflated in memory, never past its listed size, and checked against its listed size and checksum; nothing is written to disk; exactly one adapter must recognise the backup from the file names inside it (`import/archive.rs`, `import/adapter.rs`, #497) | the preview and the confirmation: SR-13 is an acceptance line of #498 and #501 |
 | Container and s6 | escape, more rights than needed | non-root, read-only root, all capabilities dropped, `no-new-privileges`, tmpfs for rendered secrets; the optional SX1255 HAT bind (#751) mounts the host's `/proc/device-tree` read-only at `/run/device-tree`, which shows the whole device tree (the Pi's serial number, model, kernel command line in `chosen/bootargs`), all world-readable on the host; FerroSpot reads only the five `hat/` files, and the parent is bound because a board without an EEPROM has no `hat/` and a missing bind source stops the container | `GroupAdd=keep-groups` passes all the host user's groups: use the dedicated account from host preparation |
-| Image and updates (A7) | a bad image on every hotspot | pinned bases and actions, cargo-deny, npm audit, gitleaks, an image scan, provenance attestation, review and CI before merge; every published digest is signed with the project key and by the workflow's identity, and a hotspot with the signing policy installed refuses an image without the key's signature (decision 126, [the image signing key](#the-image-signing-key)) | the policy is an install-time step, so a hotspot without it verifies nothing; a signature says who built the image, not that it is good; every hotspot still follows `:main` until the release channel exists (#568) |
+| Image and updates (A7) | a bad image on every hotspot | pinned bases and actions, cargo-deny, npm audit, gitleaks, an image scan, provenance attestation, review and CI before merge; every published digest is signed with the project key and by the workflow's identity, and a hotspot with the signing policy installed refuses an image without the key's signature (decision 126, [the image signing key](#the-image-signing-key)) | the policy is an install-time step, so a hotspot without it verifies nothing; a signature says who built the image, not that it is good; every hotspot still follows `:main` until the release channel exists (#568); `main protection` requires no approvals and has no path rule, so a write account whose token has the *workflows* permission (today `gx1400-hermes`) could merge a workflow change that reads the signing key, and only the agents' run policy and the merge runner's held-path list stop it ([what the key is worth](#the-image-signing-key)) |
 
 ## Security requirements
 
@@ -116,13 +116,25 @@ format cosign 3 writes.
 **What the key is worth.** Whoever holds the private key and its password,
 and can push to the package, can publish an image that hotspots with the
 policy accept. A workflow change that reads the secret is the way to it.
-Three settings close it, and they are what holds; the workflow files can't
-enforce any of them:
+Three settings narrow it, and the workflow files can't enforce any of them;
+one path stays open, held by agent policy rather than by GitHub:
 
 - **`main` takes changes only through a merged PR** (the ruleset *main
-  protection*), and a PR that changes `.github/workflows/` is merged by the
-  maintainer: the delegate's merge token has no *workflows* permission, so
-  GitHub refuses its merge of such a PR.
+  protection*). That ruleset requires no approvals and has no rule on file
+  paths, so GitHub accepts the merge of a PR that changes
+  `.github/workflows/` from any account with write access whose token has
+  the *workflows* permission, once `CI OK` is green. On `main`, the changed
+  workflow then gets the environment's secrets. Today that is the
+  maintainer and `gx1400-hermes`, the account the agents author PRs with.
+  What keeps `gx1400-hermes` from merging such a PR is the agents' run
+  policy (card runs refuse merges) and the merge runner's held-path list
+  (it skips PRs that touch `.github/workflows/`), not a repository setting.
+  The merge runner's own token has no *workflows* permission, so GitHub
+  refuses its merge of such a PR. Optional, for the maintainer: give
+  `gx1400-hermes` a token without the *workflows* permission. GitHub would
+  then refuse that account's pushes and merges that change workflow files,
+  and the cost is that agents can no longer author or update workflow PRs
+  (the maintainer pushes those changes).
 - **The environment `image-signing` deploys only from `main` and from tags
   matching `v*`** (*Deployment branches and tags*), and the two secrets live
   there, not among the repository's secrets, which every branch can read.
