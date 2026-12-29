@@ -13,3 +13,11 @@ both sections and HTTPS on with own files, and `security-save-failed-desktop`
 `?demo-https=<state>`. axe (WCAG 2.x A/AA plus `target-size`) found nothing in
 any of them, nor in starting, error (dark), degraded (light) and off (dark),
 nor at 320 px with text at 135 %.
+
+Retaken on 2026-12-29 after merging `main` @ `c5f2195b`, the same way and
+with the same script: the six desktop shots (`settings-security-desktop`,
+`security-save-failed-desktop`, `settings-security-https-on-desktop` and
+`-on-desktop-dark`, `-degraded-desktop`, `-error-desktop`), because the
+settings list beside the page now ends with *Account* (#701). The three phone
+shots came out byte for byte the same and aren't retaken. axe found nothing in
+any of the 15 states again.
