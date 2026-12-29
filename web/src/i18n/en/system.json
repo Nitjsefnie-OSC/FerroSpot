@@ -4,7 +4,7 @@
   "about.loading": "Loading the version details…",
   "@about.loading": { "description": "About page: read by screen readers while the build facts load (grey placeholder rows show meanwhile)." },
   "about.retry": "Try again",
-  "@about.retry": { "description": "About and Attributions pages: button under a message saying the details could not be loaded; asks the hotspot again." },
+  "@about.retry": { "description": "About, Attributions and System pages: button under a message saying the details (or a System section) could not be loaded; asks the hotspot again." },
 
   "logs.announce": "Announce new lines",
 

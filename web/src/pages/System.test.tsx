@@ -191,4 +191,26 @@ describe('System page', () => {
     expect(alert).toHaveTextContent('The hotspot ran into a problem answering.')
     expect(within(card('Resources')).getByRole('alert')).toBeInTheDocument()
   })
+
+  it('asks again with Try again after a section failed, and shows the answer (#552)', async () => {
+    let calls = 0
+    routes['/api/v1/system'] = () => (++calls === 1 ? reply({ error: 'internal' }, 500) : reply(demoSystem(Date.now())))
+    let abouts = 0
+    routes['/api/v1/about'] = () => (++abouts === 1 ? reply({ error: 'internal' }, 500) : reply({ build: BUILD }))
+    render(<System />)
+    const services = await within(card('Services')).findByRole('alert')
+    // Every section of the report has its own way to ask again.
+    for (const name of ['Services', 'Host files', 'Resources']) {
+      expect(within(card(name)).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    }
+    fireEvent.click(within(services).getByRole('button', { name: 'Try again' }))
+    expect(await within(card('Services')).findByText('MMDVM-Host')).toBeInTheDocument()
+    expect(within(card('Services')).queryByRole('alert')).toBeNull()
+    expect(calls).toBe(2)
+
+    const versions = await within(card('Versions')).findByRole('alert')
+    fireEvent.click(within(versions).getByRole('button', { name: 'Try again' }))
+    expect(await within(card('Versions')).findByText('0.1.0-dev.42 (0123456)')).toBeInTheDocument()
+    expect(abouts).toBe(2)
+  })
 })
