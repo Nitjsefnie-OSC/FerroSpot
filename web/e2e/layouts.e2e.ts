@@ -36,7 +36,7 @@ test('a layout saved in one browser shows in another for the same user', { annot
   await saved
   // The hotspot keeps the cells (#426), so the other browser shows the
   // cards where this one has them.
-  const expected = ['Activity', 'Radio', 'Networks', 'Modes', 'Now', 'System health']
+  const expected = ['Radio', 'Activity', 'Networks', 'Modes', 'Now', 'System health']
   expect(await titles(page)).toEqual(expected)
 
   // A second browser: same account, nothing in its storage.
@@ -56,7 +56,7 @@ test('a layout saved in one browser shows in another for the same user', { annot
   const viewer = await anon.newPage()
   await openDashboard(viewer)
   await expect(viewer.getByTestId('sign-in')).toBeVisible()
-  expect(await titles(viewer)).toEqual(['Activity', 'Now', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
+  expect(await titles(viewer)).toEqual(['Now', 'Activity', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
   await anon.close()
 })
 

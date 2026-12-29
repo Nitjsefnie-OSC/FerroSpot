@@ -12,7 +12,7 @@ describe('an edit of the grid without dragging (#426)', () => {
   it('moves a card under the next one below, and up past the one above', () => {
     const down = edit('now', { dy: 1 })
     expect(down.changed).toBe(true)
-    expect(down.item).toEqual({ id: 'now', x: 6, y: 18, w: 6, h: 13 })
+    expect(down.item).toEqual({ id: 'now', x: 0, y: 18, w: 6, h: 13 })
     expect(at(down.layout.items, 'radio')?.y).toBe(0)
     const up = edit('now', { dy: -1 }, down.layout)
     expect(up.layout.items).toEqual(wide.items)
@@ -23,7 +23,7 @@ describe('an edit of the grid without dragging (#426)', () => {
 
   it('moves a card one column over, the cards in its way down', () => {
     const right = edit('networks', { dx: 1 })
-    expect(right.item).toEqual({ id: 'networks', x: 1, y: 17, w: 3, h: 8 })
+    expect(right.item).toEqual({ id: 'networks', x: 7, y: 17, w: 3, h: 8 })
     expect(at(right.layout.items, 'modes')?.y).toBe(25)
     // Modes, and Services and Satellites under it.
     expect(right.pushed).toBe(3)
@@ -35,9 +35,9 @@ describe('an edit of the grid without dragging (#426)', () => {
       ['now', { dy: -1 }],
       ['satellites', { dy: 1 }],
       ['health', { dy: 1 }],
-      ['activity', { dx: -1 }],
-      ['now', { dx: 1 }],
-      ['now', { dw: 1 }],
+      ['now', { dx: -1 }],
+      ['activity', { dx: 1 }],
+      ['activity', { dw: 1 }],
     ] as const) {
       const stopped = edit(id, op)
       expect(stopped).toMatchObject({ changed: false, pushed: 0, limit: 'edge' })
@@ -51,7 +51,7 @@ describe('an edit of the grid without dragging (#426)', () => {
     expect(at(taller.layout.items, 'services')?.y).toBe(26)
     expect(taller.pushed).toBe(2)
     const narrow = edit('now', { dw: -1 })
-    expect(narrow.item).toMatchObject({ x: 6, w: 5 })
+    expect(narrow.item).toMatchObject({ x: 0, w: 5 })
     // Networks is as narrow as it goes; a card at its smallest height too.
     expect(edit('networks', { dw: -1 })).toMatchObject({ changed: false, limit: 'min' })
     const least = edit('modes', { rows: 1 })

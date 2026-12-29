@@ -23,18 +23,31 @@ const background = (el: Locator) => el.evaluate((e) => getComputedStyle(e).backg
 let outlined = false
 
 /** `painted`'s background while the pointer is held down on `target`. The
- * pointer lets go away from the control, so nothing is clicked. */
+ * pointer lets go away from the control, so nothing is clicked.
+ *
+ * Live traffic can add a call at the top of a list between finding a row
+ * and pressing it (#857), so the elements are pinned first (a locator would
+ * find whatever row is first by then), and the press counts only when the
+ * pinned target is what's under the pointer; otherwise it is let go and
+ * tried again, a few times. */
 async function pressedBackground(page: Page, target: Locator, painted: Locator = target): Promise<string> {
-  await target.scrollIntoViewIfNeeded()
-  const b = (await target.boundingBox())!
-  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
-  await page.mouse.down()
-  const colour = await background(painted)
-  // A pressed pill is outlined in its own text colour.
-  outlined = await painted.evaluate((e) => getComputedStyle(e).borderTopColor === getComputedStyle(e).color)
-  await page.mouse.move(b.x + b.width / 2, b.y + b.height + 200)
-  await page.mouse.up()
-  return colour
+  for (let attempt = 1; ; attempt++) {
+    const held = (await target.elementHandle())!
+    const shown = painted === target ? held : (await painted.elementHandle())!
+    await held.scrollIntoViewIfNeeded()
+    const b = (await held.boundingBox())!
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+    const onTarget = await held.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), at)
+    const colour = await shown.evaluate((e) => getComputedStyle(e).backgroundColor)
+    // A pressed pill is outlined in its own text colour.
+    outlined = await shown.evaluate((e) => getComputedStyle(e).borderTopColor === getComputedStyle(e).color)
+    await page.mouse.move(at.x, at.y + b.height / 2 + 200)
+    await page.mouse.up()
+    if (onTarget) return colour
+    expect(attempt, 'the target stayed under the pointer while pressed').toBeLessThan(3)
+  }
 }
 
 test.describe('phone 390x844', () => {

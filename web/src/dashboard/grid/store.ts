@@ -36,19 +36,21 @@ export const GRID_SPECS: Readonly<Record<string, GridSpec>> = {
 }
 
 /** The station default (wide grid), following the maintainer's width rule:
- * two halves; Networks and Modes side by side under Activity fill its
- * width, and Services under them takes it again. System health is last in
- * its half, so when it opens for a problem no card moves. Satellites, which
- * few hotspots have, is last in the other. */
+ * two halves. Now is always the first card and the top-left one, in every
+ * default layout (the maintainer, #898), so its half is on the left: Now,
+ * Radio, then System health, last so that when it opens for a problem no
+ * card moves. On the right, Networks and Modes side by side under Activity
+ * fill its width, Services under them takes it again, and Satellites, which
+ * few hotspots have, is last. */
 export const DEFAULT_ITEMS: readonly Item[] = [
-  { id: 'activity', x: 0, y: 0, w: 6, h: 17 },
-  { id: 'now', x: 6, y: 0, w: 6, h: 13 },
-  { id: 'radio', x: 6, y: 13, w: 6, h: 18 },
-  { id: 'networks', x: 0, y: 17, w: 3, h: 8 },
-  { id: 'modes', x: 3, y: 17, w: 3, h: 8 },
-  { id: 'services', x: 0, y: 25, w: 6, h: 13 },
-  { id: 'health', x: 6, y: 31, w: 6, h: 9 },
-  { id: 'satellites', x: 0, y: 38, w: 6, h: 19 },
+  { id: 'now', x: 0, y: 0, w: 6, h: 13 },
+  { id: 'activity', x: 6, y: 0, w: 6, h: 17 },
+  { id: 'radio', x: 0, y: 13, w: 6, h: 18 },
+  { id: 'networks', x: 6, y: 17, w: 3, h: 8 },
+  { id: 'modes', x: 9, y: 17, w: 3, h: 8 },
+  { id: 'services', x: 6, y: 25, w: 6, h: 13 },
+  { id: 'health', x: 0, y: 31, w: 6, h: 9 },
+  { id: 'satellites', x: 6, y: 38, w: 6, h: 19 },
 ]
 
 /** The cards a layout is built from, in the registry's default order, with

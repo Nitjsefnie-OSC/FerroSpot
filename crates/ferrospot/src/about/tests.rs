@@ -479,6 +479,60 @@ async fn the_endpoints_show_the_build_run_the_check_and_serve_the_notices() {
     assert_eq!(body, json!({"licenses": []}));
 }
 
+/// `GET` of the notices with `accept` as Accept-Encoding: the status, the
+/// Content-Encoding and Vary headers, and the body as sent.
+async fn get_notices(
+    app: &Router,
+    accept: Option<&str>,
+) -> (StatusCode, Option<String>, Option<String>, Vec<u8>) {
+    let mut req = Request::builder().method("GET").uri(NOTICES_PATH);
+    if let Some(a) = accept {
+        req = req.header(header::ACCEPT_ENCODING, a);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let head = |n| res.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+    let (encoding, vary) = (head(header::CONTENT_ENCODING), head(header::VARY));
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, encoding, vary, body)
+}
+
+#[tokio::test]
+async fn the_notices_go_out_as_their_gzip_copy_when_the_browser_takes_gzip() {
+    let dir = tempdir::Dir::new("notices-gz");
+    let mut c = checker(&dir, main_build(), "http://127.0.0.1:9/api", false);
+    c.notices = dir.path().join("rust.json");
+    let app: Router = routes(Arc::new(c));
+    let plain = br#"{"licenses":[]}"#;
+    std::fs::write(dir.path().join("rust.json"), plain).unwrap();
+
+    // No copy yet: the file itself, whatever the browser takes.
+    let (code, encoding, _, body) = get_notices(&app, Some("gzip, br")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(encoding, None);
+    assert_eq!(body, plain);
+
+    // With the copy (the image build's): the copy, said so, for gzip only.
+    let gz = b"\x1f\x8bstands in for the gzip copy";
+    std::fs::write(dir.path().join("rust.json.gz"), gz).unwrap();
+    let (code, encoding, vary, body) = get_notices(&app, Some("gzip, deflate, br")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(encoding.as_deref(), Some("gzip"));
+    assert_eq!(vary.as_deref(), Some("accept-encoding"));
+    assert_eq!(body, gz);
+    for accept in [None, Some("br"), Some("gzip;q=0")] {
+        let (code, encoding, vary, body) = get_notices(&app, accept).await;
+        assert_eq!(code, StatusCode::OK, "{accept:?}");
+        assert_eq!(encoding, None, "{accept:?}");
+        assert_eq!(vary.as_deref(), Some("accept-encoding"), "{accept:?}");
+        assert_eq!(body, plain, "{accept:?}");
+    }
+}
+
 #[test]
 fn a_body_is_collected_whole() {
     let mut c = Collect::default();
