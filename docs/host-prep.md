@@ -810,14 +810,24 @@ podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
 You can check a signature by hand on any machine with
 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 2.x, against the key or against the workflow that built it (the second
-signature each image carries, recorded in sigstore's public log):
+signature each image carries, recorded in sigstore's public log). Check the
+digest of the image the hotspot pulled, which the first line reads on the
+hotspot, not the `:main` tag:
 
 ```sh
-cosign verify --key deploy/signing/cosign.pub ghcr.io/gx1400/ferrospot:main
-cosign verify ghcr.io/gx1400/ferrospot:main \
+digest=$(podman image inspect --format '{{.Digest}}' ghcr.io/gx1400/ferrospot:main)
+cosign verify --key deploy/signing/cosign.pub "ghcr.io/gx1400/ferrospot@$digest"
+cosign verify "ghcr.io/gx1400/ferrospot@$digest" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/gx1400/FerroSpot/.github/workflows/image.yml@refs/heads/main
 ```
+
+The tag names the multi-platform index, which also carries the build's
+provenance attestation. cosign 2.6 and later check only that attestation
+when a digest has one, so against the tag the first command fails
+(`no matching attestations`) and the second doesn't check the signature.
+Podman doesn't read the attestation, so the check on the hotspot is
+unaffected.
 
 ## Later phases
 

@@ -6,7 +6,9 @@
 #   - refuses an unsigned image,
 #   - accepts every digest image-sign.sh signed, by tag and by digest,
 #   - refuses an image signed with another key,
-# and that image-verify-signed.sh refuses to run without the policy installed.
+#   - still accepts a signed image once an attestation bundle is attached,
+# that image-verify-signed.sh refuses to run without the policy installed, and
+# that it must run before the attestation is attached (see the last cases).
 # Keyless signing needs the workflow's identity, so only the publish job
 # exercises it.
 #
@@ -165,6 +167,34 @@ refused "policy: an image signed with another key is refused" "signature verific
 refused "verify: an image signed with another key fails" "signature verification failed" verify bad
 refused "sign: no key, nothing signed" "COSIGN_PRIVATE_KEY is empty" \
 	"$here/image-sign.sh" "$repo" "$(cat "$tmp/unsigned.digest")" < "$tmp/unsigned.tsv"
+
+# The publish job's provenance attestation is a sigstore bundle stored with
+# the index. Podman doesn't read it, so the policy still accepts the image.
+# cosign 2.6 does: once a digest has a bundle, `cosign verify` checks only
+# bundles and no longer sees the signatures image-sign.sh attached. That is
+# why image.yml attests after image-verify-signed.sh, and why host prep's hand
+# check names a platform image. If the last case here starts to pass, cosign
+# has changed and both can be simplified.
+attest() { # <tag>: attach a bundle to the index, signed by a key the policy doesn't name
+	echo '{}' > "$tmp/predicate.json"
+	COSIGN_PASSWORD=throwaway "$cosign" attest --yes --new-bundle-format \
+		--key "$tmp/other/cosign.key" --predicate "$tmp/predicate.json" --type custom \
+		--tlog-upload=false --allow-http-registry "$repo@$(cat "$tmp/$1.digest")"
+}
+accepted "attest: a bundle attaches to the signed index" attest good
+accepted "policy: the signed index still pulls with a bundle attached" \
+	podman pull -q "$repo@$(cat "$tmp/good.digest")"
+pulled=$(podman image inspect --format '{{.Digest}}' "$repo:good")
+if grep -q "^$pulled	" "$tmp/good.tsv"; then
+	pass "policy: the pulled image's digest is a signed platform image"
+else
+	fail "policy: the pulled image's digest ($pulled) is not in the platform list"
+fi
+# shellcheck disable=SC2086 # flags are separate words on purpose
+accepted "cosign: the pulled platform image still verifies by key" \
+	"$cosign" verify --key "$tmp/signing/cosign.pub" $COSIGN_VERIFY_FLAGS "$repo@$pulled"
+refused "cosign: with a bundle attached, the index's signature is no longer seen" \
+	"no matching attestations" verify good
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed" >&2

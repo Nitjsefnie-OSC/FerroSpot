@@ -1500,11 +1500,13 @@ systemd starts at boot, and `compose.example.yaml`).
   the Rust crates Grype found, and the run fails if they are missing. From
   `main` and `v*` tags the publish job pushes the multi-arch image to GHCR by
   digest only, scans each platform image of that exact digest with the same
-  policy, attests its provenance, signs every platform image and the index
+  policy, signs every platform image and the index
   with cosign (the project key and the workflow's keyless identity, decision
   126, [the image signing key](security.md#the-image-signing-key)), pulls
-  each one with Podman under the policy files in `deploy/signing`, and only
-  then tags it. A digest that fails the scan, the signing or that pull stays
+  each one with Podman under the policy files in `deploy/signing`, attests
+  its provenance (after the signature check: once the index carries the
+  attestation, `cosign verify` no longer sees the index's signatures), and
+  only then tags it. A digest that fails the scan, the signing or that pull stays
   untagged in GHCR. The logic of those steps lives in
   `scripts/image-platforms.sh`, `image-scan.sh`, `image-sign.sh`,
   `image-verify-signed.sh`, `image-tag.sh` and `check-cargo-crates.sh`;

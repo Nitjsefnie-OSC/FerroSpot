@@ -10,7 +10,9 @@
 #
 # Then cosign checks the same digests against <signing dir>/cosign.pub, and
 # with IMAGE_SIGN_KEYLESS=1 against the workflow identity in
-# $IMAGE_SIGN_IDENTITY (issuer: GitHub Actions).
+# $IMAGE_SIGN_IDENTITY (issuer: GitHub Actions). Run it before anything
+# attaches a sigstore bundle (the provenance attestation) to a digest: from
+# then on cosign 2.6 checks only bundles and no longer sees these signatures.
 # $COSIGN names the binary; $COSIGN_VERIFY_FLAGS adds flags (tests only).
 set -euf
 
