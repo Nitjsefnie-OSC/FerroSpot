@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   serviceRuns,
   serviceStatus,
+  servicesSummary,
   shownServices,
   SERVICES_TIMEOUT_MS,
   streamRuns,
@@ -10,6 +11,7 @@ import {
   type ServiceRun,
 } from './services.ts'
 import { reportContact } from './contact.ts'
+import { shortTime } from './format.ts'
 import { SERVICES_KEY, setStreamUp } from './queries.ts'
 import { clearQueries, invalidate, setQueryData } from './query.ts'
 
@@ -33,6 +35,26 @@ describe('serviceRuns', () => {
       { name: 'mmdvm-host', state: 'waiting_for_config' },
     ])
     expect(serviceRuns({ services: [] }, NOW)).toEqual([])
+  })
+
+  it("keeps a back-off's next try (as ms) and a reflector wait's name (#742)", () => {
+    expect(
+      serviceRuns(
+        {
+          services: [
+            { name: 'm17-gateway', state: 'backing_off', next_try: 1_800_000_000, delay_secs: 64 },
+            { name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17-SEC' },
+          ],
+        },
+        NOW,
+      ),
+    ).toEqual([
+      { name: 'm17-gateway', state: 'backing_off', nextTry: 1_800_000_000_000, delaySecs: 64 },
+      { name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17-SEC' },
+    ])
+    expect(streamRuns([{ name: 'ysfgateway', state: 'backing_off', since: 10, next_try: 20, delay_secs: 2 }])).toEqual([
+      { name: 'ysfgateway', state: 'backing_off', since: 10_000, nextTry: 20_000, delaySecs: 2 },
+    ])
   })
 })
 
@@ -90,6 +112,60 @@ describe('serviceStatus', () => {
     ])
   })
 
+  it('reads a short back-off as a restart, a long one as Keeps stopping (#742)', () => {
+    const backingOff = (delaySecs?: number, nextTry?: number): ServiceRun => ({
+      name: 'm17-gateway',
+      state: 'backing_off',
+      ...(delaySecs === undefined ? {} : { delaySecs }),
+      ...(nextTry === undefined ? {} : { nextTry }),
+    })
+    const restart = { tone: 'pending', text: 'Restarting', detail: 'Starting again in a moment' }
+    expect(serviceStatus(backingOff(16, NOW + 16_000), undefined, NOW, false)).toEqual(restart)
+    expect(serviceStatus(backingOff(), undefined, NOW, false)).toEqual(restart)
+    // 14:05 on this device's clock, 32 s from now.
+    const next = new Date(2026, 11, 17, 14, 5).getTime()
+    const now = next - 32_000
+    const keeps = (time: string) => ({ tone: 'warn', text: 'Keeps stopping', detail: `Next try at ${time}` })
+    expect(serviceStatus(backingOff(32, next), undefined, now, false)).toEqual(keeps('14:05'))
+    // No next try known: nothing to promise.
+    expect(serviceStatus(backingOff(300), undefined, NOW, false)).toEqual(restart)
+  })
+
+  it("gives a back-off's next try in the display settings' clock and zone (#742)", () => {
+    const next = new Date(2026, 11, 17, 14, 5).getTime()
+    const keeps = (time: (t: number) => string) =>
+      serviceStatus(
+        { name: 'm17-gateway', state: 'backing_off', delaySecs: 32, nextTry: next },
+        undefined,
+        next - 32_000,
+        false,
+        time,
+      ).detail
+    expect(keeps((t) => shortTime(t))).toBe('Next try at 14:05')
+    expect(keeps((t) => shortTime(t, true))).toBe('Next try at 2:05 PM')
+    const utc = Date.UTC(2026, 11, 17, 9, 30)
+    expect(shortTime(utc, false, true)).toBe('09:30')
+    expect(shortTime(utc, true, true)).toBe('9:30 AM')
+  })
+
+  it('names the reflector m17-gateway waits for (#742)', () => {
+    const waiting = (reflector?: string): ServiceRun => ({
+      name: 'm17-gateway',
+      state: 'waiting_for_reflector',
+      ...(reflector === undefined ? {} : { reflector }),
+    })
+    expect(serviceStatus(waiting('M17-SEC'), undefined, NOW, false)).toEqual({
+      tone: 'warn',
+      text: 'Waiting for a reflector',
+      detail: "M17-SEC isn't in the M17 reflector list. Checks again every minute.",
+    })
+    expect(serviceStatus(waiting(), undefined, NOW, false)).toEqual({
+      tone: 'warn',
+      text: 'Waiting for a reflector',
+      detail: undefined,
+    })
+  })
+
   it('falls back to the feed when the state is unknown', () => {
     expect(serviceStatus(undefined, LAST, NOW)).toEqual({
       tone: 'ok',
@@ -104,6 +180,26 @@ describe('serviceStatus', () => {
       tone: 'pending',
       text: 'Unknown',
     })
+  })
+})
+
+describe('servicesSummary (#742)', () => {
+  const running: ServiceRun = { name: 'mmdvm-host', state: 'running', since: NOW }
+  const backingOff = (delaySecs: number): ServiceRun => ({
+    name: 'ysfgateway',
+    state: 'backing_off',
+    delaySecs,
+    nextTry: NOW + delaySecs * 1000,
+  })
+  const waiting: ServiceRun = { name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17-SEC' }
+
+  it('counts a long back-off and a reflector wait as not running, with a warning', () => {
+    expect(servicesSummary([], [running, backingOff(32)])).toEqual({ tone: 'warn', text: '1/2 running' })
+    expect(servicesSummary([], [running, waiting])).toEqual({ tone: 'warn', text: '1/2 running' })
+  })
+
+  it('reads a short back-off as a restart in progress', () => {
+    expect(servicesSummary([], [running, backingOff(16)])).toEqual({ tone: 'pending', text: '1/2 running' })
   })
 })
 

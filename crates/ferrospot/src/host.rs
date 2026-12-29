@@ -10,7 +10,8 @@
 //!
 //! Allowed by default: `127.0.0.1`, `localhost` and `[::1]` on the listen
 //! port (an omitted port matching port 80, or 443 over TLS), plus the listen
-//! address itself when it is a specific IP. More names come from
+//! address itself when it is a specific IP, and the hotspot's own host name
+//! and `<name>.local` ([`own_name`], decision 127). More names come from
 //! `FSP_ALLOWED_HOSTS` (comma-separated; an entry without a port matches any
 //! port, e.g. a reverse-proxy hostname). `*` disables the allowlist check.
 //! Duplicate `Host` headers, a `Host` that isn't visible ASCII and a `Host`
@@ -36,6 +37,7 @@ use axum::http::header;
 use axum::middleware::Next;
 use axum::response::Response;
 
+pub mod own_name;
 mod reject;
 
 /// The host a request was sent to, set by [`check`] as a request extension so
@@ -101,6 +103,21 @@ impl Allowlist {
             entries,
             runtime: RwLock::default(),
         }
+    }
+
+    /// Also allow the hotspot's own host name and `<name>.local` on the
+    /// listen `port` (decision 127). `name` is what [`own_name::read`]
+    /// returned; `None`, or a name that isn't the host's, adds nothing.
+    #[must_use]
+    pub fn with_own_name(mut self, port: u16, name: Option<&str>) -> Self {
+        let own = name.map_or_else(Vec::new, |n| own_name::entries(n, port));
+        if !own.is_empty() && !self.any {
+            let names: Vec<&str> = own.iter().map(|(h, _)| h.as_str()).collect();
+            let names = names.join(", ");
+            tracing::info!(%names, "Host check: this host's own name is allowed");
+        }
+        self.entries.extend(own);
+        self
     }
 
     /// Replace the entries added while running.

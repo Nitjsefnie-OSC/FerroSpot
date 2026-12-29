@@ -22,8 +22,13 @@ kept=0
 bytes=0
 open_prs=" "
 closed_prs=" "
+seen=" "
 while read -r id ref size; do
 	[ -n "${id:-}" ] || continue
+	# The list is paged, and caches written while it is read shift the
+	# pages, so an id can come back twice. Handle each one once.
+	case "$seen" in *" $id "*) continue ;; esac
+	seen="$seen$id "
 	case "$ref" in
 	refs/pull/*/merge) ;;
 	*)
@@ -56,9 +61,18 @@ while read -r id ref size; do
 	esac
 	if [ "$dry" = --dry-run ]; then
 		echo "would delete cache $id ($ref, $size bytes)"
-	else
-		gh cache delete "$id" -R "$repo"
+	elif err=$(gh cache delete "$id" -R "$repo" 2>&1); then
 		echo "deleted cache $id ($ref, $size bytes)"
+	else
+		# GitHub's eviction or another prune can delete it after the list
+		# was read; that is the outcome we wanted, not a failure.
+		case "$err" in *"Could not find a cache matching"*)
+			echo "cache $id ($ref) already gone"
+			continue
+			;;
+		esac
+		printf '%s\n' "$err" >&2
+		exit 1
 	fi
 	deleted=$((deleted + 1))
 	bytes=$((bytes + size))

@@ -203,10 +203,15 @@ host.
    so an update waits for a call on air to end (#179). The
    [quick start](quick-start.md), steps 4.3 and 8, has both drop-ins (it
    runs the timer hourly) and how rollback works. The test beds run the
-   timer more often still, with the same pre-check. The pre-check asks the
-   container named `ferrospot`: with another `ContainerName=` (two radios
-   on one host, below), change the name in your copy of the drop-in, or the
-   check fails and the update goes ahead without waiting (#661).
+   timer more often still, with the same pre-check. The pre-check asks
+   every FerroSpot container that auto-update would restart, whatever its
+   `ContainerName=` (two radios on one host, below), and logs a check that
+   fails (#661). A copy of the drop-in from before #661 was fixed asks only the
+   container named `ferrospot`: download it again to cover other names.
+
+   **Signed images:** before you turn the timer on, make Podman refuse an
+   image the project didn't sign: [*Signed images*](#signed-images) below
+   (two files, once per account).
 
    **Alternative: compose** (`podman compose up -d` with
    `compose.example.yaml`, or Docker). Under rootless Podman,
@@ -426,15 +431,63 @@ A hat wired to its own USB-serial adapter needs one with **3.3 V** logic: a
    speed = 115200
    ```
    The MMDVM_HS hats answer at 115200; the first-run setup's probe reports
-   the speed it found. The shipped quadlet also passes `/dev/ttyAMA0`. A Pi
-   always has it; on a host without it Podman doesn't start the container
-   (untested), so remove that line from your copy of `ferrospot.container`
-   there, and again whenever you replace the file. Rootful Docker uses
-   `dialout`'s numeric group ID instead of `keep-groups` (step 6).
+   the speed it found. Some other boards and firmware builds use 460800
+   (untested). At the wrong speed the port opens but the modem doesn't
+   answer: the dashboard's Radio card shows the modem closed with "The
+   modem does not answer", and MMDVM-Host's log says it couldn't read the
+   firmware version. Run the first-run setup's modem search again, or try
+   the other speed in Settings → Radio.
+
+   The shipped quadlet also passes `/dev/ttyAMA0`. A Pi always has it; on a
+   host without it Podman doesn't start the container (untested), so
+   remove that line from your copy of `ferrospot.container` there, and
+   again whenever you replace the file. Rootful Docker uses `dialout`'s
+   numeric group ID instead of `keep-groups` (step 6).
 4. **Plug the modem in before the container starts.** The device is bound
    when the container starts. After unplugging and replugging it, restart
    the container (`restart ferrospot`, with `--machine`, step 4). FerroSpot
-   doesn't follow a replugged modem by itself yet (#232).
+   doesn't follow a replugged modem by itself yet (#232). When the
+   configured port doesn't exist inside the container, MMDVM-Host isn't
+   started: the container log says once
+   `MMDVM-Host: modem port /dev/ttyUSB0 doesn't exist in the container`,
+   and MMDVM-Host starts as soon as the port appears. Until then the
+   dashboard shows the modem's state as unknown.
+5. **The modem's Nextion header still works.** A Nextion screen on the
+   modem board's header talks through the same USB link, so
+   `display.port = "modem"` (Settings → Screen) works as it does on a hat
+   (untested over USB).
+6. **Flashing the modem's firmware** isn't something FerroSpot does over
+   USB. A hat behind a USB-serial adapter has no BOOT0 and reset lines
+   from the Pi's header; flash it with the adapter's DTR and RTS lines
+   wired to those pins, or on a Pi's header. Boards with native USB
+   (STM32 with a USB port) are flashed in DFU mode with the vendor's tool.
+   Stop FerroSpot first (`stop ferrospot`, with `--machine`, step 4), so
+   nothing else holds the port.
+
+#### Other hosts: virtual machines and Unraid
+
+These are untested; each passes the USB device to the system that runs
+FerroSpot, which then follows steps 1 to 4.
+
+- **Proxmox VE:** in the VM's *Hardware*, *Add → USB Device*, choose
+  *Use USB Vendor/Device ID* and the modem (`1a86:7523` for a CH340). By
+  ID, the VM keeps the modem whichever port it is in; by port, it keeps
+  that port. Two CH340s need *Use USB Port*.
+- **libvirt (virt-manager, `virsh`):** add a USB host device, for example
+  with `virsh attach-device <vm> modem.xml --persistent` and
+  ```xml
+  <hostdev mode="subsystem" type="usb" managed="yes">
+    <source><vendor id="0x1a86"/><product id="0x7523"/></source>
+  </hostdev>
+  ```
+- **Unraid (Docker):** in the container template, add a *Device* entry
+  with the host path `/dev/serial/by-id/<modem>` and the container path
+  `/dev/ttyUSB0` (Docker's `--device=<by-id>:/dev/ttyUSB0`). Unraid runs
+  Docker as root, so add the device's group as an extra parameter,
+  `--group-add=<gid>`, with the number `stat -c %g /dev/ttyUSB0` prints on
+  the Unraid console; without it the container's user can't open the port.
+  Unraid's kernel also needs a driver for the bridge: the modem is listed
+  in `ls /dev/serial/by-id/` when it has one.
 
 ### Two radios on one host
 
@@ -447,8 +500,9 @@ shield. Steps 4 to 7 then apply to each one, with these differences
 - **One quadlet file per radio,** each with its own `ContainerName=`, its
   own directories in its `Volume=` lines and only its own radio's devices
   (the USB modem's container doesn't need the shipped `/dev/ttyAMA0`).
-- **One auto-update pre-check per container name** (step 7): the shipped
-  drop-in checks only `ferrospot` (#661).
+- **One auto-update pre-check covers both** (step 7): the shipped drop-in
+  asks every container auto-update would restart, so a call on either radio
+  holds the update back (#661).
 - **Different ports:** both containers use the host's network, so each
   needs its own `FSP_LISTEN` port, `FSP_TLS_PORT` (with HTTPS) and
   `FSP_MQTT_PORT` (README, *Configuration*). Behind one reverse proxy, give
@@ -612,9 +666,28 @@ All commands run in your administrator login.
    AddDevice=/dev/snd:/dev/snd
    CONF
    ```
+   **Optional, not yet tried on a Pi: the shield's ID EEPROM** (step 1).
+   To let FerroSpot name the board (#751), add one more line to the
+   `[Container]` section of that drop-in:
+   ```ini
+   Volume=/proc/device-tree:/run/device-tree:ro
+   ```
+   FerroSpot reads `hat/product`, `product_id`, `product_ver`, `vendor` and
+   `uuid` there. The container needs the bind because Podman and Docker mask
+   `/sys/firmware`, which `/proc/device-tree` links into. The bind is
+   read-only, but it shows the container the host's whole device tree, not
+   only `hat/`: the Pi's serial number (`serial-number`), its model and the
+   kernel command line (`chosen/bootargs`) among the rest. All of it is
+   world-readable on the host anyway, and FerroSpot reads only the five
+   `hat/` files. The parent is bound rather than `hat/` because a board
+   without an EEPROM has no `hat/`, and a missing bind source stops the
+   container; `/proc/device-tree` exists on every Pi. With no EEPROM
+   FerroSpot finds nothing and carries on. If the container doesn't start
+   after you add the line, take it out again and say so on #751.
    With compose, uncomment the same three lines under `devices:` in
-   `compose.example.yaml`. Rootful Docker uses the numeric group IDs instead
-   of `keep-groups` (`getent group spi gpio audio`). The shipped quadlet
+   `compose.example.yaml` (the `/proc/device-tree` line under `volumes:` is
+   the same optional bind). Rootful Docker uses the numeric group IDs instead of
+   `keep-groups` (`getent group spi gpio audio`). The shipped quadlet
    also passes `/dev/ttyAMA0`; it exists on these boards (Bluetooth uses
    it), and without `dialout` the container can't open it. Run
    `daemon-reload` and restart `ferrospot` after the change (step 7 above).
@@ -731,6 +804,83 @@ The cost on the hotspot is small: one TCP connection, about one `TPV` and one
 `SKY` line (each under 2 KB of JSON) a second, and only the latest of each is
 kept. The browser draws the optional Satellites card; the server sends the
 page an update at most every 5 s.
+
+## Signed images
+
+The image has the modem and the host's network, and with auto-update on
+(step 7) the hotspot runs whatever `ghcr.io/gx1400/ferrospot:main` points
+to. The project's build workflow signs every image it publishes with the
+project's key (decision 126, #568); the public half is
+[`deploy/signing/cosign.pub`](../deploy/signing/cosign.pub). Two files tell
+Podman to check that signature and to refuse an image without it, so a
+stolen registry login or a wrong push can't put an image on your radio.
+Install them once, as the `ferrospot` user (`sudo -iu ferrospot`):
+
+```sh
+mkdir -p ~/.config/containers/registries.d
+curl -fsSL -o ~/.config/containers/policy.json \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/policy.json
+curl -fsSL -o ~/.config/containers/registries.d/ferrospot.yaml \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/registries.d/ferrospot.yaml
+podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
+```
+
+- [`policy.json`](../deploy/signing/policy.json) requires a signature by
+  the project's key for `ghcr.io/gx1400/ferrospot` and accepts every other
+  image, as Podman does without it. It takes the place of
+  `/etc/containers/policy.json` for this account only. If the account
+  already has its own `policy.json`, copy the `ghcr.io/gx1400/ferrospot`
+  entry into it instead of replacing the file.
+- [`registries.d/ferrospot.yaml`](../deploy/signing/registries.d/ferrospot.yaml)
+  tells Podman to look for the signature next to the image in the registry.
+  Without it, every image counts as unsigned and is refused.
+- The check runs on every pull: the first start, each `podman auto-update`
+  and a pinned tag or digest. It doesn't look again at an image already on
+  the disk.
+- **A refused image** shows in the pull's error and in `sudo journalctl
+  _SYSTEMD_USER_UNIT=podman-auto-update.service` as `Source image rejected:
+  A signature was required, but no signature exists` (or `signature
+  verification failed` for a signature by another key). Nothing is
+  replaced: the container keeps running the image it has. Please report it
+  ([SECURITY.md](../SECURITY.md)).
+- **Images published before signing began** (#568, late December 2026)
+  carry no signature, so an older `sha-` tag can't be pinned with the policy in
+  place. To go back that far, move `policy.json` away for that one pull.
+  For the same reason the policy refuses `:main` itself until the first
+  signed build has been published.
+- **If the project's key changes,** the [upgrade notes](upgrade-notes.md)
+  say so. Until you download the new `policy.json` (the same command), the
+  hotspot refuses newer images and stays on the one it has.
+- This is an install-time step. An install without it keeps working as
+  before and checks nothing. A Docker setup isn't covered: Docker doesn't
+  read these files.
+
+You can check a signature by hand on any machine with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
+2.x, against the key or against the workflow that built it (the second
+signature each image carries, recorded in sigstore's public log):
+
+```sh
+cosign verify --key deploy/signing/cosign.pub ghcr.io/gx1400/ferrospot:main
+cosign verify ghcr.io/gx1400/ferrospot:main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/gx1400/FerroSpot/.github/workflows/image.yml@refs/heads/main
+```
+
+To check the image the hotspot runs rather than the newest one, put
+`@$(podman image inspect --format '{{.Digest}}' ghcr.io/gx1400/ferrospot:main)`
+in place of `:main`, on the hotspot. The build's provenance (which workflow
+run, from which commit) is in GitHub's attestation store, not next to the
+image, and the [GitHub CLI](https://cli.github.com/) checks it:
+
+```sh
+gh attestation verify oci://ghcr.io/gx1400/ferrospot:main -R gx1400/FerroSpot
+```
+
+Signed images published before #896 also carry that attestation in the
+registry, and cosign 2.6 and later then check only it: against those tags
+the first `cosign verify` fails (`no matching attestations`). Check one of
+their platform digests instead (decision 141).
 
 ## Later phases
 

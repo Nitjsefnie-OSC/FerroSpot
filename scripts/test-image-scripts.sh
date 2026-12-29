@@ -1,6 +1,7 @@
 #!/bin/sh
 # Tests for the scripts the image workflow's scan and publish jobs run:
-# image-platforms.sh, check-cargo-crates.sh, image-scan.sh, image-tag.sh, and
+# image-platforms.sh, check-cargo-crates.sh, image-scan.sh, image-tag.sh,
+# image-sign.sh with the shipped signing policy (deploy/signing), and
 # g4klx-pin.sh (stub git, curl and gh).
 # `docker` and `grype` are replaced by stubs, so no daemon or registry is
 # needed. Needs jq.
@@ -174,9 +175,12 @@ expect_fail "scan: usage error" "$here/image-scan.sh" "$tmp/bin/grype" < /dev/nu
 # A fixture repo with stub git (submodule status), curl (GHCR) and gh
 # (attestation verify).
 fx="$tmp/g4klx"
-mkdir -p "$fx/container/oled" "$fx/bin"
+mkdir -p "$fx/container/oled" "$fx/container/m17/patches" "$fx/bin"
 printf '#!/bin/sh\necho build\n' > "$fx/container/build-g4klx.sh"
 printf 'int shim;\n' > "$fx/container/oled/shim.c"
+printf 'module m17\n' > "$fx/container/m17/go.mod"
+printf '+ patched\n' > "$fx/container/m17/patches/0001.patch"
+printf '# m17\n' > "$fx/container/m17/README.md"
 printf '[submodule "upstream/MMDVMHost"]\n' > "$fx/.gitmodules"
 write_dockerfile() {
 	cat > "$fx/Dockerfile" <<EOF
@@ -244,6 +248,16 @@ printf '# changed\n' >> "$fx/container/build-g4klx.sh"; hash_differs "build-g4kl
 printf '#!/bin/sh\necho build\n' > "$fx/container/build-g4klx.sh"; hash_same "restoring build-g4klx.sh"
 printf 'int more;\n' > "$fx/container/oled/new.c"; hash_differs "a new oled file"
 rm -f "$fx/container/oled/new.c"
+# container/m17: its build files count, its documents don't (#708).
+printf '+ more\n' >> "$fx/container/m17/patches/0001.patch"; hash_differs "an m17 patch"
+printf '+ patched\n' > "$fx/container/m17/patches/0001.patch"; hash_same "restoring the m17 patch"
+printf '+ new\n' > "$fx/container/m17/patches/0002.patch"; hash_differs "a new m17 patch"
+rm -f "$fx/container/m17/patches/0002.patch"
+printf 'go 1.27\n' >> "$fx/container/m17/go.mod"; hash_differs "m17's go.mod"
+printf 'module m17\n' > "$fx/container/m17/go.mod"
+printf 'More words.\n' >> "$fx/container/m17/README.md"; hash_same "a README edit"
+printf '# notes\n' > "$fx/container/m17/patches/NOTES.md"; hash_same "a new Markdown file"
+rm -f "$fx/container/m17/patches/NOTES.md"
 write_dockerfile ghcr.io/gx1400/ferrospot-g4klx:unpublished clang-19; hash_differs "a build package"
 write_dockerfile ghcr.io/gx1400/ferrospot-g4klx:other; hash_same "the pin line"
 sed 's/# a comment/# another comment/; s/npm ci/npm install/' "$fx/Dockerfile" > "$tmp/df" && cat "$tmp/df" > "$fx/Dockerfile"
@@ -289,6 +303,94 @@ if [ "$(cat "$tmp/curl.log")" = "$h0" ]; then pass "pin: update looked up the cu
 STUB_DIGEST=bogus expect_fail "pin: update refuses a malformed digest" pin update
 MANIFEST_CODE=404 expect_fail "pin: update fails when not published" pin update
 expect_fail "pin: usage error" pin nonsense
+
+# --- image-sign.sh and the shipped policy (decision 126) -------------------------
+# Stub cosign: logs its arguments, fails for the digest in $STUB_FAIL_DIGEST.
+# scripts/test-image-signing.sh runs the same script with the real tools.
+cat > "$tmp/bin/cosign" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_LOG"
+for a in "$@"; do last=$a; done
+case "$last" in
+*"@${STUB_FAIL_DIGEST:-none}") exit 1 ;;
+esac
+STUB
+chmod 0755 "$tmp/bin/cosign"
+run_sign() {
+	: > "$tmp/log"
+	PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/log" COSIGN_PASSWORD=x "$here/image-sign.sh" "$image" "${1-$digest}"
+}
+keyed="sign --yes --key env://COSIGN_PRIVATE_KEY"
+if COSIGN_PRIVATE_KEY=k run_sign < "$tmp/platforms.tsv" > /dev/null 2> "$tmp/err"; then
+	expected="$keyed $image@$(d 1)
+$keyed $image@$(d 2)
+$keyed $image@$(d 3)
+$keyed $image@$digest"
+	if [ "$(cat "$tmp/log")" = "$expected" ]; then
+		pass "sign: every platform and the index, by digest, with the project key"
+	else
+		fail "sign: unexpected cosign calls: $(cat "$tmp/log")"
+	fi
+else
+	fail "sign: failed: $(cat "$tmp/err")"
+fi
+if COSIGN_PRIVATE_KEY=k IMAGE_SIGN_KEYLESS=1 run_sign < "$tmp/platforms.tsv" > /dev/null 2>&1 &&
+	[ "$(grep -c -- '--key' "$tmp/log")" = 4 ] && [ "$(grep -c "^sign --yes $image@" "$tmp/log")" = 4 ]; then
+	pass "sign: keyless adds a second signature on every digest"
+else
+	fail "sign: keyless calls: $(cat "$tmp/log")"
+fi
+expect_fail "sign: no key fails" run_sign < "$tmp/platforms.tsv"
+if [ ! -s "$tmp/log" ]; then pass "sign: no key signs nothing"; else fail "sign: no key still called cosign"; fi
+COSIGN_PRIVATE_KEY=k STUB_FAIL_DIGEST=$(d 2) expect_fail "sign: a failing signature fails" run_sign < "$tmp/platforms.tsv"
+COSIGN_PRIVATE_KEY=k expect_fail "sign: no platforms fails" run_sign < /dev/null
+COSIGN_PRIVATE_KEY=k expect_fail "sign: a tag instead of the index digest fails" run_sign main < "$tmp/platforms.tsv"
+printf 'sha256:abc	linux/amd64\n' > "$tmp/short.tsv"
+COSIGN_PRIVATE_KEY=k expect_fail "sign: a malformed platform digest fails" run_sign < "$tmp/short.tsv"
+if [ ! -s "$tmp/log" ]; then pass "sign: malformed input signs nothing"; else fail "sign: malformed input still called cosign"; fi
+expect_fail "sign: usage error" "$here/image-sign.sh" "$image" < /dev/null
+expect_fail "verify-signed: usage error" "$here/image-verify-signed.sh" "$image" < /dev/null
+# verify-signed refuses the same malformed input as image-sign.sh, before any
+# pull. A stub podman logs to the same file as the stub cosign.
+cp "$tmp/bin/cosign" "$tmp/bin/podman"
+mkdir -p "$tmp/vhome/.config/containers/registries.d"
+cp "$here/../deploy/signing/policy.json" "$tmp/vhome/.config/containers/policy.json"
+cp "$here/../deploy/signing/registries.d/ferrospot.yaml" "$tmp/vhome/.config/containers/registries.d/"
+run_verify() {
+	: > "$tmp/log"
+	HOME="$tmp/vhome" PATH="$tmp/bin:$PATH" STUB_LOG="$tmp/log" \
+		"$here/image-verify-signed.sh" "$here/../deploy/signing" "$image" "${1-$digest}"
+}
+expect_fail "verify-signed: a tag instead of the index digest fails" run_verify main < "$tmp/platforms.tsv"
+expect_fail "verify-signed: a malformed platform digest fails" run_verify < "$tmp/short.tsv"
+if [ ! -s "$tmp/log" ]; then pass "verify-signed: malformed input pulls nothing"; else fail "verify-signed: malformed input still called $(head -n 1 "$tmp/log")"; fi
+if run_verify < "$tmp/platforms.tsv" > /dev/null 2> "$tmp/err" && [ "$(grep -c '^pull -q ' "$tmp/log")" = 4 ]; then
+	pass "verify-signed: pulls every platform and the index"
+else
+	fail "verify-signed: $(cat "$tmp/err") $(cat "$tmp/log")"
+fi
+
+# The policy a hotspot installs must name the key in the repo, for exactly the
+# published repository, and nothing else may loosen it.
+signing="$here/../deploy/signing"
+want=$(jq -cn --arg key "$(base64 < "$signing/cosign.pub" | tr -d '\n')" \
+	'[{type: "sigstoreSigned", keyData: $key, signedIdentity: {type: "matchRepository"}}]')
+if [ "$(jq -c '.transports.docker["ghcr.io/gx1400/ferrospot"]' "$signing/policy.json")" = "$want" ]; then
+	pass "policy: requires a signature by deploy/signing/cosign.pub"
+else
+	fail "policy: policy.json doesn't match cosign.pub (after a key rotation, update keyData)"
+fi
+if [ "$(jq -c '[.transports | keys, (.docker | keys)]' "$signing/policy.json")" = '[["docker"],["ghcr.io/gx1400/ferrospot"]]' ]; then
+	pass "policy: one scope, the published repository"
+else
+	fail "policy: unexpected scopes in policy.json"
+fi
+if grep -q '^  ghcr.io/gx1400/ferrospot:$' "$signing/registries.d/ferrospot.yaml" &&
+	grep -q '^    use-sigstore-attachments: true$' "$signing/registries.d/ferrospot.yaml"; then
+	pass "policy: registries.d turns on signature lookup for the same repository"
+else
+	fail "policy: registries.d/ferrospot.yaml doesn't enable sigstore attachments"
+fi
 
 if [ "$failures" -ne 0 ]; then
 	echo "$failures test(s) failed" >&2

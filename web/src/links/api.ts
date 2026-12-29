@@ -16,6 +16,18 @@ export type How = 'live' | 'restart' | 'unavailable'
 
 export type Action = 'link' | 'unlink'
 
+/** The BrandMeister API key check's answer (`bm_api::KeyStatus`, decision
+ * 116): `not_set` when the network has no key. */
+export type KeyStatus = 'valid' | 'refused' | 'unreachable' | 'not_set'
+
+/** The last key check (`targets.api_key`), for the first enabled
+ * BrandMeister network; signed in only, never the key itself. Absent while
+ * a changed key waits for its check. */
+export interface KeyReport {
+  network: string
+  status: KeyStatus
+}
+
 /** One DMR slot: `live` switches from here, `radio` from the radio only. */
 export interface SlotCapability {
   slot: number
@@ -60,17 +72,34 @@ export interface Parrot {
   network?: string
 }
 
+/** A reflector from *Your own entries* (Settings → Host files, #740). */
+export interface M17Own {
+  name: string
+  /** The address as you wrote it: a hostname or an IP address. */
+  address: string
+  /** It takes the place of a downloaded entry of the same name. */
+  replaces: boolean
+}
+
 /** M17: what can be linked and what the config links to (`links/m17.rs`). */
 export interface M17Targets {
-  /** Reflector names from `M17Hosts.txt`, as listed (`M17-M17`). Empty until
-   * the hotspot has downloaded the list. */
+  /** Reflector names from `M17Hosts.txt` and your own entries, as listed
+   * (`M17-M17`). Empty until the hotspot has a list. */
   reflectors: string[]
+  /** Which of `reflectors` are yours. */
+  own: M17Own[]
   /** The reflector and module in the config; absent when it links to none. */
   current?: { reflector: string; module?: string }
 }
 
+/** D-Star: what a target may start with (`links/dstar.rs`). */
+export interface DstarTargets {
+  /** `XRF`, `DCS`, `XLX`, and `REF` only while `[dstar] dplus` is on. */
+  prefixes: string[]
+}
+
 export interface Provider {
-  /** `ysf`, `dmr`, `m17`, later `dstar`. */
+  /** `ysf`, `dmr`, `m17`, `dstar`. */
   mode: string
   /** The mode's name in calls (`YSF`). */
   callMode: string
@@ -87,6 +116,10 @@ export interface Provider {
   selected: Record<number, number>
   /** M17: the reflector list and the configured link. */
   m17?: M17Targets
+  /** DMR: the BrandMeister API key check, signed in only. */
+  apiKey?: KeyReport
+  /** D-Star: the reflector prefixes it takes. */
+  dstar?: DstarTargets
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -151,12 +184,32 @@ function decodeSelected(v: unknown): Record<number, number> {
 function decodeM17(v: unknown): M17Targets | undefined {
   if (!isObj(v) || v.kind !== 'm17-reflectors') return undefined
   const isName = (s: unknown): s is string => typeof s === 'string' && s !== ''
-  const out: M17Targets = { reflectors: Array.isArray(v.reflectors) ? v.reflectors.filter(isName) : [] }
+  const reflectors = Array.isArray(v.reflectors) ? v.reflectors.filter(isName) : []
+  const own = (Array.isArray(v.own) ? v.own : []).filter(isObj).flatMap((o): M17Own[] => {
+    // Only a listed reflector can carry the tag.
+    if (!isName(o.name) || !isName(o.address) || !reflectors.includes(o.name)) return []
+    return [{ name: o.name, address: o.address, replaces: o.replaces === true }]
+  })
+  const out: M17Targets = { reflectors, own }
   if (isObj(v.current) && isName(v.current.reflector)) {
     out.current = { reflector: v.current.reflector }
     if (isName(v.current.module)) out.current.module = v.current.module
   }
   return out
+}
+
+const KEY_STATUSES: readonly string[] = ['valid', 'refused', 'unreachable', 'not_set']
+
+function decodeKey(v: unknown): KeyReport | undefined {
+  if (!isObj(v) || typeof v.network !== 'string' || typeof v.status !== 'string' || !KEY_STATUSES.includes(v.status)) return undefined
+  return { network: v.network, status: v.status as KeyStatus }
+}
+
+/** `targets` of kind `dstar-reflectors`; `undefined` for any other kind. */
+function decodeDstar(v: unknown): DstarTargets | undefined {
+  if (!isObj(v) || v.kind !== 'dstar-reflectors') return undefined
+  const isPrefix = (s: unknown): s is string => typeof s === 'string' && /^[A-Z]{3}$/.test(s)
+  return { prefixes: Array.isArray(v.prefixes) ? v.prefixes.filter(isPrefix) : [] }
 }
 
 /** The server's `providers` in the UI's terms; anything unexpected is left out. */
@@ -185,6 +238,10 @@ export function decodeLinks(v: unknown): Provider[] {
     if (parrot) out.parrot = parrot
     const m17 = decodeM17(caps.targets)
     if (m17) out.m17 = m17
+    const apiKey = decodeKey(isObj(caps.targets) ? caps.targets.api_key : undefined)
+    if (apiKey) out.apiKey = apiKey
+    const dstar = decodeDstar(caps.targets)
+    if (dstar) out.dstar = dstar
     return [out]
   })
 }
@@ -201,8 +258,10 @@ export interface LinkRequest {
 
 export type LinkResult =
   /** `restartFailed`: the change is saved, but a service it restarts (M17:
-   * m17-gateway) didn't come back (`report.restart_errors`). */
-  | { ok: true; sent: string[]; restartFailed?: boolean }
+   * m17-gateway) didn't come back (`report.restart_errors`). `notKept`: a
+   * live change (M17, #819) went through but couldn't be saved as the
+   * startup link (`kept: false`). */
+  | { ok: true; sent: string[]; restartFailed?: boolean; notKept?: boolean }
   /** `confirm`: a call is on air; asking again with `confirm: true` goes
    * ahead. `busy`: a restart-based change (M17) waited for a call for as
    * long as the hotspot waits, and nothing was changed. `stopped`: `signal`
@@ -250,5 +309,7 @@ export async function postLink(mode: string, request: LinkRequest, signal?: Abor
   // A restart-based change answers as `PUT /api/v1/config` does.
   const report = isObj(data) && isObj(data.report) ? data.report : undefined
   if (Array.isArray(report?.restart_errors) && report.restart_errors.length > 0) return { ok: true, sent, restartFailed: true }
+  // A live change's save (`links.rs`, `keep_link`); no field: nothing to save.
+  if (isObj(data) && data.kept === false) return { ok: true, sent, notKept: true }
   return { ok: true, sent }
 }

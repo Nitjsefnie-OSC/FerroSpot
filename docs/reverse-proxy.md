@@ -136,7 +136,12 @@ serves any path; nothing is rebuilt. Two prefixes matter:
   `404` for anything outside it, except `GET /api/v1/health` at the root
   (container health checks and `ferrospot --wait-idle` call it there). The
   mount without its trailing slash (`/ferrospot`) is redirected to
-  `/ferrospot/` with a `307`.
+  `/ferrospot/` with a `307`, and so is a `GET` or `HEAD` for the root, `/`
+  (#542). A proxy that passes TLS through untouched (routing by SNI, such
+  as Traefik's `tls.passthrough`) can't see paths, so without this a user
+  who types `https://<host>/` would get a blank page. The root's target is
+  the base and nothing else: never the `Host` or anything in the request
+  path or query.
 - **Where the browser sees the app** (the *base*): for a request through a
   trusted proxy, `public_url`'s path when it is set; otherwise the proxy's
   `X-Forwarded-Prefix` in front of the mount. For everyone else, the mount.

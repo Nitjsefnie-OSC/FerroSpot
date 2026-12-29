@@ -54,6 +54,9 @@ pub const NET_MODE_HANG_S: u32 = 3;
 /// Where the container keeps the downloaded host files.
 pub const DEFAULT_HOSTFILES_DIR: &str = "/data/hostfiles";
 
+/// Where the container keeps the rendered files, in memory (decision 16).
+pub const DEFAULT_RENDERED_DIR: &str = "/run/ferrospot/rendered";
+
 /// `YSFGateway`'s FCS room list in the image, from the pinned `YSFClients`
 /// submodule (`container/build-g4klx.sh`, #142). It isn't a downloaded host
 /// file: it changes with `YSFClients`, so it comes with the gateway that reads it.
@@ -64,6 +67,9 @@ pub const FCS_ROOMS_FILE: &str = "/usr/local/share/ysfgateway/FCSRooms.txt";
 pub struct Runtime {
     /// Directory holding downloaded host files (`DMRIds.dat` and so on).
     pub hostfiles_dir: String,
+    /// Directory the rendered files are written to, for a rendered file
+    /// that names another one (your own M17 reflectors, #740).
+    pub rendered_dir: String,
     /// Port of the embedded broker (`FSP_MQTT_PORT`). Services always reach
     /// it over loopback, whatever `FSP_MQTT_BIND` is.
     pub embedded_mqtt_port: u16,
@@ -80,18 +86,29 @@ pub struct Runtime {
     /// Password of [`M17_MQTT_USER`], generated on first start. Only read
     /// when M17 runs on the embedded broker.
     pub m17_mqtt_password: String,
+    /// m17-gateway's MQTT link commands (`[MQTT] Commands`), off unless the
+    /// container sets `FSP_M17_MQTT_COMMANDS=1` for an evaluation (#819).
+    /// FerroSpot itself links over the control socket.
+    pub m17_mqtt_commands: bool,
+    /// m17-gateway's control socket (`[Control] Socket`): in the container
+    /// always [`crate::m17::M17_CONTROL_SOCKET`], which the s6 service
+    /// makes the directory for; tests use one of their own.
+    pub m17_control_socket: String,
 }
 
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runtime")
             .field("hostfiles_dir", &self.hostfiles_dir)
+            .field("rendered_dir", &self.rendered_dir)
             .field("embedded_mqtt_port", &self.embedded_mqtt_port)
             .field("internal_mqtt_password", &"<redacted>")
             .field("display_mqtt_password", &"<redacted>")
             .field("dstar_remote_password", &"<redacted>")
             .field("dstar_state_dir", &self.dstar_state_dir)
             .field("m17_mqtt_password", &"<redacted>")
+            .field("m17_mqtt_commands", &self.m17_mqtt_commands)
+            .field("m17_control_socket", &self.m17_control_socket)
             .finish()
     }
 }
@@ -102,12 +119,15 @@ impl Runtime {
     pub fn new(internal_mqtt_password: impl Into<String>) -> Self {
         Self {
             hostfiles_dir: DEFAULT_HOSTFILES_DIR.into(),
+            rendered_dir: DEFAULT_RENDERED_DIR.into(),
             embedded_mqtt_port: 1883,
             internal_mqtt_password: internal_mqtt_password.into(),
             display_mqtt_password: String::new(),
             dstar_remote_password: String::new(),
             dstar_state_dir: DEFAULT_DSTAR_STATE_DIR.into(),
             m17_mqtt_password: String::new(),
+            m17_mqtt_commands: false,
+            m17_control_socket: crate::m17::M17_CONTROL_SOCKET.into(),
         }
     }
 }
@@ -223,9 +243,16 @@ pub(crate) fn m17_mqtt_section(ini: &mut Ini, config: &Config, rt: &Runtime) {
             }
         }
     }
+    // MQTT link commands on `<Name>/command` (patch 0002): upstream turns
+    // them on with MQTT, which would let anything that may publish on the
+    // broker change the link. FerroSpot links over the control socket, so
+    // they're off unless an evaluation asks for them (#819), and always off
+    // on an external broker, where others may publish.
+    let commands = rt.m17_mqtt_commands && matches!(config.mqtt, Mqtt::Embedded);
     ini.set("Keepalive", 60)
         .set("Name", mqtt_name_of(config, "m17-gateway"))
-        .set("LogLevel", "INFO");
+        .set("LogLevel", "INFO")
+        .set("Commands", commands);
 }
 
 /// A service's MQTT name: its topics are `<name>/<topic>`.
@@ -279,9 +306,10 @@ impl std::fmt::Debug for RenderedFile {
 /// (`run-when-configured`). The config must already be validated.
 pub fn render_all(config: &Config, rt: &Runtime) -> Result<Vec<RenderedFile>, IniError> {
     let mut files = Vec::new();
-    // m17-gateway drives the SX1255 itself; MMDVM-Host has no modem there,
-    // so it gets no file and idles.
-    if !matches!(config.modem, Modem::Sx1255(_)) {
+    // m17-gateway drives the SX1255 itself, and an MMDVM modem while M17 is
+    // on (#838): MMDVM-Host then has no modem, so it gets no file and idles.
+    // One program owns the radio at a time ([`crate::m17::modem_owner`]).
+    if !matches!(config.modem, Modem::Sx1255(_)) && !crate::m17::enabled(config) {
         files.push(RenderedFile {
             name: "MMDVM-Host.ini",
             contents: mmdvm_host_ini(config, rt)?,
@@ -290,6 +318,18 @@ pub fn render_all(config: &Config, rt: &Runtime) -> Result<Vec<RenderedFile>, In
     if let Some(contents) = crate::m17::m17_gateway_ini(config, rt)? {
         files.push(RenderedFile {
             name: crate::m17::M17_GATEWAY_INI,
+            contents,
+        });
+    }
+    if let Some(contents) = crate::own_hosts::m17_own_hosts_file(config) {
+        files.push(RenderedFile {
+            name: crate::own_hosts::M17_OWN_HOSTS_FILE,
+            contents,
+        });
+    }
+    if let Some(contents) = crate::own_hosts::ysf::ysf_own_hosts_file(config) {
+        files.push(RenderedFile {
+            name: crate::own_hosts::ysf::YSF_OWN_HOSTS_FILE,
             contents,
         });
     }
@@ -528,6 +568,18 @@ pub fn dmr_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.render()
 }
 
+/// The host file YSFGateway reads: the downloaded `YSFHosts.json`, or with
+/// reflectors of your own (#740) the merged list the hotspot builds in the
+/// rendered directory.
+fn ysf_hosts_path(config: &Config, rt: &Runtime) -> String {
+    use crate::own_hosts::ysf::{YSF_MERGED_HOSTS_FILE, ysf_own_hosts_file};
+    if ysf_own_hosts_file(config).is_some() {
+        format!("{}/{YSF_MERGED_HOSTS_FILE}", rt.rendered_dir)
+    } else {
+        format!("{}/{}", rt.hostfiles_dir, crate::hosts::YSF_HOSTS_FILE)
+    }
+}
+
 /// Render `YSFGateway.ini`. The config must already be validated.
 /// Reflector lists come from the host-file directory.
 pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError> {
@@ -579,7 +631,7 @@ pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     ini.section("YSF Network")
         .set("Enable", 1)
         .set("Port", 42000)
-        .set("Hosts", format!("{}/YSFHosts.json", rt.hostfiles_dir))
+        .set("Hosts", ysf_hosts_path(config, rt))
         .set("ReloadTime", 60);
 
     ini.section("FCS Network")
@@ -914,13 +966,7 @@ mod tests {
     fn example_config_renders_expected_ini() {
         let config = crate::load_toml(EXAMPLE).expect("example config is valid");
         let ini = mmdvm_host_ini(&config, &rt()).unwrap();
-        let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/MMDVM-Host.ini");
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(golden, &ini).unwrap();
-        }
-        let expected = std::fs::read_to_string(golden).unwrap();
-        assert_eq!(ini, expected);
+        golden("MMDVM-Host.ini", &ini);
     }
 
     /// The calibration offsets (#438) go into `[Modem]` as signed hertz, and
@@ -933,18 +979,7 @@ mod tests {
         );
         let config = crate::load_toml(&text).expect("example config with offsets is valid");
         let ini = mmdvm_host_ini(&config, &rt()).expect("renders");
-        let path = format!(
-            "{}/tests/golden/MMDVM-Host-offsets.ini",
-            env!("CARGO_MANIFEST_DIR")
-        );
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, &ini).expect("writes the golden file"); // coverage: ignore runs only with UPDATE_GOLDEN=1
-        }
-        assert_eq!(
-            ini,
-            std::fs::read_to_string(&path).expect("golden file exists")
-        );
+        golden("MMDVM-Host-offsets.ini", &ini);
         let plain = mmdvm_host_ini(
             &crate::load_toml(EXAMPLE).expect("example config is valid"),
             &rt(),
@@ -1034,13 +1069,9 @@ mod tests {
 
     const FULL: &str = include_str!("../tests/fixtures/full.toml");
 
+    /// `tests/golden/<name>` is a golden file ([`crate::golden`]).
     fn golden(name: &str, actual: &str) {
-        let path = format!("{}/tests/golden/{name}", env!("CARGO_MANIFEST_DIR"));
-        // Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, actual).unwrap();
-        }
-        assert_eq!(actual, std::fs::read_to_string(&path).unwrap(), "{name}");
+        crate::golden::check(crate::golden::file("tests/golden").join(name), actual);
     }
 
     #[test]

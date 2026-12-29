@@ -10,10 +10,18 @@ import { noAnswer } from './httpError.ts'
 export interface Health {
   status: string
   version: string
+  /** The commit it was built from, when the build said (#420). */
+  revision?: string
   /** Under-voltage on a Raspberry Pi since FerroSpot started (#443); absent
    * where the hotspot can't tell (not a Pi) or doesn't say (no sign-in). */
   under_voltage?: 'ok' | 'seen'
+  /** `[dashboard] default_layout` names a file that isn't used (#426 part
+   * B6b); `path` for a signed-in session only. */
+  default_layout?: { problem: DefaultLayoutProblem; path?: string }
 }
+
+/** Why the configured default layout file isn't used (`layout/file.rs`). */
+export type DefaultLayoutProblem = 'not_found' | 'unreadable' | 'not_layout' | 'newer' | 'damaged'
 
 /** One config mistake: where it is and how to fix it (NFR-11). `path` and
  * `message` are always there; the rest only when known. */
@@ -29,6 +37,27 @@ export interface ConfigDiagnostic {
   excerpt?: string
   /** One sentence on how to fix it. */
   hint?: string
+  /** On `hostfiles.own.<list>` only: the line of the list and the kind. */
+  list_line?: ListLine
+}
+
+/** One mistake in a host-file list of your own (#740), as `LineDetail` in
+ * `own_hosts.rs` serialises it, so the page places and words the error
+ * without reading `message`. */
+export interface ListLine {
+  /** `shape`, `name`, `address`, `port`, `repeat`, `size`, or for the whole
+   * list `too_many` and `more`; a kind this build doesn't know falls back
+   * to `message`. */
+  kind: string
+  /** The line of the list, from 1; none for the whole list. */
+  line?: number
+  /** The name, address or port as typed. */
+  value?: string
+  /** `repeat`: the earlier line with the same name. */
+  other_line?: number
+  /** `too_many`: the most lines the list takes; `more`: how many more
+   * lines have errors. */
+  count?: number
 }
 
 export interface ConfigStatus {
@@ -57,13 +86,26 @@ export type RunState =
   | 'waiting_for_config'
   | 'off'
   | 'waiting_for_network'
+  | 'backing_off'
+  | 'waiting_for_reflector'
   | 'restarting'
   | 'stopping'
   | 'stopped'
   | 'unknown'
 
+/** Why a service s6 sees as up isn't running its program (`Pause` in
+ * `supervise.rs`, #742). */
+export interface ServicePause {
+  /** `backing_off`: when the next start comes, Unix seconds. */
+  next_try?: number
+  /** `backing_off`: the current delay between starts, seconds. */
+  delay_secs?: number
+  /** `waiting_for_reflector`: the M17 reflector that isn't listed. */
+  reflector?: string
+}
+
 /** One entry of `GET /api/v1/services` (`Service` in `supervise.rs`). */
-export interface ServiceState {
+export interface ServiceState extends ServicePause {
   /** s6 service name. */
   name: string
   state: RunState

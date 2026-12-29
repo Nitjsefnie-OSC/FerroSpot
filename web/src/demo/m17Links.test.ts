@@ -4,11 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeSnapshot } from '../decode.ts'
 import { decodeLinks } from '../links/api.ts'
 import { demoEvents, demoHold, demoResponse, demoSnapshot, installDemo, setDemoAuth, setDemoHotspot } from './install.ts'
+import { resetDemoConfig, setDemoConfig } from './config.ts'
 import { demoLinksResponse } from './links.ts'
 import { M17_SCRIPT, m17SnapshotAt } from './m17.ts'
 import {
   DEMO_M17_HANG_MS,
   DEMO_M17_HOLD_MS,
+  DEMO_M17_LIVE_MS,
+  DEMO_M17_SILENT,
   DEMO_M17_POLL_MS,
   DEMO_M17_REFLECTORS,
   DEMO_M17_RESTART_MS,
@@ -30,7 +33,7 @@ const ON_AIR = at(M17_SCRIPT[0]!.at + 1)
 const post = (mode: string, body: unknown, now = QUIET) =>
   demoLinksResponse('POST', `/api/v1/links/${mode}`, now, typeof body === 'string' ? body : JSON.stringify(body), 'm17')!
 /** The M17 provider's `targets`, as the hotspot sends them (`links/m17.rs`). */
-const targets = async (now = QUIET): Promise<{ reflectors: string[]; current: { reflector: string | null; module: string | null } }> => {
+const targets = async (now = QUIET): Promise<{ reflectors: string[]; own: unknown[]; current: { reflector: string | null; module: string | null } }> => {
   const list = await demoLinksResponse('GET', '/api/v1/links', now, undefined, 'm17')!.json()
   return list.providers.find((p: { mode: string }) => p.mode === 'm17').capabilities.targets
 }
@@ -38,6 +41,7 @@ const link = (now: number) => withDemoM17Link(m17SnapshotAt(now), now).m17_gatew
 
 afterEach(() => {
   resetDemoM17Links()
+  resetDemoConfig()
   setDemoHotspot('mmdvm')
   setDemoAuth('signed-in')
   vi.unstubAllGlobals()
@@ -51,19 +55,21 @@ describe('demo M17 link control', () => {
     expect(list.map((p) => [p.mode, p.how])).toEqual([
       ['ysf', 'unavailable'],
       ['dmr', 'unavailable'],
+      ['dstar', 'unavailable'],
       ['m17', 'restart'],
     ])
     expect(list[0]?.reason).toContain('YSF is off')
-    expect(list[2]).toMatchObject({ callMode: 'M17', actions: ['link', 'unlink'] })
+    expect(list[3]).toMatchObject({ callMode: 'M17', actions: ['link', 'unlink'] })
     expect(await targets()).toMatchObject({
       kind: 'm17-reflectors',
       reflectors: [...DEMO_M17_REFLECTORS],
       current: { reflector: 'M17-DEMO', module: 'C' },
     })
     expect(DEMO_M17_REFLECTORS.length).toBeGreaterThanOrEqual(3)
-    expect(raw.providers[2].state.gateway).toMatchObject({ action: 'linking', reason: 'established' })
+    expect(raw.providers[3].state.gateway).toMatchObject({ action: 'linking', reason: 'established' })
     // The default hotspot has no M17 provider, as before.
-    expect((await demoLinksResponse('GET', '/api/v1/links', QUIET)!.json()).providers).toHaveLength(2)
+    const usual = (await demoLinksResponse('GET', '/api/v1/links', QUIET)!.json()).providers
+    expect(usual.map((p: { mode: string }) => p.mode)).not.toContain('m17')
   })
 
   it('links after a restart of about three seconds, and the stream says so', async () => {
@@ -83,6 +89,30 @@ describe('demo M17 link control', () => {
     expect(demoEvents(demoSnapshot(ready - 1), demoSnapshot(ready)).map((e) => e.name)).toContain('link')
   })
 
+  it('lists the saved config\'s own reflectors as a hotspot does (#740)', async () => {
+    expect((await targets()).own).toEqual([])
+    const own = (lines: string[]) => setDemoConfig(`[hostfiles.own]\nm17 = ${JSON.stringify(lines)}\n`)
+    own(['# the club', 'URF999 urf.example.org 17000', '', 'M17-XOR 192.0.2.5 17010', 'M17-SEC m17.example.org 17000'])
+    const listed = await targets()
+    // The downloaded order stays; one only you have goes where its name sorts.
+    expect(listed.reflectors).toEqual(['M17-DEMO', 'M17-M17', 'M17-SEC', 'M17-XOR', 'M17-USA', 'M17-EUR', 'URF999'])
+    expect(listed.own).toEqual([
+      { name: 'M17-SEC', address: 'm17.example.org', replaces: false },
+      { name: 'M17-XOR', address: '192.0.2.5', replaces: true },
+      { name: 'URF999', address: 'urf.example.org', replaces: false },
+    ])
+    expect(post('m17', { action: 'link', target: 'M17-SEC A' }).status).toBe(200)
+    // With no downloaded list yet, yours are the list and can be linked.
+    setDemoM17Variant('no-list')
+    expect((await targets()).reflectors).toEqual(['M17-SEC', 'M17-XOR', 'URF999'])
+    expect(post('m17', { action: 'link', target: 'URF999 B' }).status).toBe(200)
+    expect(post('m17', { action: 'link', target: 'M17-M17 B' }).status).toBe(422)
+    // A list with a bad line isn't used (the hotspot would have refused it).
+    own(['M17-SEC m17.example.org 17000', 'M17-BAD'])
+    expect(await targets()).toMatchObject({ reflectors: [], own: [] })
+    expect(post('m17', { action: 'link', target: 'M17-SEC A' }).status).toBe(503)
+  })
+
   it('unlinks: m17-gateway stops, then reports no link', async () => {
     expect(await post('m17', { action: 'unlink' }).json()).toMatchObject({ applied: true })
     expect(link(QUIET)).toMatchObject({ action: 'unlinked', reason: 'shutdown' })
@@ -100,7 +130,8 @@ describe('demo M17 link control', () => {
     expect(post('m17', { action: 'jump' }).status).toBe(400)
     expect(post('ysf', { action: 'unlink' }).status).toBe(409)
     expect(post('dmr', { action: 'unlink', slot: 2 }).status).toBe(409)
-    expect(post('dstar', { action: 'unlink' }).status).toBe(404)
+    expect(post('dstar', { action: 'unlink' }).status).toBe(409)
+    expect(post('p25', { action: 'unlink' }).status).toBe(404)
     expect(demoLinksResponse('PUT', '/api/v1/links/m17', QUIET, undefined, 'm17')).toBeUndefined()
     expect(link(QUIET)).toMatchObject({ reason: 'established', reflector: 'M17-DEMO', module: 'C' })
   })
@@ -260,5 +291,46 @@ describe('the installed demo', () => {
       vi.useRealTimers()
       document.getElementById('ferrospot-demo-build')?.remove()
     }
+  })
+})
+
+describe('the live M17 hotspot (#819, ?demo-m17=live)', () => {
+  const clock = (start: number) => {
+    let now = start
+    return { now: () => now, sleep: async (ms: number) => void (now += ms) }
+  }
+  const linkXor = JSON.stringify({ action: 'link', target: 'M17-XOR A' })
+
+  it('changes links live: taken at once, held for a call by m17-gateway, and saved as the startup link', async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const list = decodeLinks(await demoLinksResponse('GET', '/api/v1/links', QUIET, undefined, 'm17')!.json())
+    expect(list.find((p) => p.mode === 'm17')?.how).toBe('live')
+    // On air: the answer comes at once, and the link changes once M17 is idle.
+    const c = clock(ON_AIR)
+    const r = await demoHold('POST', '/api/v1/links/m17', linkXor, undefined, c.now, c.sleep)
+    expect(r?.status).toBe(202)
+    expect(await r?.json()).toMatchObject({ how: 'live', action: 'link', kept: true })
+    // Saved as the startup link at once, so it is kept after a restart.
+    expect((await targets(c.now())).current).toEqual({ reflector: 'M17-XOR', module: 'A' })
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: 'M17-XOR' }))
+    expect(link(c.now() + DEMO_M17_LIVE_MS)).toMatchObject({ action: 'linking', reason: 'established', reflector: 'M17-XOR', module: 'A' })
+    // Unlinked stays reported: m17-gateway keeps running.
+    const u = clock(QUIET)
+    await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'unlink' }), undefined, u.now, u.sleep)
+    await vi.waitFor(() => expect(link(u.now() + 60_000)).toMatchObject({ action: 'unlinked', reason: 'remote' }))
+    expect((await targets(u.now())).current).toEqual({ reflector: null, module: null })
+    // A bad request is still refused at once.
+    const bad = await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: 'M17-NOPE A' }), undefined, u.now, u.sleep)
+    expect(bad?.status).toBe(422)
+  })
+
+  it("never gets an answer from M17-EUR, so the panel's Still linking can be seen", async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const c = clock(QUIET)
+    await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: `${DEMO_M17_SILENT} B` }), undefined, c.now, c.sleep)
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: DEMO_M17_SILENT }))
+    expect(link(c.now() + 3_600_000)).toMatchObject({ action: 'linking', reason: 'remote' })
   })
 })

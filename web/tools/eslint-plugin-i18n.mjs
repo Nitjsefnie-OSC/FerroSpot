@@ -95,8 +95,8 @@ export const noLiteralStrings = {
     type: 'problem',
     docs: { description: 'User-facing text comes from t() (docs/i18n.md), not a literal' },
     messages: {
-      text: 'Literal UI text: put it in src/i18n/en.json and use t() (docs/i18n.md).',
-      attribute: 'Literal {{name}}: put it in src/i18n/en.json and use t() (docs/i18n.md).',
+      text: 'Literal UI text: put it in src/i18n/en/<area>.json and use t() (docs/i18n.md).',
+      attribute: 'Literal {{name}}: put it in src/i18n/en/<area>.json and use t() (docs/i18n.md).',
     },
     schema: [],
   },

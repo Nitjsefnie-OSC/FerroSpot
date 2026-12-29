@@ -2,6 +2,7 @@
 // stream, and what installDemo changes in the page.
 import { waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decodeAbout } from '../about/api.ts'
 import { STREAM_URL, type Call, type Snapshot } from '../feed.ts'
 import { PLACEHOLDER } from '../settings/model.ts'
 import { decodeSetupDraft } from '../setup/api.ts'
@@ -22,6 +23,8 @@ import {
   resetDemoSetupDraft,
   setDemoAuth,
   setDemoFresh,
+  setDemoEnforced,
+  setDemoLayoutFile,
   setDemoHttps,
   setDemoStall,
 } from './install.ts'
@@ -102,6 +105,9 @@ describe('demo About page (#259)', () => {
   it('answers the build facts and an up-to-date check', async () => {
     const about = await demoResponse('GET', '/api/v1/about').json()
     expect(about.build.ref).toBe('main')
+    // The version first, its commit and channel (#420), at the top as well.
+    expect(about).toMatchObject({ version: about.build.version, revision: about.build.commit, channel: 'dev' })
+    expect(decodeAbout(about).build).toMatchObject({ version: '0.1.0-dev.42+g97ac45e', channel: 'dev' })
     expect(about.build.upstream.map((u: { name: string }) => u.name)).toEqual([
       'MMDVM-Host',
       'DMRGateway',
@@ -119,18 +125,54 @@ describe('demo dashboard layouts (#296)', () => {
     resetDemoLayout()
   })
 
-  it('keeps the demo account’s layout in this tab and has no station default', async () => {
+  it('keeps the demo account’s layout and the station default in this tab', async () => {
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toBeNull()
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     const layout = { version: 1, desktop: { order: ['activity'], hidden: [] } }
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify(layout)).status).toBe(204)
     expect(await demoResponse('GET', '/api/v1/me/layout').json()).toEqual(layout)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{').status).toBe(400)
+    // The demo's admin sets and resets the default (#426 part B6).
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify(layout)).status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual(layout)
+    expect(demoResponse('DELETE', '/api/v1/layout/default').status).toBe(204)
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
     // A viewer has no account layout.
     setDemoAuth('signed-out')
     expect(demoResponse('GET', '/api/v1/me/layout').status).toBe(401)
     expect(demoResponse('PUT', '/api/v1/me/layout', 0, '{}').status).toBe(404)
     expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+  })
+
+  it('has a config file default with ?demo-layout-file, and a damaged one (#426 part B6b)', async () => {
+    const source = async () => demoResponse('GET', '/api/v1/layout/default/source').json()
+    expect(await source()).toEqual({ source: 'built_in', path: null, problem: null })
+    setDemoLayoutFile('')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toEqual({ version: 2 })
+    expect(await source()).toEqual({ source: 'file', path: '/config/layout.json', problem: null })
+    demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 }))
+    expect((await source()).source).toBe('here')
+    resetDemoLayout()
+    setDemoLayoutFile('damaged')
+    expect(await demoResponse('GET', '/api/v1/layout/default').json()).toBeNull()
+    expect(await source()).toEqual({ source: 'built_in', path: '/config/layout.json', problem: 'damaged' })
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged', path: '/config/layout.json' })
+    setDemoAuth('signed-out')
+    expect((await demoResponse('GET', '/api/v1/health').json()).default_layout).toEqual({ problem: 'damaged' })
+    expect(demoResponse('GET', '/api/v1/layout/default/source').status).toBe(401)
+  })
+
+  it('enforces the default with ?demo-enforced (#426 part B6c)', async () => {
+    const policy = async () => demoResponse('GET', '/api/v1/layout/policy').json()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
+    setDemoEnforced(true)
+    expect(await policy()).toEqual({ user_layouts_disabled: true })
+    const refused = demoResponse('PUT', '/api/v1/me/layout', 0, JSON.stringify({ version: 2 }))
+    expect(refused.status).toBe(403)
+    expect((await refused.json()).code).toBe('user_layouts_disabled')
+    expect(demoResponse('PUT', '/api/v1/layout/default', 0, JSON.stringify({ version: 2 })).status).toBe(204)
+    resetDemoLayout()
+    expect(await policy()).toEqual({ user_layouts_disabled: false })
   })
 })
 
@@ -202,7 +244,9 @@ describe('demo sign-in (#10)', () => {
     expect(seen.modem.connection).toBe(full.modem.connection)
     expect(seen.station.dmr.networks[0]).toEqual({ name: full.station.dmr.networks[0].name, enabled: true, id: full.station.dmr.networks[0].id })
     expect(seen.station.dmr_id).toBe(full.station.dmr_id)
-    expect((await demoResponse('GET', '/api/v1/about').json()).updates).toBeUndefined()
+    const viewerAbout = await demoResponse('GET', '/api/v1/about').json()
+    expect(viewerAbout.updates).toBeUndefined()
+    expect(viewerAbout.version).toBe(viewerAbout.build.version)
   })
 
   it('keeps Settings → Security in the tab', async () => {

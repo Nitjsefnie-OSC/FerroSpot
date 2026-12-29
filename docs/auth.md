@@ -23,7 +23,7 @@ This page covers decision 33 (2026-12-18, Hermes as maintainer delegate for Dere
 ## Sessions (the web UI)
 
 - Passwords are hashed with Argon2id under `/data`. Failed logins are rate-limited per account and per source address.
-- The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` when served over HTTPS (#100). Sessions expire after 12 hours idle and 30 days at most. The session ID changes at login, and logging out ends the session on the server.
+- The session cookie is `HttpOnly`, `SameSite=Strict` and `Secure` when served over HTTPS (#100). Sessions expire after 12 hours idle and 30 days at most. The session ID changes at login, and logging out ends the session on the server. Changing the password ends every session of the account and gives the browser that changed it a new one (decision 118).
 - CSRF protection: every request that changes something needs `SameSite=Strict` plus a CSRF token header. Requests authenticated with an API key don't use cookies, so they don't need it.
 - The live stream (SSE) uses the session cookie, because `EventSource` can't send headers. API keys never go in URLs or query strings, since those end up in logs.
 
@@ -52,12 +52,32 @@ the web side is `web/src/auth/` (pages in [ux](ux.md#signing-in)).
   than loopback still needs the override, because the first-run setup page is
   open to the network (it needs the setup code). Existing installs that set it
   get the setup page on the first visit and keep working (NFR-12).
+- **Changing your password (#701, decision 118).** `POST /api/v1/auth/password`
+  with the current and the new password, from a signed-in session with its
+  CSRF token. The new password follows the setup rules. A wrong current
+  password is `403 {"wrong_password": true}`, leaves the session signed in
+  and counts as a failed sign-in for the address and the account (the same
+  counts and the same `429`, so guessing here gains no extra tries); the
+  hash takes the same one-at-a-time slot (`503` when the queue is full). On
+  success the account file is rewritten the usual way (atomically, 0600),
+  **every session of the account ends**, other browsers and their live
+  streams included, and the caller's browser gets a new session ID and CSRF
+  token: `204` with the new cookie, and the token is in
+  `GET /api/v1/auth/session`. The check, the write and the ending of the
+  sessions run as one piece of work that doesn't stop when the request
+  does, so a client that goes away mid-change can't leave old sessions
+  alive beside the new password; it finds itself signed out and signs in
+  with the new one. A sign-in whose password check began before the change
+  finished starts no session (`503` with `Retry-After`; the retry is checked
+  against the new password). The log names the user and the client address,
+  never a password or hash. In the web UI it is **Settings → Account →
+  Change password** (docs/ux.md, *Signing in*).
 - **Forgotten password.** Until the recovery code (#204): stop the container,
   delete `accounts.json` in the data volume, start it again; a new setup code
   appears. With a non-loopback `FSP_LISTEN` and no override, the server then
   refuses to start and says why.
 
-- **Identity sources.** People's identities come from an `IdentitySource` (`has_admin`, `verify_password`, `create_admin`). Local accounts are the only one today. OIDC (decision 35, #204) becomes another source that ends in the same session, so nothing after sign-in changes.
+- **Identity sources.** People's identities come from an `IdentitySource` (`has_admin`, `verify_password`, `create_admin`, `change_password`). Local accounts are the only one today. OIDC (decision 35, #204) becomes another source that ends in the same session, so nothing after sign-in changes.
 - **Account file.** `FSP_ACCOUNTS`, default `/data/secrets/accounts.json`: user name, role and Argon2id PHC hash per account, mode 0600 in a 0700 directory, written atomically. New hashes use OWASP's baseline cost (19 MiB, 2 passes, 1 lane, about 0.2 s on the Pi Zero 2 W); checks use the cost stored in each hash, so a later change needs no migration. One hash runs at a time, so parallel logins can't exhaust the floor board's memory (NFR-1). Its 19 MiB block goes back to the system after each check: the `ferrospot` run script fixes glibc's mmap threshold at 256 KiB (`MALLOC_MMAP_THRESHOLD_`), so a sign-in doesn't leave the block in a malloc arena (decision 74). A file that can't be parsed is renamed to `accounts.json.invalid` and first-run setup runs again with a new setup code: a damaged file can't lock the owner out (NFR-12).
 - **Setup code.** 8 characters of Crockford base 32 (40 bits, no I, L, O or U; typed in any case, with or without the dash), logged at `WARN` as `Setup code: 7Q4K-M2XD (valid 30 minutes; ...)`. A code is replaced, and the new one logged, after 30 minutes or 5 wrong tries, and at every restart while no admin exists. It is never stored or returned by the API, and neither it nor the recovery code reaches the live stream's `log` topic (#146): `stream::log` skips `auth::code`'s log lines. The same `OneTimeCode` type, with the `Recovery` purpose, is the break-glass code of decision 35.
 - **Accounts.** User names are 1 to 32 letters, digits, `.`, `-` or `_` (compared without case at login). Passwords are 12 characters to 256 bytes, without control characters.
@@ -71,8 +91,9 @@ the web side is `web/src/auth/` (pages in [ux](ux.md#signing-in)).
 | `POST /api/v1/auth/setup` | JSON `{"setup_code", "username", "password"}`: creates the first admin and signs in (`201` + cookie). `403` wrong code, `409` an admin exists, `422` a rule broken, `429`, `500` the account can't be saved, `503` busy (with `Retry-After`) |
 | `POST /api/v1/auth/login` | JSON `{"username", "password"}`: `200` + cookie, `401`, `409` no admin yet, `429`, `503` busy (with `Retry-After`) |
 | `POST /api/v1/auth/logout` | Ends the session on the server and clears the cookie (`204`). With a live session it needs the `X-CSRF-Token` header (`403` otherwise) |
+| `POST /api/v1/auth/password` | JSON `{"current_password", "new_password"}`, signed in with the `X-CSRF-Token` header: changes the password, ends the account's other sessions and re-issues this one (`204` + a new cookie; the new CSRF token is in `GET /api/v1/auth/session`). `401 {"login_required": true}` no live session, `403 {"wrong_password": true}` wrong current password (counted like a failed sign-in), `403` without that flag for the CSRF token, `422` a rule broken, `429`, `500` the account can't be saved (nothing changed), `503` busy (with `Retry-After`) |
 
-`setup` and `login` answer a body that isn't that JSON with `400`, `413`, `415` or `422`, from the JSON reader.
+`setup`, `login` and `password` answer a body that isn't that JSON with `400`, `413`, `415` or `422`, from the JSON reader.
 
 ## Anonymous read-only view
 
@@ -113,7 +134,10 @@ router answers has a row.
 | `GET /api/v1/status`, `/status/stream`, `/stream`, `/services` | Viewers (see below) and signed-in users |
 | `GET /api/v1/about` | Viewers get the build facts only; signed-in users also the update settings and the last check |
 | `GET /api/v1/layout/default` (#296) | Viewers and signed-in users: the station's default dashboard layout |
-| `GET`/`PUT /api/v1/me/layout`, `PUT /api/v1/layout/default` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's); the default needs an admin |
+| `GET`/`PUT /api/v1/me/layout` (#296) | Signed in: an account's own layout, never a viewer's (and, with #183, never an API key's). While `[dashboard] disable_user_layouts` is on (#426 part B6c), `PUT` answers `403` with `"code": "user_layouts_disabled"` for every account, admins included (an admin's edits go to the default); the saved files stay |
+| `GET /api/v1/layout/policy` (#426 part B6c) | Viewers and signed-in users: `{"user_layouts_disabled": bool}`, so the web app knows which layout to draw |
+| `PUT`/`DELETE /api/v1/layout/default` (#296, #426) | An admin (`Access::Admin`, the only such rows with the one below; tested): set the layout everyone without their own sees, or remove it (*Reset the default*), so the config file's or the built-in layout is the default again. Another role's session gets `403` from the route check and from the handler |
+| `GET /api/v1/layout/default/source` (#426 part B6b) | An admin (`Access::Admin`): where the default comes from and the `[dashboard] default_layout` path, which names a file inside the container, so no viewer gets it |
 | `GET`/`PUT /api/v1/config`, `GET /api/v1/config/status`, `/config/schema`, `POST /config/validate`, `/config/preview` | Signed in |
 | `GET /api/v1/hostfiles/ysf-reflectors` (the YSF startup picker's list, #353) | Signed in |
 | `GET /api/v1/hostfiles/dmr-talkgroups` (BrandMeister talkgroup names, #603) | Signed in |
@@ -123,30 +147,49 @@ router answers has a row.
 | `GET /api/v1/modem/ports`, `POST /api/v1/modem/probe` (the first-run setup's modem probe, #127, decision 93: it opens serial hardware; `config.radio:write` once scopes land) | Signed in |
 | `GET`/`PUT`/`DELETE /api/v1/setup/draft` (the first-run setup's progress, #127; no secrets in it, decision 96; once scopes land, `config:read` to read it and a `config.*:write` scope to change it) | Signed in, with the CSRF token on `PUT` and `DELETE`; never the anonymous view |
 | `POST /api/v1/services/{name}/restart` (#112) | Signed in, with the CSRF token; never the anonymous view, whatever `anonymous_view` says. `services:restart` once API keys exist (#183) |
-| `POST /api/v1/about/check-update`, `GET`/`PUT /api/v1/auth/settings`, `GET /api/v1/https`, `GET`/`PUT /api/v1/gps/settings`, `POST /api/v1/gps/test` | Signed in |
+| `POST /api/v1/about/check-update`, `POST /api/v1/auth/password`, `GET`/`PUT /api/v1/auth/settings`, `GET /api/v1/https`, `GET`/`PUT /api/v1/gps/settings`, `POST /api/v1/gps/test` | Signed in |
 | `GET /metrics` (#299, decision 61) | A signed-in session, or a source address in `[metrics] allow`; never the anonymous view (`Access::Scrape`). `404` while `[metrics] enabled` is off. API keys with `metrics:read` later (#183) |
 | Anything else, and every route added later without a row (logs, audit, users and keys, exports) | Signed in |
 
 **What a viewer doesn't get.** The status snapshot (REST and both streams)
 without the modem's device path, bus, UDP port and address, and without each
-DMR network's master address and port; callsigns, talkgroups, frequencies,
+DMR network's master address and port, and without the HAT's UUID (the
+fitted board's own id, #751); callsigns, talkgroups, frequencies,
 network names and their login states stay. The typed stream sends a viewer no
 `config` (which settings have mistakes), `apply` (what was changed) or `log`
 events; asking for `?topics=log` is `401`. The config's status, and with it
-the health card's *Configuration* row, is for signed-in users.
+the health card's *Configuration* row, is for signed-in users. Link control
+(`GET /api/v1/links`) answers a viewer without the addresses of your own M17
+reflectors (`"own": []`, #740); their names stay in the reflector list.
 
 ## API keys
 
 ### Format and storage
 
-- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys; a gitleaks rule is added to this repo.
+- `fsp_<keyid>_<secret>`. `keyid` is 8 characters and public: it is shown in lists and logs. `secret` is 32 random bytes, base64url-encoded. The fixed `fsp_` prefix lets secret scanners catch leaked keys: `.gitleaks.toml` adds a rule for the key's shape to the default rules, so CI's secret scan refuses a real key in this repository (tests make theirs at run time). `scripts/gitleaks-rule-test.sh` checks the rule in CI's secret-scan job: it finds a key made at run time, also right after a letter or an escaped `\n`, and nothing that only starts with `fsp_`.
 - The secret is **shown once** when the key is created. FerroSpot stores only `HMAC-SHA256(server_pepper, secret)`. The secret is random and high-entropy, so a fast keyed hash is enough. The pepper lives in `/data`, outside the config file. Comparisons are constant-time.
-- Each key records its name, creator, creation time, **expiry** (default 90 days; "never" must be chosen explicitly and is flagged), scopes, radios (on a hub), optional allowed source addresses (CIDR), last-used time and address, and its revoked state.
+- Each key records its name, creator, creation time, **expiry** (default 90 days; "never" must be chosen explicitly and is flagged), scopes, radios (on a hub), optional allowed source addresses (CIDR), and last-used time and address. A revoked key is removed.
 - Keys are excluded from backups (#12); after a restore you create them again. Revoking a key takes effect immediately.
+
+### The key store (#183)
+
+Built: `crates/ferrospot/src/auth/keys.rs` makes, lists, revokes and checks keys. **Nothing reads an `Authorization` header yet**, so no key can be made or used on a running hotspot; the bearer check, the scope on each route and the key endpoints are the next part of #183, then the audit log and the per-setting check.
+
+- **Files.** `/data/secrets/api-keys.json` holds, per key, the fields above and the hex `HMAC-SHA256(pepper, secret)`; never the secret. The pepper is 32 random bytes, in hex, in `api-keys.pepper` beside it, made with the first key. Both are 0600 in the 0700 directory and written atomically.
+- **The key.** `fsp_`, the key id (8 hex digits), `_`, then the secret (43 base64url characters). `create` returns it once; it is not kept, logged or in any debug output. The log names a created or revoked key by its id.
+- **Checking a key.** The shape first, then the HMAC against the stored one in constant time (an unknown key id costs the same HMAC and comparison). Only when the secret matched: the expiry, the allowed addresses, and the creator. So a caller without the secret can't learn whether a key exists, has expired or is limited to addresses. The reason for a refusal is for the log and the audit record; every refusal gets the same answer.
+- **Never more than the creator.** A key can't be made with a scope its creator lacks, and at each use its rights are its scopes ∩ what the creator's account may do now. A key whose creator is gone, or is left with none of the key's scopes, is refused.
+- **Expiry** is 1 to 3650 days (90 unless chosen), or never. An expired key is refused and stays listed until it is removed.
+- **Allowed addresses:** up to 16 addresses or ranges (`192.168.1.0/24`, `fd00::/8`); empty means any. With a list, a request whose client address is unknown is refused. Behind a reverse proxy the address is the one the proxy resolver gives (decision 68).
+- **Revoking removes the key** from memory first, so it is refused from that moment even if the file can't be written (the caller is told: it would be back after a restart). Its history is the audit log's.
+- **Last use** (time and address) is current in memory and reaches the file at most once an hour per key (#93).
+- **Limits (NFR-1):** 64 keys; names of 1 to 64 characters, unique per creator (compared without case).
+- **A lost pepper.** While keys exist and the pepper is missing or malformed, every key is refused and none can be made: a new pepper would orphan the existing keys for good. They stay listed so they can be revoked; once none is left, the next key gets a new pepper. Restoring the pepper file brings the keys back.
+- **A damaged key file** is moved to `api-keys.json.invalid` and the hotspot starts with no keys: unlike the account file, losing it locks nobody out, so it fails closed. A scope name this version doesn't know is dropped from a key, so a file from a newer version grants less, never more.
 
 ### Scopes on a radio (node)
 
-Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of a preset except Admin.
+Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of a preset except Admin. In the code the scopes and presets are `auth::scope` (#183); a test keeps that list and this table in step. Nothing checks a scope yet.
 
 | Scope | Allows |
 |---|---|
@@ -169,7 +212,7 @@ Scopes are `area:action`. Dangerous scopes are marked ⚠ and are never part of 
 | `backup:create` | Download a backup (secrets encrypted, #12) |
 | ⚠ `backup:restore` | Restore a backup (equal to admin: it replaces everything) |
 | ⚠ `firmware:flash` | Flash modem firmware (#14) |
-| ⚠ `system:update` | Reserved, no endpoint behind it. FerroSpot has no host API (#617, option A): the update check only reports (decision 49), updates arrive through Podman auto-update or a pull (decision 94), and host restart and power-off are not API calls |
+| ⚠ `system:update` | Reserved, no endpoint behind it. FerroSpot has no host API (#617, option A): the update check only reports (decision 49), updates arrive through Podman auto-update or a pull (decision 94), and host restart and power-off are not API calls (decision 125) |
 | ⚠ `auth:manage` | Users, API keys, hub links, security settings, including `[web.tls]` and its `self_signed` switch (whoever controls the certificate controls what browsers and hubs trust) |
 
 `config.*:write` scopes are checked **per changed setting**. The config diff (#40) already says which settings a `PUT` changes, so a key with `config.station:write` can change the callsign but gets `403` for a frequency change in the same request. The response lists every setting it refused.

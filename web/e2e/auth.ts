@@ -1,8 +1,8 @@
 // Sign-in for the suite (#10). scripts/ux-test.sh reads each instance's setup
 // code from its container log and passes it, with a random password, in the
 // environment; global-setup.ts creates the admin accounts with them.
-import { readFileSync } from 'node:fs'
-import type { APIRequestContext } from '@playwright/test'
+import { readFileSync, writeFileSync } from 'node:fs'
+import type { APIRequestContext, Page } from '@playwright/test'
 
 /** Browser state with every instance's session cookie (playwright.config.ts). */
 export const AUTH_STATE = 'e2e/.auth/state.json'
@@ -29,10 +29,23 @@ export function authHeaders(url: string): Record<string, string> {
   return { Cookie: `fsp_session=${s.id}`, 'X-CSRF-Token': s.csrf }
 }
 
+/** After a password change on `url` (#701) every other session of the admin
+ * has ended: store `page`'s new one for the tests that follow. */
+export async function keepSession(page: Page, url: string): Promise<void> {
+  const id = (await page.context().cookies(url)).find((c) => c.name === 'fsp_session')?.value
+  const csrf = ((await (await page.request.get(`${url}/api/v1/auth/session`)).json()) as { csrf_token?: string }).csrf_token
+  if (!id || !csrf) throw new Error(`no session on ${url} after the change`)
+  const state = JSON.parse(readFileSync(AUTH_STATE, 'utf8')) as { cookies: { domain: string; value: string }[] }
+  for (const c of state.cookies) if (c.domain === new URL(url).hostname) c.value = id
+  writeFileSync(AUTH_STATE, JSON.stringify(state))
+  const sessions = JSON.parse(readFileSync(SESSIONS, 'utf8')) as Sessions
+  writeFileSync(SESSIONS, JSON.stringify({ ...sessions, [url]: { id, csrf } }))
+}
+
 /** The admin of `url` back on the built-in dashboard layout (#296). The
  * layout follows the account, and every test signs in as the same admin, so
  * a test that changes the layout or folds a card resets it for the next. */
 export async function resetLayout(request: APIRequestContext, url: string): Promise<void> {
-  const res = await request.put(`${url}/api/v1/me/layout`, { data: { version: 1 }, headers: authHeaders(url) })
+  const res = await request.put(`${url}/api/v1/me/layout`, { data: { version: 2 }, headers: authHeaders(url) })
   if (res.status() !== 204) throw new Error(`resetting the layout: HTTP ${res.status()}`)
 }

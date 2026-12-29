@@ -36,6 +36,11 @@ color_code = 1
 
 [ysf]
 enabled = true
+
+# CI asks no real server (#741): scripts/ux-test.sh checks that the reflector
+# updater never ran. Step 10's Save edits [auth] in place and keeps this.
+[hostfiles.reflectors]
+enabled = false
 `
 
 const SERVICES = ['service-mmdvm-host', 'service-dmr-gateway', 'service-ysf-gateway']
