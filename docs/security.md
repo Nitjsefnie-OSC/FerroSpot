@@ -106,7 +106,15 @@ index) twice, after the scan and before any tag moves (decision 126):
   digest, and the publish job checks it with `cosign verify`.
 
 The publish job then pulls every digest with Podman under the shipped policy
-files and tags only if all of them are accepted.
+files and tags only if all of them are accepted. Anyone can check the
+published tag by hand with
+`cosign verify --key deploy/signing/cosign.pub ghcr.io/gx1400/ferrospot:main`
+([host prep](host-prep.md#signed-images)). The build provenance attestation
+is kept in GitHub's attestation store, not in the registry, and is checked
+with
+`gh attestation verify oci://ghcr.io/gx1400/ferrospot:<tag> -R gx1400/FerroSpot`:
+in the registry it would be a sigstore bundle on the index, and cosign 2.6
+then checks only bundles and no longer sees the signatures (decision 141).
 `scripts/test-image-signing.sh` (job *Image signing test*) runs the same
 scripts on every pull request that touches them, against a local registry
 with a throwaway key, and shows an unsigned image and one signed with

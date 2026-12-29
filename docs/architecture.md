@@ -1504,9 +1504,9 @@ systemd starts at boot, and `compose.example.yaml`).
   with cosign (the project key and the workflow's keyless identity, decision
   126, [the image signing key](security.md#the-image-signing-key)), pulls
   each one with Podman under the policy files in `deploy/signing`, attests
-  its provenance (after the signature check: once the index carries the
-  attestation, `cosign verify` no longer sees the index's signatures), and
-  only then tags it. A digest that fails the scan, the signing or that pull stays
+  its provenance to GitHub's attestation store only (not the registry: a
+  bundle on the index would hide its signatures from `cosign verify`,
+  decision 141), and only then tags it. A digest that fails the scan, the signing or that pull stays
   untagged in GHCR. The logic of those steps lives in
   `scripts/image-platforms.sh`, `image-scan.sh`, `image-sign.sh`,
   `image-verify-signed.sh`, `image-tag.sh` and `check-cargo-crates.sh`;
