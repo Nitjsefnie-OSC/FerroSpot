@@ -2,8 +2,8 @@
 // (#508, decision 116). The simulator's config is read-only and has no
 // network, and a real key check would reach BrandMeister, so each test sets
 // up its own state in the browser: the config the page reads gains a
-// BrandMeister network, with a saved key (the placeholder) or none. Nothing
-// is applied.
+// BrandMeister network, with a saved key (the placeholder) or none, and the
+// links list reports that key's check. Nothing is applied.
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { issue, TARGETS } from './targets.ts'
@@ -29,32 +29,45 @@ async function axeClean(page: Page) {
   }
 }
 
-/** The page with a BrandMeister network, with a saved key or without one. */
-async function withNetwork(page: Page, saved: boolean): Promise<Locator> {
+/** The page with a BrandMeister network: without a key, or with a saved one
+ * whose check reported `status`. */
+async function withNetwork(page: Page, status?: string): Promise<Locator> {
   await page.route('**/api/v1/config', async (route) => {
     if (route.request().method() !== 'GET') return route.continue()
     const response = await route.fetch()
-    await route.fulfill({ response, body: (await response.text()) + NETWORK + (saved ? 'api_key = "********"\n' : '') })
+    await route.fulfill({ response, body: (await response.text()) + NETWORK + (status ? 'api_key = "********"\n' : '') })
+  })
+  await page.route(/\/api\/v1\/links(\?.*)?$/, async (route) => {
+    const response = await route.fetch()
+    const body = (await response.json()) as { providers: { mode: string; capabilities: { targets?: Record<string, unknown> } }[] }
+    for (const p of body.providers) {
+      if (p.mode === 'dmr' && status) p.capabilities.targets = { ...p.capabilities.targets, api_key: { network: 'BM', status, checked_at: 1_766_000_000 } }
+    }
+    await route.fulfill({ response, json: body })
   })
   await page.goto(`${TARGETS.sim}/settings/networks`)
   const field = page.locator('[data-path="dmr.networks[0].api_key"]')
-  await expect(field.getByText(saved ? 'Saved (hidden)' : 'Not set')).toBeVisible()
+  await expect(field.getByText(status ? 'Saved (hidden)' : 'Not set')).toBeVisible()
   return field
 }
 
-test('a saved key is quiet, and Remove key can be taken back', { annotation: issue(508) }, async ({ page }) => {
-  const field = await withNetwork(page, true)
-  // The everyday view: no help line.
+test('a saved key warns when BrandMeister refused it, and Remove key can be taken back', { annotation: issue(508) }, async ({ page }) => {
+  const field = await withNetwork(page, 'refused')
+  const line = field.getByText('BrandMeister refused this key. Change it, or make a new one in SelfCare.')
+  await expect(line).toBeVisible()
+  // The everyday view: no help line, and the check in the buttons' description.
   await expect(field.getByText(/^Optional\./)).toHaveCount(0)
   const change = field.getByRole('button', { name: 'Change' })
-  await expect(change).toHaveAccessibleDescription(/^BrandMeister API key/)
+  await expect(change).toHaveAccessibleDescription('BrandMeister API key BrandMeister refused this key. Change it, or make a new one in SelfCare.')
   await axeClean(page)
   await field.getByRole('button', { name: 'Remove key' }).click()
   await expect(field.getByText('Removed when you apply')).toBeVisible()
   await expect(field.getByRole('button', { name: 'Keep the saved one' })).toBeFocused()
+  await expect(line).toHaveCount(0)
   await axeClean(page)
   await field.getByRole('button', { name: 'Keep the saved one' }).click()
   await expect(change).toBeFocused()
+  await expect(line).toBeVisible()
 })
 
 test.describe('on a phone', () => {
@@ -62,9 +75,10 @@ test.describe('on a phone', () => {
 
   const sideways = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
 
-  test('a saved key fits 390 and 320 px with 44 px targets', { annotation: issue(508) }, async ({ page }) => {
-    const field = await withNetwork(page, true)
+  test('a working key is quiet and fits 390 and 320 px with 44 px targets', { annotation: issue(508) }, async ({ page }) => {
+    const field = await withNetwork(page, 'valid')
     await field.scrollIntoViewIfNeeded()
+    await expect(field.getByText('Accepted by BrandMeister.')).toBeVisible()
     expect(await sideways(page)).toBeLessThanOrEqual(0)
     for (const b of await field.getByRole('button').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44)
     // Change and Remove key sit together, under "Saved (hidden)".
@@ -78,7 +92,7 @@ test.describe('on a phone', () => {
   })
 
   test('a typed key never reaches the markup or a URL, however long', { annotation: issue(508) }, async ({ page }) => {
-    const field = await withNetwork(page, false)
+    const field = await withNetwork(page)
     await field.scrollIntoViewIfNeeded()
     const box = page.getByLabel('BrandMeister API key', { exact: true })
     await expect(box).toHaveAccessibleDescription(/^Not set Optional\. From SelfCare → Profile Settings → API Keys\. It opens your whole BrandMeister account\./)

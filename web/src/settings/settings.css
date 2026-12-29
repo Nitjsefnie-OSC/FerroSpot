@@ -304,7 +304,8 @@
 }
 
 .cfg-error,
-.cfg-warn {
+.cfg-warn,
+.cfg-keycheck {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
@@ -320,8 +321,19 @@
   color: var(--warn-fg);
 }
 
+/* A BrandMeister API key's check (#508): the icon and the words say it. A
+ * working key is quiet; only a problem takes the warning's colour. */
+.cfg-keycheck {
+  color: var(--muted);
+}
+
+.cfg-keycheck[data-tone='warn'] {
+  color: var(--warn-fg);
+}
+
 .cfg-error .badge-icon,
-.cfg-warn .badge-icon {
+.cfg-warn .badge-icon,
+.cfg-keycheck .badge-icon {
   flex: none;
   width: 1rem;
   height: 1rem;

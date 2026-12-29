@@ -1,11 +1,14 @@
-// Settings → Network logins: a BrandMeister network's write-only API key
-// (#508, decision 116), against the demo's config API. The key is a
-// whole-account secret: once saved, its value is never in the page, the
-// review or a request other than the config API's.
+// Settings → Network logins: a BrandMeister network's write-only API key and
+// its check line (#508, decision 116), against the demo's config API and a
+// `GET /api/v1/links` of the test's own. The key is a whole-account secret:
+// once saved, its value is never in the page, the review or a request other
+// than the config API's.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetAuth } from '../auth/session.ts'
 import { DEMO_CONFIG, demoConfigResponse, resetDemoConfig, setDemoConfig } from '../demo/config.ts'
+import { resetLinks } from '../links/store.ts'
+import { KEY_POLL_MAX_MS, KEY_POLL_MS } from './dmr/ApiKeyStatus.tsx'
 import { apiKeyPath, fieldFocusPath } from './loginLink.ts'
 import Settings from './Settings.tsx'
 import { CHECK_DELAY_MS, editor, resetEditor } from './store.ts'
@@ -23,12 +26,31 @@ const PATH = 'dmr.networks[0].api_key'
 const WITH_KEY = DEMO_CONFIG.replace('password = "demo-password"', `password = "demo-password"\napi_key = "${KEY}"`)
 
 let calls: { method: string; url: string; body?: string }[]
+/** Idle callbacks a test holds back, to run them when it chooses. */
+let idle: (() => void)[]
+/** `GET /api/v1/links` answers 503. */
+let linksDown: boolean
+/** The key check `GET /api/v1/links` reports; `undefined` leaves it out. */
+let report: { network: string; status: string; checked_at: number | null } | undefined
+
+function links(): Response {
+  const targets = { kind: 'talkgroups', slots: [], ...(report && { api_key: report }) }
+  const body = { providers: [{ mode: 'dmr', call_mode: 'DMR', capabilities: { how: 'live', actions: [], targets }, state: {} }] }
+  return new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json' } })
+}
 
 beforeEach(() => {
   calls = []
+  report = undefined
   resetDemoConfig()
   resetEditor()
+  resetLinks()
   vi.stubGlobal('EventSource', InertEventSource)
+  // The page asks for the key check once it settles: here, at once.
+  idle = []
+  linksDown = false
+  vi.stubGlobal('requestIdleCallback', (fn: () => void) => setTimeout(fn, 0))
+  vi.stubGlobal('cancelIdleCallback', (id: number) => clearTimeout(id))
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   resetAuth({ status: 'signed-in', user: { username: 'admin', role: 'admin' }, csrf: 'tok' })
   vi.stubGlobal(
@@ -38,6 +60,7 @@ beforeEach(() => {
       const method = init?.method ?? 'GET'
       const body = typeof init?.body === 'string' ? init.body : undefined
       calls.push({ method, url: url.pathname + url.search, body })
+      if (url.pathname === '/api/v1/links') return linksDown ? new Response('down', { status: 503 }) : links()
       const r = await demoConfigResponse(method, url, body, () => 0, init?.signal ?? undefined)
       return r ?? new Promise<Response>(() => {})
     }),
@@ -45,6 +68,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  // Unmounted while the idle stubs are still in place.
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -124,6 +148,7 @@ describe('Settings → Network logins: BrandMeister API key', () => {
     expect(within(box).getByText('Removed when you apply')).toBeInTheDocument()
     fireEvent.click(within(box).getByRole('button', { name: 'Keep the saved one' }))
     expect(within(box).getByRole('button', { name: 'Remove key' })).toHaveFocus()
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
   })
 
   it('closes an open, empty Change when Server moves off BrandMeister', async () => {
@@ -226,6 +251,143 @@ describe('Settings → Network logins: BrandMeister API key', () => {
       expect(c.url).not.toContain(KEY)
     }
     expect(JSON.stringify(logged)).not.toContain(KEY)
+  })
+
+  it('says what the key check found, in the field’s description', async () => {
+    setDemoConfig(WITH_KEY)
+    report = { network: 'BM', status: 'valid', checked_at: 1_766_000_000 }
+    const { unmount } = render(<Settings page="networks" />)
+    await screen.findByLabelText('Server')
+    const change = within(field()!).getByRole('button', { name: 'Change' })
+    const line = await screen.findByText('Accepted by BrandMeister.')
+    expect(line.closest('.cfg-keycheck')).toHaveAttribute('data-tone', 'ok')
+    // Nothing is announced when the page opens.
+    expect(line.closest('.cfg-keycheck')).not.toHaveAttribute('role')
+    expect(line.closest('.cfg-keycheck')!.querySelector('svg')).not.toBeNull()
+    expect(change).toHaveAccessibleDescription('BrandMeister API key Accepted by BrandMeister.')
+    unmount()
+    const words: [string, string, string][] = [
+      ['refused', 'BrandMeister refused this key. Change it, or make a new one in SelfCare.', 'warn'],
+      ['unreachable', "BrandMeister's API can't be reached, so the key can't be checked right now.", 'warn'],
+      ['not_set', 'Not checked yet.', 'pending'],
+    ]
+    for (const [status, text, tone] of words) {
+      resetLinks()
+      report = { network: 'BM', status, checked_at: null }
+      const r = render(<Settings page="networks" />)
+      expect((await screen.findByText(text)).closest('.cfg-keycheck')).toHaveAttribute('data-tone', tone)
+      r.unmount()
+    }
+    // No report yet, or one about another network: not checked yet.
+    for (const r of [undefined, { network: 'BM2', status: 'valid', checked_at: 1 }]) {
+      resetLinks()
+      report = r
+      const v = render(<Settings page="networks" />)
+      expect(await screen.findByText('Not checked yet.')).toBeInTheDocument()
+      v.unmount()
+    }
+  })
+
+  it('has no check line without a saved key, while it changes, or for a network the hotspot doesn’t check', async () => {
+    report = { network: 'BM', status: 'not_set', checked_at: null }
+    const r = render(<Settings page="networks" />)
+    await screen.findByLabelText('BrandMeister API key')
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+    r.unmount()
+    // Off: the hotspot only checks an enabled network.
+    setDemoConfig(WITH_KEY.replace('name = "BM"', 'name = "BM"\nenabled = false'))
+    resetEditor()
+    render(<Settings page="networks" />)
+    await screen.findByLabelText('Server')
+    expect(within(field()!).getByText('Saved (hidden)')).toBeInTheDocument()
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+  })
+
+  it('asks about a key waiting for its check again, and again after an apply', async () => {
+    setDemoConfig(WITH_KEY)
+    // The idle stub stays: it runs on the faked setTimeout.
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    render(<Settings page="networks" />)
+    await screen.findByText('Not checked yet.')
+    const asked = () => calls.filter((c) => c.url === '/api/v1/links').length
+    const before = asked()
+    report = { network: 'BM', status: 'refused', checked_at: 1 }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_POLL_MS)
+    })
+    // The answer the page waited for is announced (a polite status).
+    const line = (await screen.findByText('BrandMeister refused this key. Change it, or make a new one in SelfCare.')).closest('.cfg-keycheck')
+    expect(line).toHaveAttribute('role', 'status')
+    expect(asked()).toBe(before + 1)
+    // A definite answer: no more polling.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_POLL_MS * 2)
+    })
+    expect(asked()).toBe(before + 1)
+    vi.useRealTimers()
+    // A new key, applied: the report is asked for again (the hotspot has
+    // withdrawn the old key's).
+    report = undefined
+    fireEvent.click(within(field()!).getByRole('button', { name: 'Change' }))
+    fireEvent.change(screen.getByLabelText('BrandMeister API key'), { target: { value: 'another-fake-key' } })
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+    await apply()
+    expect(await screen.findByText('Not checked yet.')).toBeInTheDocument()
+    expect(asked()).toBeGreaterThan(before + 1)
+  })
+
+  it('stops asking about a check that doesn’t come after two minutes, and the line stays', async () => {
+    setDemoConfig(WITH_KEY)
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    render(<Settings page="networks" />)
+    await screen.findByText('Not checked yet.')
+    const asked = () => calls.filter((c) => c.url === '/api/v1/links').length
+    const before = asked()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_POLL_MAX_MS * 2)
+    })
+    expect(asked()).toBe(before + KEY_POLL_MAX_MS / KEY_POLL_MS)
+    expect(screen.getByText('Not checked yet.')).toBeInTheDocument()
+  })
+
+  it('says a second BrandMeister network’s key is not used, naming the first', async () => {
+    const second = '\n[[dmr.networks]]\nname = "BM two"\naddress = "3102.master.brandmeister.network"\npassword = "demo-password"\napi_key = "another-fake-key"\n'
+    setDemoConfig(WITH_KEY + second)
+    report = { network: 'BM', status: 'valid', checked_at: 1 }
+    render(<Settings page="networks" />)
+    await screen.findByText('Accepted by BrandMeister.')
+    const line = document.querySelector('[data-path="dmr.networks[1].api_key"] .cfg-keycheck')!
+    expect(line).toHaveTextContent('Not used. FerroSpot uses the key of BM.')
+    expect(line).toHaveAttribute('data-tone', 'pending')
+    expect(within(line as HTMLElement).getByText('BM')).toHaveAttribute('translate', 'no')
+  })
+
+  it('adds no request to the first load: it asks once the page has settled', async () => {
+    setDemoConfig(WITH_KEY)
+    report = { network: 'BM', status: 'valid', checked_at: 1 }
+    vi.stubGlobal('requestIdleCallback', (fn: () => void) => idle.push(fn))
+    render(<Settings page="networks" />)
+    await screen.findByLabelText('Server')
+    await settle()
+    const asked = () => calls.filter((c) => c.url === '/api/v1/links').length
+    expect(within(field()!).getByText('Saved (hidden)')).toBeInTheDocument()
+    expect(asked()).toBe(0)
+    // Nothing is said about the key until something is known.
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+    expect(idle).toHaveLength(1)
+    act(() => idle.shift()!())
+    expect(await screen.findByText('Accepted by BrandMeister.')).toBeInTheDocument()
+    expect(asked()).toBe(1)
+    await settle()
+    expect(idle).toHaveLength(0)
+    expect(asked()).toBe(1)
+  })
+
+  it('says the key is still to be checked when the hotspot doesn’t answer about it', async () => {
+    setDemoConfig(WITH_KEY)
+    linksDown = true
+    render(<Settings page="networks" />)
+    expect(await screen.findByText('Not checked yet.')).toBeInTheDocument()
   })
 
   it('is reached by a link that names the network and the field: Change, or the box without a key', async () => {
