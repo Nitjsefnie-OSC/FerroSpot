@@ -33,9 +33,6 @@ pub struct Ysf;
 
 pub const TOPIC: &str = "ysf-gateway/command";
 
-/// The YSF reflector list in the host-file directory.
-const HOSTS_FILE: &str = "YSFHosts.json";
-
 impl Provider for Ysf {
     fn mode(&self) -> &'static str {
         "ysf"
@@ -140,7 +137,8 @@ fn resolve(ctx: &Context<'_>, target: &str) -> Result<(String, String), Refusal>
         }
         return Ok((format!("LinkFCS {room}"), upper));
     }
-    let hosts = std::fs::read_to_string(ctx.paths.hostfiles_dir.join(HOSTS_FILE))
+    // With your own reflectors, the merged list YSFGateway reads (#740).
+    let hosts = std::fs::read_to_string(crate::own_ysf::hosts_file(ctx.paths))
         .ok()
         .and_then(|text| YsfHosts::parse(&text).ok())
         .ok_or_else(|| {

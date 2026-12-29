@@ -29,8 +29,15 @@ All features, bugs and development tasks are tracked as
   [`.github/PULL_REQUEST_TEMPLATE.md`](../.github/PULL_REQUEST_TEMPLATE.md) and
   says `Closes #N`.
 - Open design questions are `decision` issues. Once the maintainer agrees, the
-  outcome and its reason are recorded in [decisions](decisions.md) and the
-  issue closes.
+  outcome and its reason are recorded as a new file,
+  `docs/decisions/NNNN-slug.md`, with the next free number: first line
+  `# NNNN · Topic`, then `**Decision:**` and `**Why:**` (steps in
+  [decisions](decisions.md#how-to-add-a-decision)). There's no index to
+  edit, so PRs adding decisions don't conflict; the Lint job's
+  `node scripts/decisions.mjs --check` refuses a number taken twice and a
+  name that disagrees with its heading. If another PR merged the number
+  first, renumber the file and its heading (#814). Numbers never change, so
+  "decision 81" stays a stable reference. Then the issue closes.
 
 ## Multi-contributor and multi-agent coordination
 
@@ -136,12 +143,52 @@ loop:
     frontier-class model. Low-effort runs only do mechanical changes. A
     reviewer may decline a PR whose claimed model doesn't fit the work.
 
+## Versions and releases
+
+The policy is decision 86 (#420): SemVer with 0.x rules, the workspace
+`Cargo.toml` version as the one source, and the version derived by
+`scripts/upstream-refs.sh`, never typed into a build: `0.1.0` from tag
+`v0.1.0`, `0.1.0-rc.1` from tag `v0.1.0-rc.1` (a run started by a tag takes
+the version from that tag, since a release is tagged on its last candidate's
+commit and `git describe` would pick either), and
+`0.1.0-dev.<commits since the last v tag, or since the root commit while
+there is none>+g<short commit>` on `main` and other branches. A build without
+it, such as `cargo run`, reports `0.1.0-dev+unknown`. The API, `/metrics`, the
+About page and the status sheets all show the same string. A test fails when
+`web/package.json` (and its lock file) carry a different version from
+`Cargo.toml`. No release is tagged yet: the first, `v0.1.0`, comes when the
+milestone *v0.1: on the air* closes.
+
+**Release checklist** (the maintainer or the delegate; the release workflow
+that publishes the image and notes is part B of #420):
+
+1. The milestone is closed, or what's left is moved, and `main` is green
+   (every workflow, not only CI).
+2. `Cargo.toml`'s `[workspace.package] version` is the version to release,
+   and `web/package.json` and `web/package-lock.json` say the same (the sync
+   test checks it). If not, fix it in a PR first.
+3. For a candidate, tag `vX.Y.Z-rc.N` on the commit and let the test beds or
+   the soak run on that image; fix and tag `rc.N+1` until it holds.
+4. Tag the release on the same commit as the last candidate, signed and
+   annotated: `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag.
+   The build stops if the tag doesn't match `Cargo.toml`.
+5. Check that the image reports it: `GET /api/v1/about` gives
+   `"version": "X.Y.Z"` and `"channel": "release"`; the About page says
+   *FerroSpot X.Y.Z (sha)*.
+6. Write the release notes: features, fixes and *action needed* (each MINOR
+   with its upgrade note and config migration).
+7. In the next PR to `main`, raise `Cargo.toml` and `web/package.json` to the
+   next version (the next PATCH or MINOR), so `main` builds read
+   `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released.
+
 ## Quality gates (before every push)
 
 - Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Web (`web/`): `npm run lint`, `npm run typecheck`, `npm test`. `npm run lint`
-  also checks the message catalogues and that `src/i18n/keys.gen.ts` is up to
-  date (`npm run i18n` regenerates it), and runs `ferrospot/no-literal-strings`
+  also checks the message catalogues, that each English key is in its area
+  file under `src/i18n/en/`, sorted ([where keys go](i18n.md#where-english-keys-go)),
+  and that `src/i18n/en.json` and `src/i18n/keys.gen.ts` are up to date
+  (`npm run i18n` regenerates both), and runs `ferrospot/no-literal-strings`
   ([i18n](i18n.md#the-lint-rule)): a literal UI string in JSX text or in
   `aria-label`, `title`, `placeholder`, `alt` or `label` fails, except in tests,
   the demo's data, `<code>` and `translate="no"` (callsigns), and in the files
@@ -160,7 +207,8 @@ Run the gates the diff can affect; CI still runs all of them on every push
 
 | The diff touches | Run before pushing |
 |---|---|
-| `crates/**`, `Cargo.*`, `clippy.toml`, `examples/**` | the Rust gates; `UPDATE_GOLDEN=1 cargo test` and a review when rendered INI changes |
+| `crates/**`, `Cargo.*`, `clippy.toml`, `examples/**` | the Rust gates; `UPDATE_GOLDEN=1 cargo test --workspace` and a review when a golden file changes |
+| `img/screenshots/**` | `scripts/captured.sh --check` |
 | `web/**` only | the web gates plus `npm run build` and `npm run build:demo`; skip the Rust gates |
 | `scripts/**`, `container/**`, `rootfs/**` | `shellcheck` and `scripts/shell-tests.sh` |
 | `Dockerfile` | `hadolint Dockerfile` and an image build with `scripts/smoke-test.sh` |
@@ -179,6 +227,13 @@ before the PR is marked ready if `main` changed files the PR also touches
 (a rename or a new field on one side can break the other without a textual
 conflict). Not after every merge to `main`. A merge queue (proposed in #256)
 would take over that last check.
+
+- **`web/src/i18n/en.json` or `keys.gen.ts` conflicts:** both are generated
+  from `web/src/i18n/en/<area>.json`. Resolve any conflict in the area files
+  first, then run `npm run i18n:split` in `web/` and `git add src/i18n`. A
+  branch that edited `en.json` before it was split (#815) needs nothing
+  else: the command takes the branch's own `en.json`, moves its edits into
+  the area files next to what `main` added, and regenerates both files.
 
 ## CI build speed and caching
 
@@ -226,7 +281,9 @@ once and reused (#255, decision 47):
   for amd64, arm64 and armv7 and pushes it as
   `ghcr.io/gx1400/ferrospot-g4klx:<hash>`. `<hash>` (`scripts/g4klx-pin.sh hash`)
   covers every input: the `upstream/` submodule commits, `.gitmodules`,
-  `container/build-g4klx.sh`, `container/oled/`, the `xx` line and the whole
+  `container/build-g4klx.sh`, `container/oled/`, `container/m17/` (`go.mod`,
+  `go.sum`, `patches/`; Markdown files aren't inputs, so a wording edit
+  rebuilds nothing, #708), the `xx` line and the whole
   `g4klx-source` stage (base image digest, packages, steps). It runs on `main`
   only, and only when that tag is not published yet; it pushes by digest,
   attests provenance (plus BuildKit's SBOM and provenance) and tags the
@@ -292,7 +349,9 @@ dependencies stay cached.
 path is documentation (`docs/**`, any `*.md`, `img/**`), the Rust, cargo-deny,
 web, diff-coverage and image jobs are skipped. `CI OK` counts a job skipped
 this way as passed, and any other skip as a failure, so auto-merge still
-works. Lint and the secret scan always run. Pushes to `main`, the merge queue
+works (the rule is `scripts/ci-ok.sh`, see
+[The UX suite is required](#the-ux-suite-is-required)). Lint and the secret
+scan always run. Pushes to `main`, the merge queue
 and the schedule always run everything; so does an empty or failed diff.
 Image, UX and Resources were already limited to code paths by their own
 `paths` filters.
@@ -316,6 +375,44 @@ suite (moved from `ux.yml`, which keeps the weekly soak) and *Image size
 it and `docker load` it. The scan in `image.yml` still builds its own,
 because it bundles the verified host-file snapshot, and Resources builds
 arm64 natively and armv7.
+
+### The UX suite is required
+
+`CI OK` is the one required check on `main`, and since #256 it waits for the
+UX suite too. Before, the suite ran on pull requests but `CI OK` ignored it:
+of the last 150 CI runs on pull requests (2026-12-22 to 12-24), 12 had a
+failed UX suite, and in 10 of those `CI OK` was green, so branch protection
+would have let them merge (#211 merged that way with a real regression).
+
+- **The rule** is `scripts/ci-ok.sh`, with its cases in
+  `scripts/shell-tests.sh`. The `CI OK` job hands it one `job=result` pair per
+  job it needs. A job passes when it succeeded. A skip passes only where it is
+  meant: the docs-only fast path for the code jobs; for the UX suite also a
+  pull request that changes none of its inputs (`scripts/ci-changes.sh`,
+  output `ux`), and every event that isn't a pull request. Any other skip, a
+  failure, a cancelled job or a missing output fails. A shell test checks
+  that every job in the workflow's `needs` list is handed over.
+- **No setting changes.** The ruleset already requires `CI OK`.
+- **What it costs.** The suite's median was 17.4 minutes in those 150 runs,
+  and it starts when the image is built (median 3.2), so `CI OK` now reports
+  about 21 minutes after a push that reaches the suite, where it took about
+  8.5 (image, then the smoke test at 4.8). No runner time is added: the
+  suite already ran on those pull requests. Pull requests that don't touch
+  its inputs, and docs-only ones, are as fast as before.
+- **One job, not shards (#718).** Splitting it across runners was tried on
+  #715 and dropped. In two shards it passed; in three, the shard that began
+  at `pressed.e2e.ts` failed `scroll.e2e.ts`'s Activity checks, because a
+  new instance has too few calls for that page to scroll, where the unsplit
+  suite reaches the file after about 10 minutes of traffic. Until each file
+  passes on a fresh instance, a split passes or fails by where the cut
+  falls. `perf.e2e.ts` alone is 6.7 of the suite's 16 minutes of test time.
+- **No retries, no changed budgets.** A failure from runner noise (#671: the
+  first-load budget on a slow runner, about 1 run in 20 in that sample) is
+  handled by re-running the job, and fixed in the page, not in the check.
+- **Not in the merge queue.** A merge group skips the suite, as before; it ran
+  on the pull request's head. To run it there too, drop the
+  `github.event_name == 'pull_request'` test from the job's `if` and the
+  matching rule in `scripts/ci-ok.sh`.
 
 ### Merge queue
 
@@ -346,14 +443,14 @@ conflict between two PRs that each passed alone is caught before it lands.
 | Level | What | Where |
 |---|---|---|
 | Unit | Config model, validation rules, INI escaping | `crates/ferrospot-config` |
-| Golden files | Rendered INI compared to checked-in files; regenerate with `UPDATE_GOLDEN=1 cargo test` and review the diff | `crates/ferrospot-config` |
+| Golden files | Rendered INI, imported drafts and the web fixtures, compared to one checked-in file per test or fixture through `golden::check`. A stale or missing file fails with its path and the one update command: `UPDATE_GOLDEN=1 cargo test --workspace`. Run it and review the diff; never merge a golden file by hand (#816) | `crates/ferrospot-config`, `crates/ferrospot` |
 | API | Route behaviour (status codes, error shapes) | `crates/ferrospot` |
 | UI | Component tests (vitest + Testing Library) | `web/src` |
-| Shell | Container helpers, the mosquitto run script, `upstream-refs.sh`, and `screenshots.sh` argument and engine handling, run in a sandbox with stubbed commands | `scripts/shell-tests.sh` |
+| Shell | Container helpers, the mosquitto run script, `upstream-refs.sh`, `screenshots.sh` argument and engine handling, and `captured.sh` (plus a `--check` of the repo's own `img/screenshots/captured/`), run in a sandbox with stubbed commands | `scripts/shell-tests.sh` |
 | Image | Starts, API answers, UI served, services run as non-root, clean stop | `scripts/smoke-test.sh` |
 | Resources | Memory, idle CPU, SD-card writes, a load phase, image and bundle size, headless image (NFR-1) | `scripts/resource-check.sh`, `scripts/size-check.sh`, `scripts/headless-check.sh`; tests in `scripts/resource-tests.sh` |
 | UX (end to end) | Load budgets on a low-end phone, smooth updates, page memory, accessibility, keyboard, key flows, headless operator journey, the app under `/ferrospot` behind Caddy (#205) | `web/e2e`, `scripts/ux-test.sh` |
-| Simulation | MQTT replay, fake modem, audio; real-hardware captures as fixtures *(planned, decision 8)* | — |
+| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; real-hardware captures as fixtures and audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs` |
 | Hardware | Manual runs on the target board; results recorded in the issue. Untested hardware is labelled "untested". | — |
 
 ## Resource budgets and the headless image
@@ -480,7 +577,8 @@ the run as the `rust-lcov` and `web-lcov` artifacts (14 days).
 The end-to-end UX suite (#95; NFR-1, NFR-11) runs the real image with the
 simulator and drives it with headless Chromium (Playwright). CI runs it on
 every PR that touches `web/`, `crates/`, `rootfs/` or the `Dockerfile`
-(`ci.yml`, job `ux`, on the image that workflow builds once), and a 10-minute
+(`ci.yml`, job `ux`, on the image that workflow builds once;
+[required](#the-ux-suite-is-required) through `CI OK`), and a 10-minute
 memory run weekly (`.github/workflows/ux.yml`); the Playwright report is
 uploaded as the `playwright-report` artifact.
 
@@ -564,6 +662,18 @@ running it.
   itself under rootless Podman.
 - They are captured in simulator mode with `examples/simulator.toml` (made-up
   stations and calls), or from the demo build, so they show no personal data.
+- **Say when and how they were captured in an entry of the PR's own**,
+  `img/screenshots/captured/<YYYY-MM-DD>-<topic>.md`
+  ([how](../img/screenshots/captured/README.md)); `screenshots.sh` starts
+  one with the image and commit. Don't edit `CAPTURED.md` or another PR's
+  entry: `scripts/captured.sh` builds `CAPTURED.md` from the entries and it
+  isn't committed, so two PRs with screenshots don't conflict (#816).
+  `scripts/captured.sh --check` (run in CI by `scripts/shell-tests.sh`)
+  refuses a committed `CAPTURED.md`, a misnamed or empty entry and conflict
+  markers.
+- **Merging `main` into a PR with screenshots:** for a conflicting PNG, take
+  neither side by hand. Re-run `scripts/screenshots.sh` (or the PR's own
+  capture script) on the merged branch and commit what it writes.
 - The PR diff shows old and new images side by side; feedback goes in the PR or
   in an issue that links the screenshot.
 

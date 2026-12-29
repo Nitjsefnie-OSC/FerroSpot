@@ -91,6 +91,9 @@ pub struct Service {
     /// the first one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_restart: Option<crate::app::restart::Last>,
+    /// A back-off's next try, or the reflector m17-gateway waits for (#742).
+    #[serde(flatten)]
+    pub pause: crate::supervise::Pause,
 }
 
 /// Space on the filesystem that holds `/data`.
@@ -216,7 +219,8 @@ fn shipped(file: &'static str, path: &Path, entries: Option<usize>) -> HostFileR
 /// Every host file in `hostfiles_dir`, plus the FCS rooms at `fcs_rooms`.
 #[must_use]
 pub fn hostfiles(hostfiles_dir: &Path, fcs_rooms: &Path) -> Vec<HostFileRow> {
-    let ysf = crate::apply::ysf_hosts(hostfiles_dir).map(|h| h.reflectors().len());
+    let ysf_file = hostfiles_dir.join(ferrospot_config::hosts::YSF_HOSTS_FILE);
+    let ysf = crate::apply::ysf_hosts(&ysf_file).map(|h| h.reflectors().len());
     let fcs = std::fs::read_to_string(fcs_rooms)
         .ok()
         .map(|t| ferrospot_config::hosts::parse_fcs_rooms(&t).len());
@@ -275,6 +279,7 @@ pub fn services(
                 last_exit: status.and_then(|st| Exit::from_wstat(st.wstat)),
                 restarts: restarts.get(s.name).copied().unwrap_or_default(),
                 last_restart: None,
+                pause: s.pause,
             }
         })
         .collect()
@@ -358,4 +363,4 @@ pub async fn sample(services: Arc<dyn crate::apply::Services>, every: Duration) 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

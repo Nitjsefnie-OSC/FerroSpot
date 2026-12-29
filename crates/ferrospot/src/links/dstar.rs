@@ -50,9 +50,12 @@ pub fn dstar_repeater(config: &Config) -> String {
 
 const NO_PASSWORD: &str = "The D-Star gateway's control password is missing, so nothing was changed. Restart the FerroSpot container to create it, then try again.";
 
-fn failed(e: &crate::dstar::remote::Error) -> String {
-    format!(
-        "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+fn failed(e: &crate::dstar::remote::Error) -> Refusal {
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+        ),
     )
 }
 
@@ -138,12 +141,13 @@ impl Provider for Dstar {
         Ok(Plan::Call {
             what,
             call: Box::new(move || change(&remote, &rpt, target.as_deref())),
+            keep: None,
         })
     }
 }
 
 /// Carry the change out and read the links back.
-fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, String> {
+fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, Refusal> {
     if let Some(t) = target {
         remote.link(rpt, t).map_err(|e| failed(&e))?;
     } else {
@@ -167,8 +171,10 @@ fn target(ctx: &Context<'_>, target: &str) -> Result<String, Refusal> {
             "Choose a reflector and module to link to, like XRF757 C.",
         ));
     }
-    // `XRF757C` as radios type it: put the space in.
-    let t = if t.len() == 7 && !t.contains(' ') {
+    // `XRF757C` as radios type it: put the space in. Only ASCII is sliced by
+    // bytes: a wider character across byte 6 would panic (#566), and
+    // `is_dstar_reflector` refuses it below anyway.
+    let t = if t.len() == 7 && t.is_ascii() && !t.contains(' ') {
         format!("{} {}", &t[..6], &t[6..])
     } else {
         t

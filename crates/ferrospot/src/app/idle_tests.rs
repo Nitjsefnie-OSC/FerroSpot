@@ -71,6 +71,21 @@ impl Rig {
     }
 }
 
+/// Returns once an apply is listed as waiting for idle (#620): a test that
+/// ends the call or reads the list after a fixed sleep can, on a busy runner,
+/// get there before the request reaches the gate. Fails after 10 s, so a hang
+/// doesn't pass as a slow runner.
+async fn until_waiting(feed: &Feed) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while feed.waits().list().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no apply was listed as waiting within 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
 /// Restarts DMRGateway and MMDVM-Host.
 fn dmr_change() -> String {
     FULL.replace("color_code = 1", "color_code = 2")
@@ -135,7 +150,7 @@ async fn when_idle_waits_for_the_call_and_its_hang_time() {
     let feed = Arc::clone(&rig.feed);
     let config = rig.t.paths.config.clone();
     let ender = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        until_waiting(&feed).await;
         // Nothing written while the call is on air.
         assert_eq!(std::fs::read_to_string(&config).unwrap(), FULL);
         feed.apply("mmdvm-host", DMR_END, "t2");
@@ -174,8 +189,9 @@ async fn when_idle_stops_waiting_at_shutdown() {
     let rig = Rig::new("idle-stop", Duration::from_secs(30), |_| {});
     rig.feed.apply("mmdvm-host", DMR_START, "t1");
     let stop = rig.stop.clone();
+    let feed = Arc::clone(&rig.feed);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        until_waiting(&feed).await;
         stop.send_replace(true);
     });
     let (status, body) = rig.put("?when=idle", dmr_change()).await;
@@ -228,7 +244,7 @@ async fn a_waiting_apply_is_listed_in_the_services_answer() {
     let app = rig.app.clone();
     let feed = Arc::clone(&rig.feed);
     let lister = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        until_waiting(&feed).await;
         let res = app
             .oneshot(
                 Request::get("/api/v1/services")
@@ -285,6 +301,14 @@ async fn health_reports_busy_modes_to_loopback_or_while_the_view_is_open() {
     let remote = health_from(&rig, [192, 168, 1, 9]).await;
     assert!(remote.get("busy").is_none(), "{remote}");
     assert_eq!(remote["status"], "ok");
+    // The build's full version and commit (#420) likewise: the network gets
+    // the bare Cargo.toml version, as before, and no revision.
+    assert_eq!(remote["version"], env!("CARGO_PKG_VERSION"));
+    assert!(remote.get("revision").is_none(), "{remote}");
+    let local = health_from(&rig, [127, 0, 0, 1]).await;
+    let full = format!("{}-dev+unknown", env!("CARGO_PKG_VERSION"));
+    assert_eq!(local["version"], full.as_str());
+    assert_eq!(local["revision"], serde_json::Value::Null);
 }
 
 /// `ferrospot --wait-idle` against the real server over TCP.

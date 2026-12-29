@@ -41,14 +41,37 @@ other than loopback unless `FSP_ALLOW_UNAUTHENTICATED_NETWORK=1` is set (see
 above); with the override it starts and logs a warning. Besides the login,
 two checks guard the API from web pages in a browser:
 
-- a `Host` allowlist against DNS rebinding: loopback names, the listen address
-  and the names in `FSP_ALLOWED_HOSTS`;
+- a `Host` allowlist against DNS rebinding: loopback names, the listen
+  address, the hotspot's own host name with `<name>.local`, and the names in
+  `FSP_ALLOWED_HOSTS`. The own name is the one the host itself reports,
+  never one a request brings along, and it counts on the listen port only. A
+  rebinding attack re-points the attacker's own domain, so it can't make a
+  browser send that name. If the name can't be read, nothing extra is
+  allowed (see docs/decisions.md);
 - `Origin` and `Sec-Fetch-Site` checks that refuse cross-site requests to
   `/api/*`.
 
 Every request that changes something also needs the session's CSRF token, and
 the session cookie is `SameSite=Strict`. Failed logins are rate-limited per
 address and per account.
+
+## What an auto-updating hotspot trusts
+
+With `podman-auto-update.timer` on, the quadlet pulls whatever
+`ghcr.io/gx1400/ferrospot:main` points to, within a day, and restarts into it
+(decision 94). That image has the modem and host networking, so it decides
+what the station transmits. Today the hotspot trusts:
+
+- the review and CI that every merge to `main` goes through;
+- GitHub's registry account for `gx1400/ferrospot`: the hotspot doesn't yet
+  check who built an image, only that it starts healthy (a failed start rolls
+  back);
+- that `main` works on air: there is no release channel between a merge and
+  every hotspot that follows `main`.
+
+Signed images with a host policy that requires the signature, and a release
+channel that moves only on purpose, are planned (decision 126, #568). Until
+then, pin a digest in a drop-in if you don't want a hotspot to follow `main`.
 
 ## Design rules
 

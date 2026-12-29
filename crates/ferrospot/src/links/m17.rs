@@ -1,22 +1,44 @@
-//! M17 link control (#273, decision 78): m17-gateway has no command topic
-//! (#280), so linking sets `[m17] reflector` and `module` in the config and
-//! m17-gateway restarts with it once no call is on air (the restart gate,
-//! #179): [`How::Restart`], "applies after a short restart".
+//! M17 link control (#273, decision 78).
+//!
+//! - **Live** ([`How::Live`], #819): while m17-gateway's control service
+//!   (FerroSpot's patch 0002) answers on the socket the rendered INI names,
+//!   a change goes to it ([`control`]): no restart, the modem stays open,
+//!   and m17-gateway itself holds the change until no call is on air. Once
+//!   it has taken the change, it is saved as the startup link too (`[m17]
+//!   reflector` and `module`, [`crate::apply::apply_m17_live_link`]) without
+//!   restarting m17-gateway, so it is kept when the hotspot restarts.
+//! - **Restart** ([`How::Restart`], the fallback): linking sets `[m17]
+//!   reflector` and `module` in the config and m17-gateway restarts with it
+//!   once no call is on air (the restart gate, #179).
 //!
 //! The target is `<reflector> <module>` as m17-gateway's `/INFO` says it,
 //! e.g. `M17-M17 C`: a reflector from `M17Hosts.txt` and a module `A`-`Z`.
-//! Unlinking clears both, so the hotspot runs RF only. The result arrives as
-//! m17-gateway's own `link` messages in the feed (#275).
+//! Unlinking leaves the hotspot RF only. The result arrives as m17-gateway's
+//! own `link` messages in the feed (#275; reason `remote` for a live change).
+
+use std::path::PathBuf;
 
 use axum::http::StatusCode;
-use ferrospot_config::m17::{self, M17_HOSTS_FILE};
+use ferrospot_config::dstar_hosts::REFLECTORS_FILE;
+use ferrospot_config::m17::{self, M17_GATEWAY_INI, M17_HOSTS_FILE, M17Reflector};
 use ferrospot_config::model::Config;
+use ferrospot_config::own_hosts::{m17_hosts, parse_m17};
+use ferrospot_config::targets;
 use serde_json::{Value, json};
 
-use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal};
+use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then};
 use crate::feed::Snapshot;
 
+pub(super) mod control;
+
 pub struct M17;
+
+/// m17-gateway's control socket, when the rendered INI turns the service on
+/// and it answers: the live path. `None` is the restart path.
+fn live(ctx: &Context<'_>) -> Option<PathBuf> {
+    let ini = std::fs::read_to_string(ctx.paths.rendered_dir.join(M17_GATEWAY_INI)).ok()?;
+    control::socket_in(&ini).filter(|s| control::answers(s))
+}
 
 /// The snapshot field the M17 feed (#275) keeps m17-gateway's link in.
 const STATE_FIELD: &str = "m17_gateway";
@@ -34,20 +56,34 @@ impl Provider for M17 {
         m17::enabled(config)
     }
 
+    fn holds_until_idle(&self) -> bool {
+        // m17-gateway waits for the channel to be clear itself, and the
+        // restart path waits for the call to end (#179): a change never
+        // cuts a call off.
+        true
+    }
+
     fn capabilities(&self, ctx: &Context<'_>) -> Capabilities {
-        let reflectors: Vec<String> = hosts(ctx)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
+        let (reflectors, own) = listed(
+            parse_m17(&ctx.config.hostfiles.own.m17).unwrap_or_default(),
+            downloaded(ctx).as_deref().map(m17::parse_hosts),
+        );
+        // Your own entries carry addresses, which a viewer's answer never
+        // holds (decision 98); a viewer has no picker to tag anyway.
+        let own = if ctx.viewer { Vec::new() } else { own };
         Capabilities {
-            how: How::Restart,
+            how: if live(ctx).is_some() {
+                How::Live
+            } else {
+                How::Restart
+            },
             reason: None,
             actions: vec![Action::Link, Action::Unlink],
             targets: json!({
                 "kind": "m17-reflectors",
                 "format": "<reflector> <module>",
                 "reflectors": reflectors,
+                "own": own,
                 "modules": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
                 "current": {
                     "reflector": ctx.config.m17.reflector,
@@ -76,18 +112,79 @@ impl Provider for M17 {
             // A link is already the config's reflector: nothing more to keep.
             Action::Keep => return Err(Refusal::no_keep(self.call_mode())),
         };
+        // The startup link with the change in it: the restart path applies
+        // it. The live path saves it once m17-gateway has taken the change,
+        // made again then from the config on disk (`keep`); this one checks
+        // that the file can be changed at all.
         let toml = m17::with_link(
             ctx.config_text,
             link.as_ref().map(|(r, m)| (r.as_str(), m.as_str())),
         )
         .ok_or_else(Refusal::settings_file)?;
+        if let Some(socket) = live(ctx) {
+            let saved = link.clone();
+            let keep: super::Keep = std::sync::Arc::new(move |text: &str| {
+                m17::with_link(text, saved.as_ref().map(|(r, m)| (r.as_str(), m.as_str())))
+            });
+            let what = link.as_ref().map_or_else(
+                || "unlink, live when idle".to_owned(),
+                |(r, m)| format!("link to {r} {m}, live when idle"),
+            );
+            return Ok(Plan::Call {
+                what,
+                call: Box::new(move || {
+                    match &link {
+                        Some((r, m)) => control::link(&socket, r, m)?,
+                        None => control::unlink(&socket)?,
+                    }
+                    // The result comes as m17-gateway's `link` message.
+                    let then: Then = Box::new(|_| {});
+                    Ok(then)
+                }),
+                keep: Some(keep),
+            });
+        }
         Ok(Plan::Config { toml })
     }
 }
 
-fn hosts(ctx: &Context<'_>) -> Option<Vec<m17::M17Reflector>> {
-    let text = std::fs::read_to_string(ctx.paths.hostfiles_dir.join(M17_HOSTS_FILE)).ok()?;
-    Some(m17::parse_hosts(&text))
+/// The downloaded `M17Hosts.txt`, once the hotspot has it.
+fn downloaded(ctx: &Context<'_>) -> Option<String> {
+    std::fs::read_to_string(ctx.paths.hostfiles_dir.join(M17_HOSTS_FILE)).ok()
+}
+
+fn hosts(ctx: &Context<'_>) -> Option<Vec<M17Reflector>> {
+    // Your own reflectors (#740) can be linked with no downloaded list.
+    m17_hosts(&ctx.config.hostfiles.own.m17, downloaded(ctx).as_deref())
+}
+
+/// What the picker lists (#740): the names, and which of them are yours
+/// (`own`: the name, your address, and whether it `replaces` a downloaded
+/// entry). The downloaded list keeps its order; a reflector only you have
+/// goes where its name sorts, so yours aren't a group at the top.
+fn listed(
+    mut own: Vec<M17Reflector>,
+    downloaded: Option<Vec<M17Reflector>>,
+) -> (Vec<String>, Vec<Value>) {
+    let mut names: Vec<String> = downloaded
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    own.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut tagged = Vec::with_capacity(own.len());
+    for r in own {
+        let replaces = names.contains(&r.name);
+        if !replaces {
+            let at = names
+                .iter()
+                .position(|n| *n > r.name)
+                .unwrap_or(names.len());
+            names.insert(at, r.name.clone());
+        }
+        tagged.push(json!({ "name": r.name, "address": r.address, "replaces": replaces }));
+    }
+    (names, tagged)
 }
 
 /// `<reflector> <module>` checked against the reflector list.
@@ -116,5 +213,36 @@ fn target(ctx: &Context<'_>, target: &str) -> Result<(String, String), Refusal> 
             "{reflector} isn't in the M17 reflector list. Choose a reflector from the list."
         )));
     }
+    // A module the reflector doesn't have would drop the link and leave the
+    // hotspot unlinked (#819): refused before anything is sent.
+    if let Some(letters) = listed_modules(ctx, &reflector)
+        && !letters.contains(&module)
+    {
+        return Err(Refusal::target(format!(
+            "{reflector} has no module {module}; it lists {}. Nothing was changed: choose one of its modules.",
+            letters.join(", ")
+        )));
+    }
     Ok((reflector, module))
+}
+
+/// The modules `reflectors.json` lists for `reflector`, if it lists any.
+/// `None` (nothing to check against) without the file, for a reflector it
+/// doesn't have or names no modules for, and for one of your own entries,
+/// which may point somewhere else.
+fn listed_modules(ctx: &Context<'_>, reflector: &str) -> Option<Vec<String>> {
+    let own = parse_m17(&ctx.config.hostfiles.own.m17).unwrap_or_default();
+    if own.iter().any(|r| r.name == reflector) {
+        return None;
+    }
+    let text = std::fs::read_to_string(ctx.paths.hostfiles_dir.join(REFLECTORS_FILE)).ok()?;
+    let listed = targets::m17(&text).ok()?;
+    let letters: Vec<String> = listed
+        .into_iter()
+        .find(|t| t.name == reflector)?
+        .modules
+        .iter()
+        .map(|m| m.letter.to_string())
+        .collect();
+    (!letters.is_empty()).then_some(letters)
 }

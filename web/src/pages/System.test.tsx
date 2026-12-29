@@ -40,6 +40,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   clearQueries()
@@ -84,7 +85,7 @@ describe('System page', () => {
   it('shows the versions from the About API', async () => {
     render(<System />)
     const versions = card('Versions')
-    expect(await within(versions).findByText('0.1.0 (0123456)')).toBeInTheDocument()
+    expect(await within(versions).findByText('0.1.0-dev.42 (0123456)')).toBeInTheDocument()
     expect(versions).toHaveTextContent('main · arm64')
     expect(versions).toHaveTextContent('2026')
     expect(versions).toHaveTextContent('MMDVM-Host0123456')
@@ -102,6 +103,8 @@ describe('System page', () => {
   })
 
   it('shows each host file with its source, entries, age and state', async () => {
+    // One clock for the page and the report, so "3 h" can't come out a second short (#836).
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 27, 12, 0, 0, 500), toFake: ['Date'] })
     render(<System />)
     const files = card('Host files')
     const ids = await within(files).findByTestId('system-hostfile-dmr_ids')

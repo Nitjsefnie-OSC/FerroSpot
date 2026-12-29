@@ -9,7 +9,7 @@
 import { useEffect, useRef } from 'react'
 import { isBrandMeister } from '../dashboard/tiles.ts'
 import { useSearch } from '../location.ts'
-import { linkedField, linkedNetwork, linkedSlot } from './loginLink.ts'
+import { linkedField, linkedNetwork, linkedSection, linkedSlot } from './loginLink.ts'
 import { PLACEHOLDER } from './model.ts'
 import type { Key } from './pages.ts'
 import { pathText } from './schema.ts'
@@ -89,7 +89,8 @@ export function useLoginFocus(e: Editor): void {
     return () => clearTimeout(timer)
   }, [i, name, slot])
   // A link that names a field (`?focus=station.dmr_id`, a network's *Edit
-  // DMR ID*, #622): that field, once per link, with the draft kept.
+  // DMR ID*, #622; `?focus=dmr.networks[0].api_key`, #508): that field, once
+  // per link, with the draft kept.
   const focus = ready ? linkedField(search) : undefined
   const focused = useRef<string>(undefined)
   useEffect(() => {
@@ -99,8 +100,26 @@ export function useLoginFocus(e: Editor): void {
       focused.current = focus
       const field = document.querySelector<HTMLElement>(`[data-path="${CSS.escape(focus)}"]`)
       field?.scrollIntoView?.({ block: 'center' })
-      field?.querySelector<HTMLElement>('input, select')?.focus({ preventScroll: true })
+      // A stored secret has no box: its first button (*Change*), not the (i).
+      const target = field?.querySelector<HTMLElement>('input, select') ?? field?.querySelector<HTMLElement>('.cfg-secret button')
+      target?.focus({ preventScroll: true })
     })
     return () => clearTimeout(timer)
   }, [focus])
+  // A link that names a section (`?section=calibration`, a poor parrot
+  // call, #447): its heading, once per link.
+  const section = ready ? linkedSection(search) : undefined
+  const shown = useRef<string>(undefined)
+  useEffect(() => {
+    if (section === undefined) shown.current = undefined
+    if (section === undefined || shown.current === section) return
+    const timer = setTimeout(() => {
+      const heading = document.querySelector<HTMLElement>(`[data-anchor="${CSS.escape(section)}"]`)
+      if (!heading) return
+      shown.current = section
+      heading.scrollIntoView?.({ block: 'start' })
+      heading.focus({ preventScroll: true })
+    })
+    return () => clearTimeout(timer)
+  }, [section])
 }

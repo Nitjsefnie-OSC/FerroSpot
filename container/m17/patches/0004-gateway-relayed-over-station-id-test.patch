@@ -1,0 +1,242 @@
+gateway: test that relayed reflector overs carry the station callsign
+
+FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
+(v0.12.3), applied after 0003; see container/m17/README.md. Apply with:
+patch -p1 --fuzz=0
+
+Test only: it adds cmd/m17-gateway/stationid_test.go and changes no shipped
+code. It checks upstream's own behaviour in gateway.go TransmitVoiceStream: a
+relayed reflector over goes to the modem with the hotspot's callsign as LSF
+source and the caller and the reflector in META as extended callsign data
+(M17 spec 3.1.1). A linked hotspot's station ID rests on that rewrite, so the
+build fails if a pin bump or another patch loses it. FerroSpot #849.
+
+diff --git a/cmd/m17-gateway/stationid_test.go b/cmd/m17-gateway/stationid_test.go
+new file mode 100644
+index 0000000..66ef750
+--- /dev/null
++++ b/cmd/m17-gateway/stationid_test.go
+@@ -0,0 +1,223 @@
++package main
++
++import (
++	"net"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/jancona/m17"
++	"github.com/jancona/m17/inet"
++)
++
++// FerroSpot #849: a hotspot linked to a reflector transmits every relayed
++// over with its own callsign as the LSF source, and the caller and the
++// reflector in META as extended callsign data (M17 spec 3.1.1). The
++// station ID of a linked M17 hotspot rests on this rewrite, so these tests
++// fail the build if a pin bump or a patch loses it.
++
++// lsfRecordingModem keeps a copy of the LSF of every voice frame it is
++// asked to transmit.
++type lsfRecordingModem struct {
++	recordingModem
++	lmu  sync.Mutex
++	lsfs []m17.LSF
++}
++
++func (m *lsfRecordingModem) TransmitVoiceStream(sd m17.StreamDatagram) error {
++	m.lmu.Lock()
++	m.lsfs = append(m.lsfs, *sd.LSF)
++	m.lmu.Unlock()
++	return m.recordingModem.TransmitVoiceStream(sd)
++}
++
++func (m *lsfRecordingModem) sentLSFs() []m17.LSF {
++	m.lmu.Lock()
++	defer m.lmu.Unlock()
++	return append([]m17.LSF(nil), m.lsfs...)
++}
++
++// stationGateway is a gateway with the station callsign set and a modem
++// that records the LSF of each transmitted voice frame.
++func stationGateway(t *testing.T, station string) (*Gateway, *lsfRecordingModem) {
++	t.Helper()
++	m := &lsfRecordingModem{}
++	g := &Gateway{modem: m, state: Idle, callsign: station,
++		rxHoldoff: 50 * time.Millisecond, packetGap: 10 * time.Millisecond,
++		packetQueue: make(chan func() error, packetQueueLen)}
++	cs, err := m17.EncodeCallsign(station)
++	if err != nil {
++		t.Fatal(err)
++	}
++	g.encodedCallsign = *cs
++	go g.sendPackets()
++	t.Cleanup(func() { close(g.packetQueue) })
++	return g, m
++}
++
++func trimmed(c *m17.EncodedCallsign) string {
++	if c == nil {
++		return "<nil>"
++	}
++	return strings.TrimSpace(c.Callsign())
++}
++
++// checkStationLSF checks one transmitted LSF: source = the station, the
++// destination as the caller sent it, ECD = caller + reflector, valid CRC.
++func checkStationLSF(t *testing.T, i int, got m17.LSF, station, caller, dst, reflector string) {
++	t.Helper()
++	if s := trimmed(&got.Src); s != station {
++		t.Errorf("frame %d: LSF source %q, want the station callsign %q", i, s, station)
++	}
++	if d := trimmed(&got.Dst); d != dst {
++		t.Errorf("frame %d: LSF destination %q, want %q", i, d, dst)
++	}
++	ecd := got.ECD()
++	if ecd == nil {
++		t.Errorf("frame %d: META is not extended callsign data (type %02x%02x)", i, got.Type[0], got.Type[1])
++		return
++	}
++	if c := trimmed(ecd.Callsign1); c != caller {
++		t.Errorf("frame %d: ECD callsign 1 %q, want the caller %q", i, c, caller)
++	}
++	if r := trimmed(ecd.Callsign2); r != reflector {
++		t.Errorf("frame %d: ECD callsign 2 %q, want the reflector %q", i, r, reflector)
++	}
++	check := got
++	check.CalcCRC()
++	if check.CRC != got.CRC {
++		t.Errorf("frame %d: LSF CRC %x, want %x", i, got.CRC, check.CRC)
++	}
++}
++
++// TestRelayedOverCarriesStationID: back-to-back overs from two callers on a
++// busy reflector, received over UDP by the real reflector client, all go to
++// the modem with the station as source and the caller in ECD, including an
++// over whose META carried GNSS data.
++func TestRelayedOverCarriesStationID(t *testing.T) {
++	const station, reflector = "NZ0P", "M17-KCW A"
++	g, m := stationGateway(t, station)
++
++	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { conn.Close() })
++	linked := make(chan *net.UDPAddr, 1)
++	go func() {
++		buf := make([]byte, 1024)
++		for {
++			l, from, err := conn.ReadFromUDP(buf)
++			if err != nil {
++				return
++			}
++			if l >= 4 && string(buf[:4]) == m17.MagicCONN {
++				conn.WriteToUDP([]byte(m17.MagicACKN), from)
++				select {
++				case linked <- from:
++				default:
++				}
++			}
++		}
++	}()
++
++	c, err := inet.NewClient("M17-KCW", "127.0.0.1", uint(conn.LocalAddr().(*net.UDPAddr).Port), "A",
++		g.callsign, nil, g.queuePacket, g.TransmitVoiceStream)
++	if err != nil {
++		t.Fatal(err)
++	}
++	g.inetClient.Store(c)
++	if err := c.Connect(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	var client *net.UDPAddr
++	select {
++	case client = <-linked:
++	case <-time.After(5 * time.Second):
++		t.Fatal("the client never sent CONN")
++	}
++
++	type over struct {
++		caller, dst string
++		id          uint16
++		gnss        bool
++	}
++	overs := []over{{"W1AW D", "@ALL", 0x1001, true}, {"KC0XYZ", "@ALL", 0x1002, false}}
++	const frames = 6
++	for _, o := range overs {
++		lsf, err := m17.NewLSF(o.dst, o.caller, m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if o.gnss {
++			lsf.Type[1] |= 0x1 << 5 // META is GNSS data
++			copy(lsf.Meta[:], []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
++			lsf.CalcCRC()
++		}
++		for fn := range uint16(frames) {
++			if fn == frames-1 {
++				fn |= 0x8000
++			}
++			l := lsf
++			sd := m17.NewStreamDatagram(o.id, fn, &l, make([]byte, 16))
++			if _, err := conn.WriteToUDP(sd.ToBytes(), client); err != nil {
++				t.Fatal(err)
++			}
++			time.Sleep(2 * time.Millisecond)
++		}
++	}
++
++	want := len(overs) * frames
++	deadline := time.Now().Add(5 * time.Second)
++	for len(m.sentLSFs()) < want && time.Now().Before(deadline) {
++		time.Sleep(5 * time.Millisecond)
++	}
++	got := m.sentLSFs()
++	if len(got) != want {
++		t.Fatalf("%d voice frames transmitted, want %d", len(got), want)
++	}
++	for i, l := range got {
++		o := overs[i/frames]
++		checkStationLSF(t, i, l, station, o.caller, o.dst, reflector)
++	}
++}
++
++// TestJoinedOverCarriesStationID: reflector voice held back for local RF
++// and joined mid-stream goes out with the station as source as well.
++func TestJoinedOverCarriesStationID(t *testing.T) {
++	const station = "NZ0P"
++	g, m := stationGateway(t, station)
++	c, err := inet.NewClient("M17-KCW", "127.0.0.1", 17000, "A", station, nil, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	g.inetClient.Store(c)
++	lsf, err := m17.NewLSF("@ALL", "W2JJT C", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	send := func(fn uint16) {
++		l := lsf
++		if err := g.TransmitVoiceStream(m17.NewStreamDatagram(0x2002, fn, &l, make([]byte, 16))); err != nil {
++			t.Fatal(err)
++		}
++	}
++	g.rxHeard() // a local radio is transmitting
++	send(0)
++	send(1)
++	if n := len(m.sentLSFs()); n != 0 {
++		t.Fatalf("%d frames transmitted over local RF", n)
++	}
++	time.Sleep(2 * g.rxHoldoff)
++	send(2)
++	send(3 | 0x8000)
++	got := m.sentLSFs()
++	if len(got) != 2 {
++		t.Fatalf("%d frames transmitted after the join, want 2", len(got))
++	}
++	for i, l := range got {
++		checkStationLSF(t, i, l, station, "W2JJT C", "@ALL", "M17-KCW A")
++	}
++}

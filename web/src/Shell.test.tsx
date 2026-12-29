@@ -10,6 +10,7 @@ import { resetAuth } from './auth/session.ts'
 import Link from './Link.tsx'
 import { navigate, replace, usePathname } from './location.ts'
 import { ROUTES, SECTIONS } from './routes.ts'
+import { markScroll } from './railScroll.ts'
 import { setRestartWaits, setServiceActivity } from './serviceActivity.ts'
 import Sidebar, { ThemeToggle } from './Sidebar.tsx'
 import { loadCollapsed, saveCollapsed, SIDEBAR_KEY } from './sidebarPrefs.ts'
@@ -51,7 +52,8 @@ describe('routing', () => {
   // (settings/Settings.test.tsx, Security.test.tsx), System
   // (System.test.tsx), System → Logs (Logs.test.tsx) and the setup
   // (setup/Setup.test.tsx). Activity has no line under its h1 (#575;
-  // Activity.test.tsx).
+  // Activity.test.tsx). The simple view (#36) loads lazily too, with a
+  // hidden heading (Simple.test.tsx).
   const PLAIN = ROUTES.filter(
     (r) =>
       ![
@@ -64,6 +66,7 @@ describe('routing', () => {
         'system-logs',
         'networks',
         'setup',
+        'simple',
       ].includes(r.id) && !r.id.startsWith('settings-'),
   )
   it.each(PLAIN)('renders $path with its heading and title', (route) => {
@@ -142,14 +145,14 @@ describe('landmarks and keyboard', () => {
     }
   })
 
-  it('shows the kiosk view without navigation or status bar, with a way back', () => {
+  it('shows the kiosk view without navigation, status bar or links (#36)', () => {
     go('/simple')
     render(<App />)
     expect(screen.queryByRole('banner')).toBeNull()
     expect(screen.queryByRole('navigation')).toBeNull()
     expect(screen.queryByText('Skip to content')).toBeNull()
     expect(screen.getByRole('main')).toHaveAttribute('data-kiosk', 'true')
-    expect(screen.getByRole('link', { name: 'Back to the dashboard' })).toHaveAttribute('href', '/')
+    expect(screen.queryByRole('link')).toBeNull()
     // No palette on the kiosk view.
     fireEvent.keyDown(document, { key: 'k', ctrlKey: true })
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -496,5 +499,43 @@ describe('shell.css (phone first)', () => {
   it('snaps the phone pages and only animates when motion is allowed', () => {
     expect(css).toMatch(/scroll-snap-type: x mandatory;/)
     expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.pager-track \{\s*scroll-behavior: smooth;/)
+  })
+})
+
+describe('the rail on a short screen (#713)', () => {
+  it('scrolls only while its items are taller than it', () => {
+    const rail = document.createElement('aside')
+    let scroll = 513
+    vi.spyOn(rail, 'scrollHeight', 'get').mockImplementation(() => scroll)
+    vi.spyOn(rail, 'clientHeight', 'get').mockReturnValue(390)
+    markScroll(rail)
+    expect(rail).toHaveAttribute('data-scroll')
+    markScroll(rail)
+    expect(rail).toHaveAttribute('data-scroll')
+    scroll = 391
+    markScroll(rail)
+    expect(rail).not.toHaveAttribute('data-scroll')
+  })
+
+  it('watches its size and its parts', () => {
+    const observed: Element[] = []
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          cb()
+        }
+        observe(el: Element) {
+          observed.push(el)
+        }
+        disconnect = disconnect
+      },
+    )
+    const { container, unmount } = render(<Sidebar />)
+    const rail = container.querySelector('.sidebar')!
+    expect(observed).toEqual([rail, ...rail.children])
+    unmount()
+    expect(disconnect).toHaveBeenCalled()
   })
 })

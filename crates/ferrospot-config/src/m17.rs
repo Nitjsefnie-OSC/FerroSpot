@@ -1,13 +1,16 @@
 //! M17 through m17-gateway (jancona/m17, decision 51, #273): the `[m17]` and
 //! `[modem] kind = "sx1255"` checks, the `m17-gateway.ini` renderer and the
-//! reflector list it links from (`M17Hosts.txt`).
+//! reflector list it links from (`M17Hosts.txt`). On an MMDVM modem M17 runs
+//! on its own, with m17-gateway owning the modem ([`mmdvm`], #838).
 //!
 //! Key names and ranges follow m17-gateway's configuration reference
 //! (`docs/m17-gateway-configuration.md` in the pinned upstream).
-//! m17-gateway has no command topic (#280), so the reflector and module are
-//! config settings: changing them re-renders this file and restarts the
-//! gateway when idle.
+//! The reflector and module are the startup link: changing them re-renders
+//! this file and restarts the gateway when idle. A live change goes through
+//! m17-gateway's control service (`[Control]`, decision 135) and is then
+//! saved here too, without the restart.
 
+use crate::hosts::StartupCheck;
 use crate::ini::{Ini, IniError};
 use crate::model::{Config, Display, Modem, NEXTION_PORT_MODEM, Sx1255};
 use crate::render::Runtime;
@@ -25,6 +28,10 @@ pub const M17_HOSTS_FILE: &str = "M17Hosts.txt";
 /// pinned upstream. The directory must exist, or the gateway won't start.
 pub const M17_AUDIO_DIR: &str = "/usr/local/share/m17-gateway/audio";
 
+/// m17-gateway's control socket (FerroSpot's patch 0002, #819), where
+/// FerroSpot links and unlinks without restarting it.
+pub const M17_CONTROL_SOCKET: &str = "/run/m17-gateway/control.sock";
+
 /// The SX1255's range (its datasheet), which m17-gateway enforces too.
 pub const SX1255_MIN_HZ: u64 = 400_000_000;
 /// See [`SX1255_MIN_HZ`].
@@ -36,10 +43,24 @@ const MAX_NAME: usize = 16;
 const MAX_CALLSIGN: usize = 9;
 const MAX_DEVICE: usize = 256;
 
-/// Whether this config runs m17-gateway.
+pub mod mmdvm;
+
+/// Whether this config runs m17-gateway: M17 on the SX1255, or on an MMDVM
+/// modem, where it runs on its own ([`mmdvm`], #838).
 #[must_use]
 pub fn enabled(config: &Config) -> bool {
-    config.m17.enabled && matches!(config.modem, Modem::Sx1255(_))
+    config.m17.enabled && matches!(config.modem, Modem::Sx1255(_) | Modem::Serial { .. })
+}
+
+/// The s6 service that owns the radio: `m17-gateway` while it runs, else
+/// `mmdvm-host`. Exactly one of them is configured at a time.
+#[must_use]
+pub fn modem_owner(config: &Config) -> &'static str {
+    if enabled(config) {
+        "m17-gateway"
+    } else {
+        "mmdvm-host"
+    }
 }
 
 /// The callsign m17-gateway uses: `[m17] callsign`, else the station's.
@@ -144,12 +165,13 @@ pub(crate) fn validate(config: &Config, errors: &mut Vec<ValidationError>) {
         }
     }
     let m17 = &config.m17;
-    if m17.enabled && !sx1255 {
+    if m17.enabled && !sx1255 && !matches!(config.modem, Modem::Serial { .. }) {
         errors.push(ValidationError::new(
             "m17.enabled",
-            "needs [modem] kind = \"sx1255\": M17 runs on the SX1255 radio only so far",
+            "needs a radio: [modem] kind = \"serial\" (an MMDVM modem) or \"sx1255\"",
         ));
     }
+    mmdvm::validate(config, errors);
     if m17.callsign.as_deref().is_some_and(|c| !is_m17_callsign(c)) {
         errors.push(ValidationError::new(
             "m17.callsign",
@@ -242,10 +264,7 @@ fn validate_radio(radio: &Sx1255, errors: &mut Vec<ValidationError>) {
 /// Render `m17-gateway.ini`, or `None` when the config doesn't run M17.
 /// The config must already be validated.
 pub fn m17_gateway_ini(config: &Config, rt: &Runtime) -> Result<Option<String>, IniError> {
-    let Modem::Sx1255(radio) = &config.modem else {
-        return Ok(None);
-    };
-    if !config.m17.enabled {
+    if !enabled(config) {
         return Ok(None);
     }
     let m17 = &config.m17;
@@ -253,20 +272,44 @@ pub fn m17_gateway_ini(config: &Config, rt: &Runtime) -> Result<Option<String>, 
     ini.section("General")
         .set("Callsign", callsign(config))
         .set("AudioDir", M17_AUDIO_DIR);
-    ini.section("Radio")
-        .set("RXFrequency", config.rf.rx_frequency_hz)
-        .set("TXFrequency", config.rf.tx_frequency_hz)
-        .set("FrequencyCorr", radio.frequency_correction_hz)
-        .set("Duplex", config.station.duplex);
+    match &config.modem {
+        Modem::Sx1255(radio) => {
+            ini.section("Radio")
+                .set("RXFrequency", config.rf.rx_frequency_hz)
+                .set("TXFrequency", config.rf.tx_frequency_hz)
+                .set("FrequencyCorr", radio.frequency_correction_hz)
+                .set("Duplex", config.station.duplex);
+        }
+        _ => mmdvm::radio_section(config, &mut ini),
+    }
     // `Name` empty runs RF only, with no network.
-    ini.section("Reflector")
+    let reflector = ini.section("Reflector");
+    reflector
         .set("Name", m17.reflector.as_deref().unwrap_or(""))
         .set("Module", m17.module.as_deref().unwrap_or(""))
         .set("AnnounceLinks", m17.announce_links)
         .set("HostFile", format!("{}/{M17_HOSTS_FILE}", rt.hostfiles_dir));
+    // Your own reflectors (#740), looked up before `HostFile`. Only named
+    // when the file is rendered: m17-gateway won't start without it.
+    if crate::own_hosts::m17_own_hosts_file(config).is_some() {
+        let own = crate::own_hosts::M17_OWN_HOSTS_FILE;
+        reflector.set("OverrideHostFile", format!("{}/{own}", rt.rendered_dir));
+    }
     // Standard error goes to the s6 log; status and log lines to MQTT.
     ini.section("Log").set("Level", "INFO");
     crate::render::m17_mqtt_section(&mut ini, config, rt);
+    // The control service (FerroSpot's patch 0002, #819): link, relink and
+    // unlink without a restart. Every program in the container runs as the
+    // one FerroSpot user, so the socket is that user's alone (0600) and
+    // needs no group. The s6 service creates its directory.
+    ini.section("Control")
+        .set("Enable", true)
+        .set("Socket", &rt.m17_control_socket)
+        .set("Mode", "0600");
+    let Modem::Sx1255(radio) = &config.modem else {
+        mmdvm::modem_section(config, &mut ini);
+        return ini.render().map(Some);
+    };
     let section = ini.section("Modem");
     section
         .set("Type", "sx1255")
@@ -325,6 +368,41 @@ pub fn parse_hosts(text: &str) -> Vec<M17Reflector> {
     out
 }
 
+/// `[m17] reflector` checked against the reflector list (#742), as
+/// [`crate::hosts::check_ysf_startup`] checks `ysf.startup`. m17-gateway
+/// exits at start on a name its host file doesn't list, so a config being
+/// applied with one is refused; one already on disk only warns (NFR-12).
+/// `hosts` is `None` when the list is missing or unreadable: then the name
+/// can't be checked, which is a warning (a first start may come before the
+/// host files).
+#[must_use]
+pub fn check_reflector(config: &Config, hosts: Option<&[M17Reflector]>) -> StartupCheck {
+    let Some(name) = config.m17.reflector.as_deref().filter(|_| enabled(config)) else {
+        return StartupCheck::default();
+    };
+    match hosts {
+        None => StartupCheck {
+            error: None,
+            warning: Some(ValidationError::new(
+                "m17.reflector",
+                format!(
+                    "The M17 reflector {name} can't be checked: the reflector list {M17_HOSTS_FILE} is missing or unreadable."
+                ),
+            )),
+        },
+        Some(list) if list.iter().any(|r| r.name == name) => StartupCheck::default(),
+        Some(_) => StartupCheck {
+            error: Some(ValidationError::new(
+                "m17.reflector",
+                format!(
+                    "{name} isn't in the M17 reflector list ({M17_HOSTS_FILE}), so M17 can't link to it. Choose a reflector from the list."
+                ),
+            )),
+            warning: None,
+        },
+    }
+}
+
 /// `text` with `[m17] reflector` and `module` set to `link`, or both removed
 /// for `None` (RF only): what M17 link control applies, since m17-gateway
 /// has no live command (#280). Every other value stays as it is; comments
@@ -348,3 +426,6 @@ pub fn with_link(text: &str, link: Option<(&str, &str)>) -> Option<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mmdvm_tests;
