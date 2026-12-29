@@ -25,6 +25,21 @@ export function talkgroupsPath(name: string, slot: number): string {
   return `/settings/networks?${new URLSearchParams({ [NETWORK_QUERY]: name, [SLOT_QUERY]: String(slot) }).toString()}`
 }
 
+/** The query that names one of a network's fields: `&field=api_key` (#508). */
+export const FIELD_QUERY = 'field'
+
+/** The app path to the BrandMeister API key of the DMR network called
+ * `name`. By name, as the other network links: an index can point at
+ * another network after a reorder. */
+export function apiKeyPath(name: string): string {
+  return `/settings/networks?${new URLSearchParams({ [NETWORK_QUERY]: name, [FIELD_QUERY]: 'api_key' }).toString()}`
+}
+
+/** The network field a query string names, if any. */
+export function linkedNetworkField(search: string): 'api_key' | undefined {
+  return new URLSearchParams(search).get(FIELD_QUERY) === 'api_key' ? 'api_key' : undefined
+}
+
 /** The query that names a field to focus: `?focus=station.dmr_id` (#622). */
 export const FOCUS_QUERY = 'focus'
 
@@ -37,6 +52,21 @@ export function fieldFocusPath(page: string, path: string): string {
 /** The field a query string names, if any. */
 export function linkedField(search: string): string | undefined {
   return new URLSearchParams(search).get(FOCUS_QUERY) || undefined
+}
+
+/** The query that names a section to bring into view: `?section=calibration`
+ * (#447). The section's `anchor` in pages.ts. */
+export const SECTION_QUERY = 'section'
+
+/** The app path to Settings → Radio's *Calibration* section: a parrot call
+ * whose bit error rate is poor (#447). */
+export function calibrationPath(): string {
+  return `/settings/radio?${new URLSearchParams({ [SECTION_QUERY]: 'calibration' }).toString()}`
+}
+
+/** The section a query string names, if any. */
+export function linkedSection(search: string): string | undefined {
+  return new URLSearchParams(search).get(SECTION_QUERY) || undefined
 }
 
 /** The slot (1 or 2) a query string names, if any. */

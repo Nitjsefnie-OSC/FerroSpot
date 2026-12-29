@@ -282,6 +282,41 @@ startup = "US-KCWide"       # <country>-<name> from YSFHosts.json, or an FCS roo
 Every setting and its limits: README, *Configuration*, and the JSON Schema
 at `GET /api/v1/config/schema`.
 
+**Optional: a dashboard layout for a new hotspot.** On a hotspot laid out
+the way you like, use *Edit layout* → *Layout options* → *Export the
+default* (or *Export layout*). Put that file next to the config and name
+it in `[dashboard]`, so everyone who hasn't made their own layout starts
+with it (docs/ux.md, *The default from the config file*):
+
+```toml
+[dashboard]
+default_layout = "/config/layout.json"   # ~/ferrospot/config/layout.json on the host
+disable_user_layouts = false              # true: everyone sees this layout
+```
+
+With `disable_user_layouts = true` the default is enforced: nobody but an
+admin can change the layout, and an admin's edits change the default.
+People's own layouts are kept and come back when it's off again (docs/ux.md,
+*Enforced layout*). Off when not set.
+
+With cloud-init, add the file to `write_files` next to `ferrospot.toml`
+(the path is the host's; the container sees `/config/layout.json`). The
+`chown` below then hands it to the container with the config:
+
+```yaml
+write_files:
+  - path: /home/ferrospot/ferrospot/config/layout.json
+    owner: ferrospot:ferrospot
+    permissions: "0644"
+    defer: true
+    content: |
+      {"kind": "ferrospot-layout", "layout": {"version": 2, "phone": null}}
+```
+
+A file the hotspot can't use doesn't stop it: System health shows
+*Default layout · Not used* with the reason, and the built-in layout is
+used.
+
 Then hand the directories to the container's user. After this, edit the file
 with `podman unshare nano ~/ferrospot/config/ferrospot.toml`:
 
@@ -299,14 +334,16 @@ curl -fsSL -o ~/.config/containers/systemd/ferrospot.container \
 
 Never edit `ferrospot.container` itself: put your settings in a drop-in, so
 a newer copy can replace it unchanged. This one opens the web UI to the LAN.
-`FSP_ALLOWED_HOSTS` lists every address and name you will type in the
-browser (comma-separated, no port needed):
+The Pi's own name works without a setting: `http://hotspot.local:8080` if
+you called it `hotspot` in step 2. `FSP_ALLOWED_HOSTS` lists every other
+address and name you will type in the browser, such as the Pi's IP address
+(comma-separated, no port needed):
 
 ```sh
 cat > ~/.config/containers/systemd/ferrospot.container.d/10-local.conf <<'EOF'
 [Container]
 Environment=FSP_LISTEN=0.0.0.0:8080
-Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.local
+Environment=FSP_ALLOWED_HOSTS=10.0.0.50
 # Only until the admin account exists (step 5):
 Environment=FSP_ALLOW_UNAUTHENTICATED_NETWORK=1
 EOF
@@ -332,6 +369,27 @@ mkdir -p ~/.config/systemd/user/podman-auto-update.timer.d
 printf '[Timer]\nOnCalendar=\nOnCalendar=*-*-* *:20:00\nRandomizedDelaySec=300\n' \
   > ~/.config/systemd/user/podman-auto-update.timer.d/hourly.conf
 ```
+
+#### Only accept images the project signed
+
+The image decides what your station transmits, and auto-update runs
+whatever the tag points to. The project's build signs every image it
+publishes (decision 126). These two files make Podman check that signature
+on every pull for this account (the first start, an update, a pinned tag)
+and refuse an image without it:
+
+```sh
+mkdir -p ~/.config/containers/registries.d
+curl -fsSL -o ~/.config/containers/policy.json \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/policy.json
+curl -fsSL -o ~/.config/containers/registries.d/ferrospot.yaml \
+  https://raw.githubusercontent.com/gx1400/FerroSpot/main/deploy/signing/registries.d/ferrospot.yaml
+podman image trust show   # lists ghcr.io/gx1400/ferrospot as sigstoreSigned
+```
+
+Other images this account pulls are accepted as before. What the files do,
+what a refused update looks like and what happens when the project's key
+changes: [host prep, *Signed images*](host-prep.md#signed-images).
 
 An update restarts the container, which cuts off a call on air. To have
 each run wait for the call to end first (at most 10 minutes; if it goes on
@@ -460,8 +518,15 @@ The dashboard is at `http://<name or address>:8080`. To find the Pi:
 - **Not there at all?** A Zero 2 W takes a minute or two to start. A phone
   on a guest network often can't see other devices: use the main network.
 
-**Allow the name or address you type.** FerroSpot only answers to the names
-and addresses in `FSP_ALLOWED_HOSTS`. Any other one gets a page that says
+**The Pi's own name works as it is.** FerroSpot answers to the Pi's host
+name and to that name with `.local` after it (`hotspot` and
+`hotspot.local`), on its own port, without a setting. It reads the name when
+it starts, so after renaming the Pi, restart FerroSpot.
+
+**Allow any other name or address you type.** For anything else, such as the
+Pi's IP address or a name your router gives it (`hotspot.lan`), FerroSpot
+only answers to the names and addresses in `FSP_ALLOWED_HOSTS`. Any other
+one gets a page that says
 *FerroSpot doesn't answer to this address yet*, with the name it got and the
 line to add. Put every name and address you use in your drop-in, separated
 by commas, without a port. Only add a name or address you use for this
@@ -470,12 +535,12 @@ the page shows, don't add it.
 
 ```sh
 sudo -iu ferrospot nano .config/containers/systemd/ferrospot.container.d/10-local.conf
-# Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.local
+# Environment=FSP_ALLOWED_HOSTS=10.0.0.50,hotspot.lan
 sudo systemctl --machine=ferrospot@.host --user daemon-reload
 sudo systemctl --machine=ferrospot@.host --user restart ferrospot
 ```
 
-With compose it is `FSP_ALLOWED_HOSTS: 10.0.0.50,hotspot.local` under
+With compose it is `FSP_ALLOWED_HOSTS: 10.0.0.50,hotspot.lan` under
 `environment:`, then `podman compose up -d`. The check protects the
 dashboard from DNS rebinding, a trick that lets a web page on another site
 reach devices on your network, so never use `FSP_ALLOWED_HOSTS=*`: it turns
@@ -505,8 +570,9 @@ What a working hotspot looks like on the dashboard
 - [ ] **DMR parrot:** on your radio, a **private call to 9990** on **TS2**,
       colour code as configured. Talk a few seconds, release, and the
       Parrot plays you back. Tested on the Pi 5: BER 0.2 %, 0 % packet loss.
-      The call shows on the dashboard with RSSI and BER; below 1 % BER is
-      good.
+      The call shows on the dashboard with RSSI and BER, and the Networks
+      page says whether the BER is *Good* (below 1 %), *Usable* or *Poor*;
+      for *Poor* it links to the radio's calibration.
 - [ ] **YSF:** key up in DN mode; the dashboard shows your call and the
       reflector's traffic comes back over the air. A YSF parrot test is
       **untested** on the test beds.
@@ -538,8 +604,10 @@ These are the problems hit on the test beds, with their fixes.
 **The browser shows *FerroSpot doesn't answer to this address yet* (403;
 API clients get `unexpected Host header "<host>"; add it to
 FSP_ALLOWED_HOSTS if this is intended`).** The address or name in the
-browser's address bar isn't in `FSP_ALLOWED_HOSTS`. This applies to direct
-access by IP address too. Add it in `10-local.conf`, `daemon-reload` and
+browser's address bar isn't the Pi's own name (`hotspot.local`) and isn't in
+`FSP_ALLOWED_HOSTS`. This applies to direct access by IP address too. If the
+page shows the Pi's own name after you renamed the Pi, restart FerroSpot.
+Otherwise add it in `10-local.conf`, `daemon-reload` and
 restart ([5.1](#51-find-the-hotspot-on-your-network)). Never use
 `FSP_ALLOWED_HOSTS=*`: it turns off the DNS-rebinding check.
 
@@ -638,6 +706,29 @@ Raspberry Pi OS turns the memory cgroup off; add `cgroup_enable=memory` to
 
 ## 8. Updates, backups and going back
 
+**Versions.** FerroSpot follows semantic versions (decision 86). No release
+is tagged yet: until `v0.1.0` every image is a development build from `main`,
+and it says so. *About*, the status sheet and `GET /api/v1/about` show the
+version first and the commit after it, for example *FerroSpot 0.1.0-dev.42
+(fbe8c29)*: build 42 after the last release tag (or after the first commit,
+while there is none) of the coming 0.1.0. A release candidate reads
+*0.1.0-rc.1*, a release *0.1.0*.
+
+Which image tag to follow:
+
+| Tag | What it gets you |
+|---|---|
+| `:main` | Every merge, as it lands: development builds. What the test beds run, and today the only choice. |
+| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. |
+| `:0.1.0`, `:0.1.0-rc.1` | Exactly that release or candidate; never changes. |
+| `:sha-<commit>` | Exactly that build of `main`; never changes. |
+
+To pin a version, or to roll back to one, see *Going back to an earlier
+image* below: put the tag in `90-pin.conf`, for example
+`Image=ghcr.io/gx1400/ferrospot:0.1.0` once that release exists. A 0.x MINOR
+step (0.1 to 0.2) may need you to change your config, and its release notes
+say how; a PATCH step never does.
+
 **Updates.** With steps 4.3 and 4.4 the hotspot checks hourly for a new
 `ghcr.io/gx1400/ferrospot:main` and restarts with it. The few updates that
 change how an existing install behaves are listed in the
@@ -694,6 +785,7 @@ check: keep the `AutoUpdate=registry` in your drop-in until you replace it
 | Path | What | Secret |
 |---|---|---|
 | `ferrospot/config/ferrospot.toml` (mode 600) | Your configuration | yes: the network passwords |
+| `ferrospot/config/layout.json` | The dashboard's default layout, if `[dashboard] default_layout` names it | no |
 | `ferrospot/data/secrets/` (mode 600 files) | Admin accounts (`accounts.json`) and the internal broker passwords | yes |
 | `ferrospot/data/tls/` | The self-signed HTTPS key, if you use one | yes |
 | `.config/containers/systemd/` | The quadlet and your drop-ins | no |

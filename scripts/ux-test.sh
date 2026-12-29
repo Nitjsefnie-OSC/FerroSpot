@@ -189,6 +189,22 @@ status=0
 	-v "$root/web:/work" -w /work \
 	"$playwright" node node_modules/@playwright/test/cli.js test "$@" || status=$?
 
+# CI asks no real server for the reflector lists (#741): the journey, the one
+# instance without the simulator's config, applies configs that turn the
+# download off (web/e2e/journey.e2e.ts), so its updater never made a request.
+# The network can't be internal: YSFGateway waits for DNS of its startup
+# reflector before it starts.
+refl=/data/hostfiles/reflectors-status.json
+# shellcheck disable=SC2016 # expands inside the container
+case $("$engine" exec "fsp-ux-journey-$id" sh -c 'if [ -e "$1" ]; then cat "$1"; else echo absent; fi' sh "$refl" 2>&1) in
+absent) echo "ok: the journey asked no server for the reflector lists" ;;
+*)
+	echo "FAIL: the journey's reflector updater ran, or $refl can't be checked:" >&2
+	"$engine" exec "fsp-ux-journey-$id" cat "$refl" >&2 || true
+	status=1
+	;;
+esac
+
 if [ "$status" -ne 0 ]; then
 	for n in sim fresh invalid journey proxied nolookup caddy; do
 		echo "--- logs: $n" >&2

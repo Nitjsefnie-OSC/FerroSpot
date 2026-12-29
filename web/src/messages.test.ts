@@ -287,6 +287,19 @@ const ROWS: Row[] = [
       problem: false,
     }),
   ),
+  // The next step is the row's own links (log, choose a reflector; #742).
+  {
+    name: 'service keeps stopping',
+    message: () =>
+      serviceStatus({ name: 'm17-gateway', state: 'backing_off', delaySecs: 64, nextTry: 64_000 }, undefined, 0),
+    problem: false,
+  },
+  {
+    name: 'service waiting for a reflector',
+    message: () =>
+      serviceStatus({ name: 'm17-gateway', state: 'waiting_for_reflector', reflector: 'M17-SEC' }, undefined, 0),
+    problem: false,
+  },
   {
     name: 'service stopped',
     message: () => serviceStatus({ name: 'mmdvm-host', state: 'stopped' }, undefined, 0),
@@ -336,6 +349,21 @@ const ROWS: Row[] = [
   { name: 'settings: login on another DMR ID', message: () => ({ text: t('settings.networks.idOtherBase', { id: '1234567' }) }), problem: true },
   { name: 'settings: BrandMeister suffix 00', message: () => ({ text: t('settings.networks.idSuffix00') }), problem: true },
   { name: 'settings: repeater ID takes no suffix', message: () => ({ text: t('settings.networks.repeaterNoSuffix') }), problem: false },
+  // The DMR ID fix (#490): a 9-digit DMR ID, what keeping it does. The two
+  // choices are the next step; a kept backup value leaves nothing to do.
+  ...(
+    [
+      ['typed', t('settings.dmrFix.legendDraft', { value: '123456701' }), t('settings.dmrFix.keepDraft', { value: '123456701' }), true],
+      ['backup', t('settings.dmrFix.legendBackup', { value: '123456701' }), t('settings.dmrFix.keepBackup', { current: '1234567', currentLogin: '123456702', value: '123456701' }), false],
+      ['backup, no DMR ID', t('settings.dmrFix.legendBackup', { value: '123456701' }), t('settings.dmrFix.keepBackupEmpty'), true],
+    ] as const
+  ).map(([what, text, detail, problem]): Row => ({ name: `settings: 9-digit DMR ID (${what})`, message: () => ({ text, detail }), problem })),
+  { name: 'settings: DMR ID fix on air', message: () => ({ text: t('settings.dmrFix.onAir', { network: 'BrandMeister' }) }), problem: false },
+  {
+    name: 'settings: DMR ID fix applied',
+    message: () => ({ text: t('settings.dmrFix.done', { station: '1234567', network: 'BrandMeister', login: '123456701' }) }),
+    problem: false,
+  },
   // GPS (System health): every gpsd connection problem (#284).
   ...(['silent', 'unreachable', 'closed', 'not_gpsd', 'refused'] as const).map(
     (state): Row => ({

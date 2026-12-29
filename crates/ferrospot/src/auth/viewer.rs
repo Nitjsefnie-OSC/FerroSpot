@@ -2,7 +2,9 @@
 //! dashboard, without what only the owner should see.
 //!
 //! The status snapshot keeps calls, modes, frequencies, network names and
-//! their login states, but loses where things are: the modem's device path,
+//! their login states, but loses the HAT ID EEPROM's `uuid` (#751, one
+//! board's own id; the product and vendor stay) and where things are: the
+//! modem's device path,
 //! bus, SPI device or UDP port and address, and each DMR network's master
 //! address and port (a private master's LAN address, for instance), and the
 //! check of the station's IDs against `RadioID` (#441), which says which
@@ -15,7 +17,9 @@
 //!
 //! `health` keeps `under_voltage` (#443): it tells only that the hotspot is a
 //! Raspberry Pi whose supply dipped, nothing about where it is or how it is
-//! set up, and a visitor told the hotspot is flaky deserves the reason.
+//! set up, and a visitor told the hotspot is flaky deserves the reason. Its
+//! `default_layout` (#426 part B6b) keeps the reason a configured layout
+//! file isn't used, and loses the file's path.
 
 use axum::Extension;
 use serde_json::Value;
@@ -46,6 +50,9 @@ pub fn redact_status(v: &mut Value) {
         remove(modem, "port");
         remove(modem, "address");
     }
+    if let Some(hat) = v.get_mut("hat") {
+        remove(hat, "uuid");
+    }
     if let Some(station) = v.get_mut("station") {
         remove(station, "modem_port");
         remove(station, "radioid");
@@ -62,11 +69,27 @@ pub fn redact_status(v: &mut Value) {
     }
 }
 
-/// The typed stream's `snapshot` data for a viewer: the status and GPS
-/// redacted, without the config status and logs.
+/// System health's `default_layout` (#426 part B6b) for a viewer: the
+/// reason only, not the path inside the container.
+pub fn redact_default_layout(v: &mut Value) {
+    remove(v, "path");
+}
+
+/// A `health` event's or snapshot part's data for a viewer.
+fn redact_health(v: &mut Value) {
+    if let Some(d) = v.get_mut("default_layout") {
+        redact_default_layout(d);
+    }
+}
+
+/// The typed stream's `snapshot` data for a viewer: the status, GPS and
+/// health redacted, without the config status and logs.
 pub fn redact_snapshot(v: &mut Value) {
     if let Some(status) = v.get_mut("status") {
         redact_status(status);
+    }
+    if let Some(health) = v.get_mut("health") {
+        redact_health(health);
     }
     if let Some(gps) = v.get_mut("gps") {
         crate::gps::redact(gps);
@@ -91,11 +114,15 @@ pub fn event_data(kind: Kind, data: &str) -> Option<String> {
     if kind == Kind::Gps {
         return Some(crate::gps::viewer_data(data));
     }
-    if kind != Kind::Modem {
+    if !matches!(kind, Kind::Modem | Kind::Health) {
         return Some(data.to_owned());
     }
     let mut v: Value = serde_json::from_str(data).unwrap_or_default();
-    redact_status(&mut v);
+    if kind == Kind::Health {
+        redact_health(&mut v);
+    } else {
+        redact_status(&mut v);
+    }
     Some(v.to_string())
 }
 
@@ -155,15 +182,23 @@ mod tests {
         // m17-gateway's link names a reflector and module, never an address
         // or port (#275), so a viewer sees it whole, as YSFGateway's.
         let link = json!({ "action": "linking", "reason": "established", "reflector": "M17-M17", "module": "C", "since": "t" });
+        // The HAT ID EEPROM (#751) keeps the board and loses its UUID.
+        let board = json!({ "product": "SX1255 HAT rev A", "product_id": "0x1255", "vendor": "M17 Foundation" });
+        let mut hat = board.clone();
+        hat["uuid"] = json!("00000000-0000-4000-8000-000000001255");
         let mut v = json!({
             "modem": { "firmware": "SX1255", "connection": "spi", "port": "/dev/spidev0.0" },
+            "hat": hat,
             "m17_gateway": link,
         });
         redact_status(&mut v);
         assert_eq!(
             v,
-            json!({ "modem": { "firmware": "SX1255", "connection": "spi" }, "m17_gateway": link })
+            json!({ "modem": { "firmware": "SX1255", "connection": "spi" }, "hat": board, "m17_gateway": link })
         );
+        let mut odd = json!({ "hat": "x" });
+        redact_status(&mut odd);
+        assert_eq!(odd, json!({ "hat": "x" }));
         let event = json!({ "ysf_link": null, "dmr_networks": {}, "ysf_gateway": null, "m17_gateway": link }).to_string();
         assert_eq!(event_data(Kind::Link, &event), Some(event));
     }
@@ -191,6 +226,17 @@ mod tests {
         assert_eq!(
             event_data(Kind::Health, &health.to_string()),
             Some(health.to_string())
+        );
+        // A default layout file that isn't used (#426 part B6b): the
+        // reason, not the path, in the event and in the snapshot.
+        let bad = json!({ "status": "ok", "default_layout": { "problem": "newer", "path": "/config/x.json" } });
+        let want = json!({ "status": "ok", "default_layout": { "problem": "newer" } }).to_string();
+        assert_eq!(event_data(Kind::Health, &bad.to_string()), Some(want));
+        let snap: Value =
+            serde_json::from_str(&snapshot_data(&json!({ "health": bad }).to_string())).unwrap();
+        assert_eq!(
+            snap["health"]["default_layout"],
+            json!({ "problem": "newer" })
         );
         let modem =
             json!({ "mode": "idle", "modem": status()["modem"], "station": status()["station"] });

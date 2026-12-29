@@ -64,6 +64,10 @@ const ICONS = {
   sliders: ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M2 14h4', 'M10 8h4', 'M18 16h4'],
   // grip-vertical
   grip: [c(9, 5, 1), c(9, 12, 1), c(9, 19, 1), c(15, 5, 1), c(15, 12, 1), c(15, 19, 1)],
+  // Dashboard edit mode (#426). Resize: two strokes across the end corner.
+  resize: ['M21 10 10 21', 'M21 16l-5 5'],
+  // Fit to content: a card's top and bottom edges closing on its content.
+  fit: ['M4 4h16', 'M4 20h16', 'm8 9 4-4 4 4', 'm8 15 4 4 4-4'],
   // chevron-up / chevron-down / chevron-right / chevron-left
   up: ['m18 15-6-6-6 6'],
   down: ['m6 9 6 6 6-6'],
@@ -127,6 +131,8 @@ const ICONS = {
   play: ['M6 4l14 8-14 8Z'],
   copy: [rr(8, 8, 14, 14, 2), 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'],
   download: ['M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4', 'M7 10l5 5 5-5', 'M12 15V3'],
+  // check (the chosen match in the M17 link control, #704)
+  check: ['M20 6 9 17l-5-5'],
   // star (favourites in the browse view, #424)
   star: ['M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z'],
 } satisfies Record<string, string[]>

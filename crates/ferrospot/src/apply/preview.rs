@@ -60,7 +60,7 @@ pub fn preview(text: &str, paths: &Paths) -> Result<Preview, PreviewError> {
         .map_err(|e| PreviewError::Invalid(e.diagnostics(text)))?;
     let candidate = ferrospot_config::load_toml(text)
         .map_err(|e| PreviewError::Invalid(e.diagnostics(text)))?;
-    if let Some(e) = super::check_ysf_startup(&candidate, paths).error {
+    if let Some(e) = super::check_startup_links(&candidate, paths).error {
         return Err(PreviewError::Invalid(
             ferrospot_config::LoadError::Invalid(vec![e]).diagnostics(text),
         ));
@@ -77,7 +77,10 @@ pub fn preview(text: &str, paths: &Paths) -> Result<Preview, PreviewError> {
     Ok(Preview {
         current,
         changes: ferrospot_config::diff(old.as_ref(), &candidate),
-        restarts: impact::restart_order(&impact::changed_files(&planned)),
+        restarts: impact::restart_order(
+            &impact::changed_files(&planned),
+            impact::handover(&planned),
+        ),
     })
 }
 
@@ -129,7 +132,7 @@ pub(crate) mod tests {
     }
 
     /// One edit per top-level section of the config.
-    pub(crate) fn section_edits() -> [(&'static str, String); 19] {
+    pub(crate) fn section_edits() -> [(&'static str, String); 21] {
         [
             ("station", FULL.replace("\"N0CALL\"", "\"N0CALM\"")),
             (
@@ -175,11 +178,18 @@ pub(crate) mod tests {
             // Read by the APRS-IS client alone (#236); the gateways' own
             // APRS stays off.
             ("aprs", format!("{FULL}\n[aprs]\nenabled = true\n")),
+            // Read by the server alone (#426 part B6b).
+            (
+                "dashboard",
+                format!("{FULL}\n[dashboard]\ndefault_layout = \"/config/layout.json\"\n"),
+            ),
             // MMDVM-Host's D-Star sections and DStarGateway (decision 79).
             ("dstar", format!("{FULL}\n[dstar]\nenabled = true\n")),
             // `[m17]` runs only on an SX1255 radio (#273); on this MMDVM
             // config it renders nothing, so nothing restarts.
             ("m17", format!("{FULL}\n[m17]\nannounce_links = false\n")),
+            // Read by the link test alone (#786).
+            ("links", format!("{FULL}\n[links]\nallow_local = true\n")),
         ]
     }
 
@@ -212,7 +222,16 @@ pub(crate) mod tests {
             // Read by the server alone: no service restarts.
             let live = matches!(
                 *section,
-                "auth" | "hostfiles" | "web" | "updates" | "metrics" | "gps" | "m17" | "aprs"
+                "auth"
+                    | "hostfiles"
+                    | "web"
+                    | "updates"
+                    | "metrics"
+                    | "gps"
+                    | "m17"
+                    | "aprs"
+                    | "links"
+                    | "dashboard"
             );
             assert_eq!(p.restarts.is_empty(), live, "{section}: {:?}", p.restarts);
 

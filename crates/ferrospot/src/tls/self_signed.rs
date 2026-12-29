@@ -260,20 +260,9 @@ pub fn names(https: &Https, proc_root: &Path) -> BTreeSet<String> {
     out
 }
 
+/// The same name the `Host` check allows by default (decision 127).
 fn hostname(proc_root: &Path) -> Option<String> {
-    let raw = std::fs::read_to_string(proc_root.join("sys/kernel/hostname")).ok()?;
-    let name = raw.trim().to_ascii_lowercase();
-    let ok = !name.is_empty()
-        && name != "localhost"
-        && name.len() <= 253
-        && name.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-        });
-    ok.then_some(name)
+    crate::host::own_name::read(proc_root)
 }
 
 /// The host's own unicast addresses, without loopback and link-local ones.

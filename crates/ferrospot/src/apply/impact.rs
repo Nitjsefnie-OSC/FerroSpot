@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{MANAGED, PlannedFile};
+use super::{MANAGED, PlannedFile, SIDECARS};
 
 /// Whether a managed file must be written or removed. `None` is a file that
 /// doesn't exist (`previous`) or must not exist (`desired`).
@@ -25,14 +25,55 @@ pub(super) fn changed_files(planned: &[PlannedFile]) -> BTreeSet<&'static str> {
         .collect()
 }
 
+/// The programs that can own the modem, by the file that configures them:
+/// one at a time (#838).
+const MODEM_OWNERS: [(&str, &str); 2] = [
+    ("MMDVM-Host.ini", "mmdvm-host"),
+    (ferrospot_config::m17::M17_GATEWAY_INI, "m17-gateway"),
+];
+
+/// The service giving up the modem when `planned` hands it to the other
+/// owner: its file goes away while the other's appears (M17 turned on or
+/// off on an MMDVM modem, #838). `None` otherwise.
+pub(super) fn handover(planned: &[PlannedFile]) -> Option<&'static str> {
+    let state = |name: &str| {
+        planned
+            .iter()
+            .find(|f| f.name == name)
+            .map(|f| (f.previous.is_some(), f.desired.is_some()))
+    };
+    let [(a, a_service), (b, b_service)] = MODEM_OWNERS;
+    match (state(a)?, state(b)?) {
+        ((true, false), (false, true)) => Some(a_service),
+        ((false, true), (true, false)) => Some(b_service),
+        _ => None,
+    }
+}
+
 /// The services that read the `changed` files, in restart order (the broker
-/// first).
-pub(super) fn restart_order(changed: &BTreeSet<&str>) -> Vec<&'static str> {
-    MANAGED
+/// first). A changed sidecar ([`SIDECARS`]) restarts its file's service once.
+/// At a handover the `outgoing` owner comes next after the broker, so it has
+/// let go of the modem before the other one starts.
+pub(super) fn restart_order(
+    changed: &BTreeSet<&str>,
+    outgoing: Option<&'static str>,
+) -> Vec<&'static str> {
+    let sidecar = |name: &str| {
+        SIDECARS
+            .iter()
+            .any(|(side, of)| *of == name && changed.contains(side))
+    };
+    let mut order: Vec<&'static str> = MANAGED
         .iter()
-        .filter(|(name, _)| changed.contains(name))
+        .filter(|(name, _)| changed.contains(name) || sidecar(name))
         .map(|(_, service)| *service)
-        .collect()
+        .collect();
+    if let Some(at) = outgoing.and_then(|o| order.iter().position(|s| *s == o)) {
+        let service = order.remove(at);
+        let first = usize::from(order.first() == Some(&"mosquitto"));
+        order.insert(first, service);
+    }
+    order
 }
 
 #[cfg(test)]
@@ -73,15 +114,59 @@ mod tests {
     }
 
     #[test]
+    fn a_handover_stops_the_outgoing_owner_first() {
+        // M17 on: MMDVM-Host and its gateways go, m17-gateway comes.
+        let on = [
+            file("mqtt-mode", Some("embedded\n"), Some("embedded\n")),
+            file("MMDVM-Host.ini", Some("a"), None),
+            file("DMRGateway.ini", Some("a"), None),
+            file("m17-gateway.ini", None, Some("b")),
+        ];
+        assert_eq!(handover(&on), Some("mmdvm-host"));
+        let changed = changed_files(&on);
+        assert_eq!(
+            restart_order(&changed, handover(&on)),
+            ["mmdvm-host", "dmrgateway", "m17-gateway"]
+        );
+        // M17 off again: m17-gateway lets go before MMDVM-Host starts, after
+        // the broker.
+        let off = [
+            file("mqtt-mode", Some("embedded\n"), Some("external\n")),
+            file("MMDVM-Host.ini", None, Some("a")),
+            file("YSFGateway.ini", None, Some("a")),
+            file("m17-gateway.ini", Some("b"), None),
+        ];
+        assert_eq!(handover(&off), Some("m17-gateway"));
+        assert_eq!(
+            restart_order(&changed_files(&off), handover(&off)),
+            ["mosquitto", "m17-gateway", "mmdvm-host", "ysfgateway"]
+        );
+        // A change within one owner, or no owner at all, is no handover.
+        for planned in [
+            vec![
+                file("MMDVM-Host.ini", Some("a"), Some("b")),
+                file("m17-gateway.ini", None, None),
+            ],
+            vec![
+                file("MMDVM-Host.ini", None, None),
+                file("m17-gateway.ini", Some("a"), Some("b")),
+            ],
+            vec![file("MMDVM-Host.ini", Some("a"), None)],
+        ] {
+            assert_eq!(handover(&planned), None);
+        }
+    }
+
+    #[test]
     fn restarts_follow_the_managed_order_whatever_the_input_order() {
         let changed: BTreeSet<&str> = ["YSFGateway.ini", "mqtt-mode", "MMDVM-Host.ini"].into();
         assert_eq!(
-            restart_order(&changed),
+            restart_order(&changed, None),
             ["mosquitto", "mmdvm-host", "ysfgateway"]
         );
         let all: BTreeSet<&str> = MANAGED.iter().map(|(n, _)| *n).collect();
         assert_eq!(
-            restart_order(&all),
+            restart_order(&all, None),
             [
                 "mosquitto",
                 "mmdvm-host",
@@ -92,7 +177,17 @@ mod tests {
                 "m17-gateway"
             ]
         );
-        assert_eq!(restart_order(&BTreeSet::new()), Vec::<&str>::new());
-        assert_eq!(restart_order(&["unknown.ini"].into()), Vec::<&str>::new());
+        // Your own M17 reflectors restart m17-gateway, once with its INI.
+        for changed in [
+            BTreeSet::from(["M17Hosts-own.txt"]),
+            BTreeSet::from(["M17Hosts-own.txt", "m17-gateway.ini"]),
+        ] {
+            assert_eq!(restart_order(&changed, None), ["m17-gateway"]);
+        }
+        assert_eq!(restart_order(&BTreeSet::new(), None), Vec::<&str>::new());
+        assert_eq!(
+            restart_order(&["unknown.ini"].into(), Some("mmdvm-host")),
+            Vec::<&str>::new()
+        );
     }
 }

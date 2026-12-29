@@ -8,6 +8,8 @@
 //!   name says. A reflector its host files don't list only logs a warning, so
 //!   the state afterwards shows whether it took.
 //! - `unlink`: `UNL` for each link the gateway reports.
+//! - `keep` (#610) sends nothing: it sets `dstar.startup` to the target and
+//!   the config is applied once no call is on air ([`Plan::Config`]).
 //!
 //! After either, the provider reads the links again and puts them in the
 //! snapshot, so the stream's `link` event (`dstar_links`) follows at once.
@@ -15,11 +17,13 @@
 //! transmitted.
 
 use axum::http::StatusCode;
-use ferrospot_config::model::Config;
+use ferrospot_config::model::{Config, DstarReconnect};
 use ferrospot_config::validate::is_dstar_reflector;
 use serde_json::{Value, json};
 
-use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then};
+use super::{
+    Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then, quiet,
+};
 use crate::dstar::remote::{Remote, protocol_number};
 use crate::feed::Snapshot;
 
@@ -46,9 +50,12 @@ pub fn dstar_repeater(config: &Config) -> String {
 
 const NO_PASSWORD: &str = "The D-Star gateway's control password is missing, so nothing was changed. Restart the FerroSpot container to create it, then try again.";
 
-fn failed(e: &crate::dstar::remote::Error) -> String {
-    format!(
-        "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+fn failed(e: &crate::dstar::remote::Error) -> Refusal {
+    Refusal::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!(
+            "The D-Star gateway didn't take the change ({e}). Check that DStarGateway is running in System, then try again."
+        ),
     )
 }
 
@@ -73,7 +80,7 @@ impl Provider for Dstar {
         Capabilities {
             how: How::Live,
             reason: None,
-            actions: vec![Action::Link, Action::Unlink],
+            actions: vec![Action::Link, Action::Unlink, Action::Keep],
             targets: json!({
                 "kind": "dstar-reflectors",
                 "format": "three letters, three letters or digits, a space and the module: XRF757 C",
@@ -89,10 +96,33 @@ impl Provider for Dstar {
         json!({ "links": snapshot.dstar_links })
     }
 
+    /// The gateway links `reflector` at start (`reflectorAtStartup`), and its
+    /// reconnect timer (`reflectorReconnect`, `CRepeaterHandler::clockInt`,
+    /// upstream/DStarGateway/Common/RepeaterHandler.cpp line 1384) relinks it
+    /// after that many minutes, or unlinks when there is none; `fixed` keeps
+    /// it linked whatever is asked.
+    fn returns(&self, ctx: &Context<'_>) -> Option<Value> {
+        let dstar = &ctx.config.dstar;
+        let minutes = dstar.reconnect.as_str().parse().unwrap_or(0);
+        Some(json!({
+            "startup": dstar.startup,
+            // No D-Star host file is checked for the startup reflector.
+            "found": null,
+            "quiet": quiet(minutes, dstar.startup.is_some()),
+            "fixed": dstar.reconnect == DstarReconnect::Fixed,
+        }))
+    }
+
     fn plan(&self, ctx: &Context<'_>, request: &LinkRequest) -> Result<Plan, Refusal> {
         let target = match request.action {
             Action::Link => Some(target(ctx, request.target.as_deref().unwrap_or(""))?),
             Action::Unlink => None,
+            Action::Keep => {
+                let startup = target(ctx, request.target.as_deref().unwrap_or(""))?;
+                let toml = ferrospot_config::with_startup(ctx.config_text, "dstar", &startup)
+                    .ok_or_else(Refusal::settings_file)?;
+                return Ok(Plan::Config { toml });
+            }
         };
         let password = std::fs::read_to_string(ctx.paths.dstar_remote_pass())
             .map(|p| p.trim().to_owned())
@@ -111,12 +141,13 @@ impl Provider for Dstar {
         Ok(Plan::Call {
             what,
             call: Box::new(move || change(&remote, &rpt, target.as_deref())),
+            keep: None,
         })
     }
 }
 
 /// Carry the change out and read the links back.
-fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, String> {
+fn change(remote: &Remote, rpt: &str, target: Option<&str>) -> Result<Then, Refusal> {
     if let Some(t) = target {
         remote.link(rpt, t).map_err(|e| failed(&e))?;
     } else {
@@ -140,8 +171,10 @@ fn target(ctx: &Context<'_>, target: &str) -> Result<String, Refusal> {
             "Choose a reflector and module to link to, like XRF757 C.",
         ));
     }
-    // `XRF757C` as radios type it: put the space in.
-    let t = if t.len() == 7 && !t.contains(' ') {
+    // `XRF757C` as radios type it: put the space in. Only ASCII is sliced by
+    // bytes: a wider character across byte 6 would panic (#566), and
+    // `is_dstar_reflector` refuses it below anyway.
+    let t = if t.len() == 7 && t.is_ascii() && !t.contains(' ') {
         format!("{} {}", &t[..6], &t[6..])
     } else {
         t
