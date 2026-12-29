@@ -7,6 +7,7 @@ import {
   maxFrameGap,
   median,
   medianLoad,
+  paintedLcp,
   sampleWithRetry,
   timeBudgets,
   timeMisses,
@@ -104,6 +105,19 @@ describe('formatBytes', () => {
     [2048, '2.0 KiB'],
     [3 * 1024 * 1024, '3.00 MiB'],
   ])('%i → %s', (n, s) => expect(formatBytes(n)).toBe(s))
+})
+
+describe('paintedLcp (#571)', () => {
+  it('passes a recorded paint through', () => {
+    expect(paintedLcp(1840, 'dashboard')).toBe(1840)
+  })
+
+  it('fails a load with no paint outside the status bar, naming the route', () => {
+    // recordTimings drops the status bar's entries and keeps 0 when the
+    // status bar was the largest paint: that load must fail, not pass.
+    expect(() => paintedLcp(0, 'settings-mqtt')).toThrow('settings-mqtt: no largest contentful paint outside the status bar was recorded')
+    expect(() => paintedLcp(Number.NaN, 'about')).toThrow(/^about: /)
+  })
 })
 
 describe('median', () => {

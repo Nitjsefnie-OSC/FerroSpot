@@ -16,6 +16,7 @@ import {
 import {
   formatBytes,
   longestTask,
+  paintedLcp,
   QUIET_WINDOW_MS,
   sampleWithRetry,
   timeBudgets,
@@ -51,7 +52,7 @@ async function measureLoad(page: Page, route: Route): Promise<LoadSample> {
     await page.waitForTimeout(500)
     t = await readTimings(page)
   }
-  return { lcp: t.lcp, tti, longest: longestTask(t.longTasks), total: bytes() }
+  return { lcp: paintedLcp(t.lcp, route.name), tti, longest: longestTask(t.longTasks), total: bytes() }
 }
 
 /** One load in a fresh context (no cache, storage or scripts left from the
