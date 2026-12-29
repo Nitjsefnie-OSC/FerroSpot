@@ -3,7 +3,14 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 import { BACK_TEXT, LOST_TEXT, LOST_TITLE } from './ConnectionBanner.tsx'
-import { feedSource, GRACE_MS, reopenStream, useLink, type Link } from './connection.ts'
+import {
+  feedSource,
+  GRACE_MS,
+  RESUME_GRACE_MS,
+  reopenStream,
+  useLink,
+  type Link,
+} from './connection.ts'
 import { HISTORY_STREAM_URL, STREAM_URL } from './feed.ts'
 import { isReachable, reportContact, subscribeContact } from './contact.ts'
 import { navigate } from './location.ts'
@@ -375,6 +382,154 @@ describe('heartbeat watchdog (#187)', () => {
       }),
     )
     expect(FakeEventSource.all.length).toBe(stalled + 2)
+  })
+})
+
+describe('resume grace (#917)', () => {
+  const pill = () => screen.getByTestId('sb-live')
+  const reconnects = () => {
+    fireEvent.click(pill())
+    const dialog = screen.getByRole('dialog', { name: 'Connection' })
+    const text = within(dialog).getByText('Reconnects').nextSibling?.textContent
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    return text
+  }
+  let visibility: DocumentVisibilityState = 'visible'
+  const show = (next: DocumentVisibilityState) => {
+    visibility = next
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  }
+  beforeEach(() => {
+    visibility = 'visible'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+  })
+
+  const live = () => {
+    render(<App />)
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+  }
+
+  it('a tab back after 5 minutes waits for the first event: no banner, no Stale, no reconnect', async () => {
+    live()
+    show('hidden')
+    await advance(5 * 60_000)
+    // Nobody can see it: no banner, nothing queued for screen readers.
+    expect(banner()).toBeNull()
+    expect(screen.getByTestId('connection-status')).toHaveTextContent('')
+    const before = FakeEventSource.all.length
+    show('visible')
+    // Reopened at once, without waiting for an overdue timer.
+    expect(FakeEventSource.all.length).toBe(before + 1)
+    expect(pill()).not.toHaveTextContent('Stale')
+    expect(pill()).not.toHaveTextContent('Offline')
+    await advance(3_000)
+    expect(banner()).toBeNull()
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+    expect(pill()).toHaveTextContent('Live')
+    await advance(GRACE_MS)
+    expect(banner()).toBeNull()
+    expect(screen.queryAllByText('Not live: last known values')).toHaveLength(0)
+    expect(reconnects()).toBe('0')
+  })
+
+  it('shows the banner, as today, when nothing arrives within the resume grace', async () => {
+    live()
+    show('hidden')
+    await advance(60_000)
+    show('visible')
+    await advance(RESUME_GRACE_MS - 1)
+    expect(banner()).toBeNull()
+    await advance(1)
+    expect(banner()).not.toBeNull()
+    expect(pill()).toHaveTextContent('Offline')
+    expect(within(banner()!).getByRole('button', { name: 'Try now' })).toBeInTheDocument()
+  })
+
+  it('an error reply during the resume grace waits for the grace too', async () => {
+    live()
+    show('hidden')
+    await advance(60_000)
+    show('visible')
+    es().fail()
+    await advance(GRACE_MS)
+    expect(banner()).toBeNull()
+    await advance(RESUME_GRACE_MS)
+    expect(banner()).not.toBeNull()
+  })
+
+  it('a short look away on a live stream reopens nothing', async () => {
+    live()
+    show('hidden')
+    await advance(1_000)
+    const before = FakeEventSource.all.length
+    show('visible')
+    expect(FakeEventSource.all.length).toBe(before)
+    expect(pill()).toHaveTextContent('Live')
+  })
+
+  /** A frozen page or a sleeping device: the clock moves, no timer runs. */
+  const freeze = (ms: number) => vi.setSystemTime(Date.now() + ms)
+
+  it('a wake from sleep (a watchdog timer firing late) resumes instead of going stale', async () => {
+    live()
+    freeze(10 * 60_000)
+    const before = FakeEventSource.all.length
+    // The overdue stale timer fires on wake-up.
+    await advance(10_000)
+    expect(FakeEventSource.all.length).toBe(before + 1)
+    expect(pill()).not.toHaveTextContent('Stale')
+    await advance(3_000)
+    expect(pill()).not.toHaveTextContent('Stale')
+    expect(banner()).toBeNull()
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+    expect(pill()).toHaveTextContent('Live')
+    expect(reconnects()).toBe('0')
+  })
+
+  it('a tab back from the page cache (pageshow) resumes the same way', async () => {
+    live()
+    freeze(60_000)
+    const before = FakeEventSource.all.length
+    act(() => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    })
+    expect(FakeEventSource.all.length).toBe(before + 1)
+    expect(pill()).not.toHaveTextContent('Offline')
+    es().emit('heartbeat', { interval_ms: 5000, server_ms: Date.now(), version: '0.1.0' })
+    await advance(RESUME_GRACE_MS)
+    expect(banner()).toBeNull()
+  })
+
+  it('a visible-tab outage after a resume keeps the short grace', async () => {
+    live()
+    show('hidden')
+    await advance(60_000)
+    show('visible')
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+    es().drop()
+    await advance(GRACE_MS - 1)
+    expect(banner()).toBeNull()
+    await advance(1)
+    expect(banner()).not.toBeNull()
+  })
+
+  it('a banner already shown stays while hidden, and clears when the feed is back', async () => {
+    live()
+    es().drop()
+    await advance(GRACE_MS)
+    expect(banner()).not.toBeNull()
+    show('hidden')
+    await advance(1_000)
+    expect(banner()).not.toBeNull()
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+    expect(banner()).toBeNull()
   })
 })
 
