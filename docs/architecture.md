@@ -54,8 +54,8 @@ yet; see [requirements](requirements.md) for status and the
 | GET | `/api/v1/gps` | GPS from gpsd (#284, `gps.rs`), the typed stream's `gps` data: `{"enabled", "sky_card", "location_precision", "location": {"source": "gps"\|"config", "lat", "lon", "alt_m", "locator"} or null}`, and while `[gps] enabled`: `connection` (`state` `connecting`, `connected`, `silent` or `error`; `error` a code, `unreachable`, `closed`, `silent`, `not_gpsd` or `refused`, with the English `message`; gpsd's `release`, the number of `devices`, the first `device`, `device_missing`), `fix` (`mode` `none`, `2d` or `3d`, `lat`, `lon`, `alt_m` (3D only), `speed_mps`, `track_deg`, `eph_m`, `epv_m`, `used` and `visible` satellites, `hdop`, `pdop`, `good`: at least `min_fix`), `clock` (`{"offset_ms": host minus GPS, the median of gpsd's last 9 `TOFF` reports, or of the last 9 fixes when gpsd sends no `TOFF`, rounded to 10 ms, "warn": above 1 s}` or null) and, with `sky_card`, `satellites` (`[[prn, gnss, azimuth, elevation, snr, used], …]`, those above the horizon). `location` is the fix when `use_location` and the fix is good, else `[station]` latitude and longitude (null when both are 0). Open to anonymous viewers, reduced by `location_precision`: `grid6`/`grid4` give the locator square's centre and drop `fix` coordinates, height, speed and heading, `off` drops `location` (`gps::redact`); never the device path |
 | GET, PUT | `/api/v1/gps/settings` | Settings → GPS: `[gps]` as the config file says, as JSON (the defaults without a file); `PUT` with the same JSON replaces the `[gps]` section in the file in place (the rest keeps its comments) and applies it like `PUT /api/v1/config` (`422` with `errors` for invalid settings, `409` without a config file or with one that isn't TOML). Signed in; `PUT` needs the CSRF token |
 | POST | `/api/v1/gps/test` | Settings → GPS's connection test: `{"host", "port", "device"}`; connects (3 s per step), reads gpsd's greeting, sends `?WATCH` and waits for the device list and a first `TPV`; answers `{"ok", "error", "message", "release", "devices", "fix"}`. Only gpsd's parsed fields come back, never what another server sent. Signed in, with the CSRF token |
-| GET | `/api/v1/links` | [Link control](#link-control) (#241): each link provider's `mode`, `call_mode`, `capabilities` (`how`: `live`, `restart` or `unavailable` with a `reason`; `actions`; mode-specific `targets`; `parrot`) and link `state`. Open to anonymous viewers while the anonymous view is on, with the same answer (#509, decision 98) except M17's `own` (your own reflectors with their addresses, #740), which is signed in only: a viewer gets `"own": []` |
-| POST | `/api/v1/links/{mode}` | Link or unlink now: `{"action": "link"\|"unlink", "target", "slot", "confirm"}` → `202` with the commands `sent`; the result comes as the stream's `link` event. `409` with `"confirm_required": true` while a call is on air on the mode (send `"confirm": true` to go ahead). Signed in, with the CSRF token; see [Link control](#link-control) |
+| GET | `/api/v1/links` | [Link control](#link-control) (#241): each link provider's `mode`, `call_mode`, `capabilities` (`how`: `live`, `restart` or `unavailable` with a `reason`; `actions`; mode-specific `targets`; `parrot`) link `state`, and for YSF and D-Star `returns` (where the link goes back to by itself, #610). Open to anonymous viewers while the anonymous view is on, with the same answer (#509, decision 98) except M17's `own` (your own reflectors with their addresses, #740), which is signed in only: a viewer gets `"own": []` |
+| POST | `/api/v1/links/{mode}` | Link or unlink now: `{"action": "link"\|"unlink", "target", "slot", "confirm"}` → `202` with the commands `sent`; the result comes as the stream's `link` event. `409` with `"confirm_required": true` while a call is on air on the mode (send `"confirm": true` to go ahead). `{"action": "keep", "target"}` (YSF, D-Star, #610) makes the target the startup link instead: it changes only `ysf.startup` or `dstar.startup` and answers like `PUT /api/v1/config?when=idle`; with `"preview": true` it changes nothing and answers like `POST /api/v1/config/preview`. Signed in, with the CSRF token; see [Link control](#link-control) |
 | POST | `/api/v1/links/m17/test` | M17 link test (#786): `{"address", "port", "module"}` → `{"result", "ms"?, "listed_as"?}` after one `CONN`/`ACKN`/`DISC` handshake; nothing on the radio or the gateway changes, and the reflector the hotspot is linked to now is never sent to (`linked`), nor anything while its address is unknown (`link_unknown`). One per 5 s per account (`429`, `too_soon`). Signed in, with the CSRF token; see [Link control](#link-control) |
 | GET | `/api/v1/modem/ports` | The first-run setup's modem step (#127 part A, [modem probe](#hardware-interfaces), decision 93): `{"ports": [{"path", "kind": "uart"\|"usb", "alias_of"?, "configured", "in_use", "reason"?}]}`, the allowlisted character devices in `/dev`. `alias_of`: the device a symlink resolves to; `configured`: the rendered `[Modem] UARTPort`; `in_use`: the busy rule refuses it, and `reason` says why with the probe's refusal code (`in_use`, `assigned`, `modem_port_unknown` or `config_unreadable`). Opens nothing. `500` `failed` if listing fails (#517). Signed in. |
 | POST | `/api/v1/modem/probe` | `{"port": "/dev/ttyACM0"}`, a path the list gives. `200` with `{"port", "outcome", ...}`: `found` (`speed`, `protocol` 1 or 2, `description`), `unknown_protocol` (`speed`, `protocol`, `message`), `no_answer` (`tried`, `message`) or `unavailable` (`reason`: `permission`, `missing`, `not_serial`, `in_use` or `io`; `message`). Refusals `{"code", "error"}`: `400` `unknown_port` or `bad_request`; `409` `in_use` (MMDVM-Host may hold it), `assigned` (the config gives it to the screen or GPS), `modem_port_unknown` (MMDVM-Host may be up, but its rendered port can't be read: every port is refused, #516), `config_unreadable` (`ferrospot.toml` can't be read or isn't TOML: every port is refused) or `busy` (another probe or an apply holds the serial lock); `500` `failed` if the probe's task fails (#517: logged with the route, never answered as an outcome). Signed in, with the CSRF token. |
@@ -495,6 +495,47 @@ off, an external broker, no rule to change). `actions` lists what `POST`
 takes. `targets` is mode-specific, for the UI's picker. `parrot` says how to
 run an echo test, or is missing.
 
+**Where a link returns, and keeping it (#610).** A link made here lasts until
+the gateway restarts or its own timer acts, so the YSF and D-Star entries
+carry `returns`, read from the applied config:
+
+```json
+{"startup": "US-KCWide", "found": true, "quiet": {"minutes": 15, "to": "startup"}, "fixed": false}
+```
+
+- `startup`: `ysf.startup` or `dstar.startup` as written, `null` without one
+  (the gateway then starts unlinked).
+- `found`: YSF only, the check Settings and the apply make: `true` when the
+  host file has the reflector, `false` when it doesn't (the gateway would
+  start unlinked), `null` when there is nothing to check (no startup, an FCS
+  room, no host file yet, D-Star).
+- `quiet`: what the gateway does after `minutes` without traffic, `null`
+  when it does nothing. YSF: `inactivity_timeout_min`, `to` is `startup`
+  with `revert` and a startup, else `unlink` (also from the startup
+  reflector). D-Star: `reconnect` in minutes, `startup` with a startup
+  reflector, else `unlink`.
+- `fixed`: D-Star `reconnect = "fixed"`: the gateway stays on `startup`
+  whatever is asked.
+
+A mode whose link is already a setting (M17) or has no startup link (DMR's
+dynamic talkgroup) has no `returns`, and neither has a mode that is off.
+Viewers get `returns` too (decision 98: it is link state, the same names
+`state` shows); the web shows it only to someone signed in.
+
+`{"action": "keep", "target": "<what>"}` makes `target` the startup link.
+The provider checks the target as it does for `link` and returns a
+`Plan::Config` that changes only `<mode>.startup` (YSF writes the reflector's
+name from the host file, since YSFGateway links at start only by name; an ID
+or any case is accepted). It is applied like `PUT /api/v1/config?when=idle`:
+validated, waiting for calls to end instead of asking for `confirm`, and
+answered with the apply report. Nothing is sent to the gateway by `keep`
+itself; the restart the apply makes links the new startup. With
+`"preview": true` any config-changing request changes nothing and answers
+what `POST /api/v1/config/preview` answers for the config it would apply
+(`changes`, `restarts`, `busy`), which is where the web's confirmation gets
+its restart note; on a live command `preview` is refused (`422`). `keep` on
+DMR or M17 is `422`. `capabilities.actions` lists `keep` where it works.
+
 **Commands go only over the embedded broker** (decision 11): its ACL lets
 only FerroSpot's internal account publish, so a provider's commands can't be
 sent by anyone else. With an external broker every live provider is
@@ -560,6 +601,8 @@ port, module and result.
 | YSF | link to a reflector (`US-KCWide` or its ID `32453`) | `LinkYSF 32453` on `ysf-gateway/command` | Nothing is transmitted. YSFGateway unlinks what it was linked to, links the reflector and polls it; traffic from it plays on RF as it arrives |
 | YSF | link to an FCS room (`FCS00290`) | `LinkFCS 00290` | The same, for the FCS room |
 | YSF | unlink | `UnLink` | Nothing is transmitted; the hotspot stops relaying the reflector |
+| YSF | keep a reflector or room (#610) | nothing on MQTT: `[ysf] startup` is set in the config, applied like `PUT /api/v1/config?when=idle` | YSFGateway restarts once no call is on air and links the startup reflector; nothing is transmitted |
+| D-Star | keep a reflector module (#610) | nothing over the remote control: `[dstar] startup` is set the same way | DStarGateway restarts once no call is on air and links the startup reflector, as when `startup` is changed in Settings (the gateway announces a link in its voice on RF) |
 | D-Star | link to a reflector module (`XRF757 C`, `DCS001 C`, `XLX020 A`; `REF001 C` with `dplus`) | remote control `LNK` (after `LIN`/`SHA` login), then `GRP` to read the links back | The gateway drops the old link and links the module; it then announces the link in its voice on RF (a short D-Star transmission on the hotspot's frequency) |
 | D-Star | unlink | `GRP`, then `UNL` per link | The gateway announces "not linked" on RF |
 | DMR | link a talkgroup on a slot (`DynTG` rule needed) | `DynTG <slot> <tg>` on `dmr-gateway/dynamic` | Nothing is transmitted, nothing is sent to the network. The radio stays on the rule's talkgroup (e.g. TG 9); DMRGateway carries it to and from `<tg>`. A network that subscribes on traffic (BrandMeister dynamic groups) starts sending `<tg>` after your next key-up |
