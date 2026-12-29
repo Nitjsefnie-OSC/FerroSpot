@@ -1128,9 +1128,6 @@ export interface Messages {
   'settings.secret.replacing': Record<never, never>
   'settings.secret.saved': Record<never, never>
   'settings.secret.show': Record<never, never>
-  'settings.security.httpsTitle': Record<never, never>
-  'settings.security.loading': Record<never, never>
-  'settings.security.signInTitle': Record<never, never>
   'settings.service.broker': Record<never, never>
   'settings.station.callsign': Record<never, never>
   'settings.station.description': Record<never, never>

@@ -1,20 +1,17 @@
-// Settings → Security: two sections. Sign-in (decision 53, #228): whether
-// anyone on the network may look at the dashboard without signing in.
-// Settings and every change always need a sign-in; this only decides who may
-// look. It saves on its own, outside the config draft. HTTPS (#100 part C1):
-// where HTTPS is at, read-only. The Settings shell draws the page's heading
-// and the sections in its tile (#429).
+// Settings → Security (decision 53, #228): whether anyone on the network may
+// look at the dashboard without signing in. Settings and every change always
+// need a sign-in; this only decides who may look. The Settings shell draws
+// the page's heading and this form in its tile (#429); it saves on its own,
+// outside the config draft.
 import { useId, useState } from 'react'
 import ProblemText from '../ProblemText.tsx'
 import { getSecurity, saveSecurity } from '../auth/settings.ts'
-import { t } from '../i18n/index.ts'
 import { invalidate, useQuery } from '../query.ts'
-import HttpsSection from './HttpsSection.tsx'
 import './security.css'
 
 export const SECURITY_KEY = 'auth/settings'
 
-export default function Security({ now }: { now?: () => number } = {}) {
+export default function Security() {
   const settings = useQuery(SECURITY_KEY, getSecurity)
   const saved = settings.state === 'ok' ? settings.data.anonymous_view : undefined
   const [open, setOpen] = useState<boolean>()
@@ -43,19 +40,12 @@ export default function Security({ now }: { now?: () => number } = {}) {
     invalidate(SECURITY_KEY)
   }
 
-  // Two sections that load on their own (#100 part C1): a failed request
-  // shows its error, with Try again, only in its own section.
   return (
     <div className="security-page">
-      <section className="cfg-section security-section" aria-labelledby={`${id}-title`}>
-      <h2 id={`${id}-title`}>{t('settings.security.signInTitle')}</h2>
-      {settings.state === 'loading' && <p className="empty">{t('settings.security.loading')}</p>}
+      {settings.state === 'loading' && <p className="empty">Loading…</p>}
       {settings.state === 'error' && (
-        <p className="form-error section-error" role="alert">
-          <span>{settings.message}</span>{' '}
-          <button type="button" className="button" onClick={() => invalidate(SECURITY_KEY)}>
-            {t('about.retry')}
-          </button>
+        <p className="form-error" role="alert">
+          {settings.message}
         </p>
       )}
       {settings.state === 'ok' && (
@@ -93,8 +83,6 @@ export default function Security({ now }: { now?: () => number } = {}) {
           </p>
         </form>
       )}
-      </section>
-      <HttpsSection now={now} />
     </div>
   )
 }
