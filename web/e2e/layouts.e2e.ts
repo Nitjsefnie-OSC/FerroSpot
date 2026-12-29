@@ -56,7 +56,7 @@ test('a layout saved in one browser shows in another for the same user', { annot
   const viewer = await anon.newPage()
   await openDashboard(viewer)
   await expect(viewer.getByTestId('sign-in')).toBeVisible()
-  expect(await titles(viewer)).toEqual(['Activity', 'Now', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
+  expect(await titles(viewer)).toEqual(['Now', 'Activity', 'Radio', 'Networks', 'Modes', 'Services', 'System health'])
   await anon.close()
 })
 

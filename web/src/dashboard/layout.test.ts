@@ -209,21 +209,21 @@ describe('paged layout persistence and editing', () => {
 
   it('pages with nothing saved come in the desktop grid\'s reading order, and follow it (#426)', () => {
     const s = memory()
-    expect(pagerOrder(s)).toEqual(['activity', 'now', 'radio', 'networks', 'modes', 'services', 'health', 'satellites'])
-    expect(loadPaged(s, 'phone').pages).toEqual([['activity'], ['now'], ['radio'], ['networks', 'modes'], ['satellites']])
-    // Now first on the desktop: first on the phone too, until the phone has an order of its own.
-    writeLayout(s, JSON.stringify({ version: 2, items: [{ id: 'now', x: 0, y: 0, w: 6, h: 13 }], hidden: ['radio'] }))
-    expect(pagerOrder(s).slice(0, 2)).toEqual(['now', 'activity'])
+    expect(pagerOrder(s)).toEqual(['now', 'activity', 'radio', 'networks', 'modes', 'services', 'health', 'satellites'])
+    expect(loadPaged(s, 'phone').pages).toEqual([['now'], ['activity'], ['radio'], ['networks', 'modes'], ['satellites']])
+    // Activity first on the desktop: first on the phone too, until the phone has an order of its own.
+    writeLayout(s, JSON.stringify({ version: 2, items: [{ id: 'activity', x: 0, y: 0, w: 6, h: 17 }], hidden: ['radio'] }))
+    expect(pagerOrder(s).slice(0, 2)).toEqual(['activity', 'now'])
     expect(pagerOrder(s).at(-1)).toBe('radio')
-    expect(loadPaged(s, 'phone').pages[0]).toEqual(['now'])
-    savePaged(s, 'phone', moveInPage(loadPaged(s, 'phone'), 'now', 1))
+    expect(loadPaged(s, 'phone').pages[0]).toEqual(['activity'])
+    savePaged(s, 'phone', moveInPage(loadPaged(s, 'phone'), 'activity', 1))
     expect(s.data.has(layoutKey('phone'))).toBe(false)
     // Its own order, once saved, stays whatever the desktop does.
-    savePaged(s, 'phone', moveToPage(loadPaged(s, 'phone'), 'now', 1, 'phone'))
+    savePaged(s, 'phone', moveToPage(loadPaged(s, 'phone'), 'activity', 1, 'phone'))
     expect(s.data.has(layoutKey('phone'))).toBe(true)
-    expect(loadPaged(s, 'phone').pages.slice(0, 2)).toEqual([['activity'], ['now']])
+    expect(loadPaged(s, 'phone').pages.slice(0, 2)).toEqual([['now'], ['activity']])
     writeLayout(s, JSON.stringify({ version: 2, items: [{ id: 'radio', x: 0, y: 0, w: 6, h: 18 }], hidden: [] }))
-    expect(loadPaged(s, 'phone').pages.slice(0, 2)).toEqual([['activity'], ['now']])
+    expect(loadPaged(s, 'phone').pages.slice(0, 2)).toEqual([['now'], ['activity']])
     expect(loadPaged(s, 'tablet').pages[0]![0]).toBe('radio')
   })
 

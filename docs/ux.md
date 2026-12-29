@@ -974,20 +974,29 @@ card's content grows.
   Networks card the status pill, the only place the card names the
   reflector, wraps instead of ending in an ellipsis, so the whole name
   shows at every width.
+- **Now first** (the maintainer's, #898): in every default layout the
+  hotspot ships, Now is the first card and the top-left one: the built-in
+  layout below on the wide and the narrow grid, and so the first page on a
+  tablet or phone, whose pages follow the wide grid's reading order while
+  they have none of their own. A layout someone made is kept as it is: the
+  user's own, and a station default an admin set from theirs or a
+  `[dashboard] default_layout` file. *Reset layout* goes back to the
+  station default, so with none set, to this one. A unit test
+  (`grid/store.test.ts`) fails if a default puts another card first.
 - **Width rule** (the maintainer's): cards stacked in the same columns have
   the same width, and two cards side by side under a wide card fill its
   width exactly. The station default keeps it:
 
   | Card | Column | Row | Wide | Tall | Tall, narrow |
   |---|---|---|---|---|---|
-  | Activity | 1 | 1 | 6 | 17 | 19 |
-  | Now | 7 | 1 | 6 | 13 | 13 |
-  | Radio | 7 | 14 | 6 | 18 | 19 |
-  | Networks | 1 | 18 | 3 | 8 | 9 |
-  | Modes | 4 | 18 | 3 | 8 | 9 |
-  | Services | 1 | 26 | 6 | 13 | 13 |
-  | System health | 7 | 32 | 6 | 9 | 9 |
-  | Satellites (optional) | 1 | 39 | 6 | 19 | 24 |
+  | Now | 1 | 1 | 6 | 13 | 13 |
+  | Activity | 7 | 1 | 6 | 17 | 19 |
+  | Radio | 1 | 14 | 6 | 18 | 19 |
+  | Networks | 7 | 18 | 3 | 8 | 9 |
+  | Modes | 10 | 18 | 3 | 8 | 9 |
+  | Services | 7 | 26 | 6 | 13 | 13 |
+  | System health | 1 | 32 | 6 | 9 | 9 |
+  | Satellites (optional) | 7 | 39 | 6 | 19 | 24 |
 
   The heights are what each card's content takes on the demo hotspot at its
   default width (Now with a call on air; Services with room for six
@@ -2221,8 +2230,9 @@ vertical scroll.
    with no vertical scrolling (the document stays one viewport tall, so
    pull-to-refresh still works: [Scrolling](#scrolling-decision-76-375)). The
    stored pages give the card order; with none saved, the desktop grid's
-   reading order (#426), by default Activity with the last ~6 calls and the
-   heartbeat bar, Now with a combined health line, Radio, then Networks and
+   reading order (#426), by default Now with a combined health line (Now is
+   always first: *Now first*, [The desktop grid](#the-desktop-grid)),
+   Activity with the last ~6 calls and the heartbeat bar, Radio, then Networks and
    Modes, then the Satellites card while the hotspot offers it
    (`[gps] sky_card`, an optional card: #296 part B). CSS
    `scroll-snap-type: x mandatory`, no carousel library.
