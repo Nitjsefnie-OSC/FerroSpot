@@ -411,6 +411,8 @@ describe('resume grace (#917)', () => {
     es().emit('open')
     es().emit('snapshot', { status: SNAPSHOT })
   }
+  /** A frozen page or a sleeping device: the clock moves, no timer runs. */
+  const freeze = (ms: number) => vi.setSystemTime(Date.now() + ms)
 
   it('a tab back after 5 minutes waits for the first event: no banner, no Stale, no reconnect', async () => {
     live()
@@ -449,6 +451,40 @@ describe('resume grace (#917)', () => {
     expect(within(banner()!).getByRole('button', { name: 'Try now' })).toBeInTheDocument()
   })
 
+  it('after a real outage on resume, the next open counts as a reconnect, as today', async () => {
+    live()
+    show('hidden')
+    await advance(60_000)
+    show('visible')
+    await advance(RESUME_GRACE_MS + 1_000)
+    expect(banner()).not.toBeNull()
+    es().emit('open')
+    es().emit('snapshot', { status: SNAPSHOT })
+    expect(banner()).toBeNull()
+    expect(reconnects()).toBe('1')
+  })
+
+  it('a page-cache restore (visibilitychange, then pageshow) reopens once', async () => {
+    live()
+    show('hidden')
+    await advance(5 * 60_000)
+    const before = FakeEventSource.all.length
+    show('visible')
+    act(() => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+    })
+    expect(FakeEventSource.all.length).toBe(before + 1)
+  })
+
+  it('a wake (a late watchdog timer, then visibilitychange) reopens once', async () => {
+    live()
+    freeze(10 * 60_000)
+    const before = FakeEventSource.all.length
+    await advance(10_000)
+    show('visible')
+    expect(FakeEventSource.all.length).toBe(before + 1)
+  })
+
   it('an error reply during the resume grace waits for the grace too', async () => {
     live()
     show('hidden')
@@ -471,8 +507,20 @@ describe('resume grace (#917)', () => {
     expect(pill()).toHaveTextContent('Live')
   })
 
-  /** A frozen page or a sleeping device: the clock moves, no timer runs. */
-  const freeze = (ms: number) => vi.setSystemTime(Date.now() + ms)
+  it('an API outage that began while hidden starts its grace on return', async () => {
+    live()
+    show('hidden')
+    // The first page's requests answer first.
+    await advance(0)
+    health = 'offline'
+    act(() => reportContact(false))
+    await advance(1_000)
+    expect(banner()).toBeNull()
+    expect(isReachable()).toBe(false)
+    show('visible')
+    await advance(GRACE_MS)
+    expect(banner()).not.toBeNull()
+  })
 
   it('a wake from sleep (a watchdog timer firing late) resumes instead of going stale', async () => {
     live()

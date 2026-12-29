@@ -177,15 +177,22 @@ function resume() {
   if (stream === undefined) return
   const { feed, link } = store.get()
   const quiet = Date.now() - (link.lastEvent ?? 0) >= STALE_INTERVALS * link.intervalMs
-  if (resumeTimer === undefined && feed.stream === 'open' && !link.silent && !quiet) return
+  // A resume already waiting keeps its reopen and its grace: a page-cache
+  // restore fires visibilitychange and pageshow, a wake the late timer too.
+  if (resumeTimer !== undefined || (feed.stream === 'open' && !link.silent && !quiet)) {
+    // An API outage that began while hidden starts its grace now.
+    update()
+    return
+  }
   clearTimeout(staleTimer)
   clearTimeout(offlineTimer)
   clearTimeout(graceTimer)
   staleTimer = offlineTimer = graceTimer = undefined
-  clearTimeout(resumeTimer)
   resumeTimer = setTimeout(() => {
     resumeTimer = undefined
-    // Nothing came: as today after 30 s of silence, but the grace is spent.
+    // Nothing came: as today after 30 s of silence, but the grace is spent,
+    // and the `open` that ends this outage is a reconnect again.
+    reopening = false
     setLink({ stale: true, silent: true })
     stream?.stall()
     if (!hidden) set({ lost: true })
