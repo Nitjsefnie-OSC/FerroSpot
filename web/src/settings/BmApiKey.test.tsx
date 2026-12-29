@@ -383,11 +383,69 @@ describe('Settings → Network logins: BrandMeister API key', () => {
     expect(asked()).toBe(1)
   })
 
-  it('says the key is still to be checked when the hotspot doesn’t answer about it', async () => {
+  it('asks again once the page settles when the store already holds a report from earlier', async () => {
+    setDemoConfig(WITH_KEY)
+    report = { network: 'BM', status: 'valid', checked_at: 1 }
+    const first = render(<Settings page="networks" />)
+    await screen.findByText('Accepted by BrandMeister.')
+    first.unmount()
+    const asked = () => calls.filter((c) => c.url === '/api/v1/links').length
+    const before = asked()
+    // Refused since: the next page open must not keep saying Accepted.
+    report = { network: 'BM', status: 'refused', checked_at: 2 }
+    vi.stubGlobal('requestIdleCallback', (fn: () => void) => idle.push(fn))
+    render(<Settings page="networks" />)
+    await screen.findByText('Accepted by BrandMeister.')
+    expect(idle).toHaveLength(1)
+    act(() => idle.shift()!())
+    expect(await screen.findByText('BrandMeister refused this key. Change it, or make a new one in SelfCare.')).toBeInTheDocument()
+    expect(asked()).toBe(before + 1)
+    await settle()
+    expect(idle).toHaveLength(0)
+    expect(asked()).toBe(before + 1)
+  })
+
+  it('says nothing about the key while the links list has never answered, and doesn’t keep asking', async () => {
     setDemoConfig(WITH_KEY)
     linksDown = true
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
     render(<Settings page="networks" />)
-    expect(await screen.findByText('Not checked yet.')).toBeInTheDocument()
+    await screen.findByLabelText('Server')
+    const asked = () => calls.filter((c) => c.url === '/api/v1/links').length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHECK_DELAY_MS + 20)
+    })
+    expect(asked()).toBe(1)
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_POLL_MS * 2)
+    })
+    expect(asked()).toBe(1)
+    expect(document.querySelector('.cfg-keycheck')).toBeNull()
+  })
+
+  it('keeps its line when the list answered once and then stops answering', async () => {
+    setDemoConfig(WITH_KEY)
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    render(<Settings page="networks" />)
+    await screen.findByText('Not checked yet.')
+    linksDown = true
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_POLL_MS)
+    })
+    expect(screen.getByText('Not checked yet.')).toBeInTheDocument()
+  })
+
+  it('says a second network’s key is not used without waiting for the links list', async () => {
+    // The first BrandMeister network has no key: nobody asks for the list.
+    const second = '\n[[dmr.networks]]\nname = "BM two"\naddress = "3102.master.brandmeister.network"\npassword = "demo-password"\napi_key = "another-fake-key"\n'
+    setDemoConfig(DEMO_CONFIG + second)
+    render(<Settings page="networks" />)
+    await screen.findAllByLabelText('Server')
+    await settle()
+    const line = document.querySelector('[data-path="dmr.networks[1].api_key"] .cfg-keycheck')
+    expect(line).toHaveTextContent('Not used. FerroSpot uses the key of BM.')
+    expect(calls.filter((c) => c.url === '/api/v1/links')).toHaveLength(0)
   })
 
   it('is reached by a link that names the network and the field: Change, or the box without a key', async () => {

@@ -22,20 +22,22 @@ export const KEY_POLL_MS = 15_000
 export const KEY_POLL_MAX_MS = 120_000
 
 export default function ApiKeyStatus({ id, path, editor }: WarningProps) {
-  const { providers, error } = useLinksSnapshot()
+  const { providers } = useLinksSnapshot()
   const saved = editor.saved
   // An apply changes what was checked: what the store holds is about the
   // settings before it, until the list has been read again.
   const [fresh, setFresh] = useState(saved)
   const report = fresh === saved ? providers?.find((p) => p.mode === 'dmr')?.apiKey : undefined
   const check = keyCheck(saved, editor.draft, path, report)
-  // Until the list has been asked for there is nothing to say: no line, so
-  // "not checked yet" is never said of a key that was.
-  const known = providers !== undefined || error !== undefined
+  // Until the list has answered once there is nothing to say: no line, so
+  // "not checked yet" is never said of a key that was. A failed request
+  // isn't an answer. *Not used* needs no report, so it never waits.
+  const known = providers !== undefined
   const asks = check !== undefined && check.state !== 'notUsed'
-  // Nothing known yet (a first load of Settings): ask once the page settles.
+  // Once per page open, after it settles, whatever the store already holds:
+  // a report from an earlier page may be old.
   const asked = useRef(false)
-  const ask = asks && !report && fresh === saved
+  const ask = asks && fresh === saved
   useEffect(() => {
     if (!ask || asked.current) return
     return whenIdle(() => {
@@ -65,7 +67,7 @@ export default function ApiKeyStatus({ id, path, editor }: WarningProps) {
   // page opens with is not (WCAG 4.1.3).
   const [waited, setWaited] = useState(false)
   if (waiting && !waited) setWaited(true)
-  if (!check || !known) return null
+  if (!check || (!known && check.state !== 'notUsed')) return null
   return (
     <span className="cfg-keycheck" id={id} data-tone={KEY_CHECK_TONE[check.state]} role={waited ? 'status' : undefined}>
       <ToneIcon tone={KEY_CHECK_TONE[check.state]} />

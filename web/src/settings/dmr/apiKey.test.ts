@@ -37,6 +37,11 @@ describe('the key check line', () => {
     const both = config([bm(), bm({ name: 'BM2' }), { name: 'TGIF', address: 'tgif.network', api_key: PLACEHOLDER }])
     expect(keyCheck(both, both, at(1), { network: 'BM', status: 'valid' })).toEqual({ state: 'notUsed', name: 'BM' })
     expect(keyCheck(both, both, at(2))).toBeUndefined()
+    // BM removed in the draft: BM2 moves up to index 0, and BM's report
+    // must not be read as BM2's.
+    const saved = config([bm(), bm({ name: 'BM2' })])
+    expect(keyCheck(saved, config([bm({ name: 'BM2' })]), at(0), { network: 'BM', status: 'valid' })).toBeUndefined()
+    expect(keyCheck(saved, config([bm()]), at(1))).toBeUndefined()
     const off = config([bm()], false)
     expect(keyCheck(off, off, at(0))).toBeUndefined()
     const none: Doc = { dmr: { enabled: true } }

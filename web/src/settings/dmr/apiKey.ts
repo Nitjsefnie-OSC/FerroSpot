@@ -44,7 +44,12 @@ const checkable = (n: unknown): n is Doc => isTable(n) && n.enabled !== false &&
 export function keyCheck(saved: Doc, draft: Doc, path: Path, report?: KeyReport): { state: KeyCheck; name?: string } | undefined {
   if (getIn(saved, path) !== PLACEHOLDER || getIn(draft, path) !== PLACEHOLDER) return undefined
   const list = networks(saved)
-  const own = list[path[path.length - 2] as number]
+  const at = path[path.length - 2] as number
+  const own = list[at]
+  // The draft's entry at this index must be the saved one: after a
+  // *Remove <network>* the entries below move up (#508 review, round 1).
+  const mine = isTable(draft.dmr) && Array.isArray(draft.dmr.networks) ? draft.dmr.networks[at] : undefined
+  if (!isTable(mine) || !isTable(own) || mine.name !== own.name) return undefined
   if (!isTable(saved.dmr) || saved.dmr.enabled !== true || !checkable(own)) return undefined
   const first = list.find(checkable)!
   if (first !== own) return { state: 'notUsed', name: String(first.name) }
