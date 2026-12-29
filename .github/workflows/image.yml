@@ -1,9 +1,10 @@
 name: Image
 
-# Multi-arch build. Vulnerability scanning gates every build; GHCR publishing
-# and build provenance attestation run only from main and v* tags (never PRs
-# or workflow_dispatch on feature branches). Publishing pushes by digest,
-# scans that exact digest for every platform, and only then tags it.
+# Multi-arch build. Vulnerability scanning gates every build; GHCR publishing,
+# build provenance attestation and signing run only from main and v* tags
+# (never PRs or workflow_dispatch on feature branches). Publishing pushes by
+# digest, scans that exact digest for every platform, signs it (decision 126),
+# and only then tags it.
 on:
   push:
     branches: [main]
@@ -24,6 +25,8 @@ on:
       - scripts/check-cargo-crates.sh
       - scripts/test-image-scripts.sh
       - scripts/testdata/image/**
+      - scripts/test-image-signing.sh
+      - deploy/signing/**
       - .github/workflows/image.yml
   schedule:
     - cron: "17 6 * * 1" # weekly rebuild picks up Debian security fixes
@@ -48,8 +51,32 @@ env:
   # their own GHA cache, which is scoped to the PR and never read by main;
   # cache-prune.yml deletes it once the PR is closed. Forks write no cache.
   CACHE: ghcr.io/gx1400/ferrospot-cache
+  # cosign 2.x on purpose: Podman reads the signatures 2.x attaches to the
+  # image, not the bundle format cosign 3 writes (decision 126).
+  COSIGN_RELEASE: v2.6.6
 
 jobs:
+  # Signing end to end with the real tools and a throwaway key: a local
+  # registry, cosign, and Podman pulling under the shipped policy files. The
+  # publish job runs the same scripts with the project key, only on main and
+  # tags, so a PR that breaks them fails here.
+  signing-test:
+    name: Image signing test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_RELEASE }}
+      - name: Sign and verify against a local registry
+        run: |
+          podman --version
+          scripts/test-image-signing.sh
+
   prepare:
     name: Prepare build inputs
     runs-on: ubuntu-latest
@@ -415,6 +442,10 @@ jobs:
       ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
     needs: [prepare, scan]
     runs-on: ubuntu-latest
+    # The signing secrets are this environment's, and it deploys only from
+    # main and v* tags (docs/security.md, "The image signing key"), so a
+    # workflow pushed on another branch can't read them.
+    environment: image-signing
     permissions:
       contents: read
       packages: write
@@ -487,6 +518,33 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      # Signatures (decision 126): the project key is what a hotspot's
+      # policy.json checks; the keyless one is the public record of which
+      # workflow run built the digest. Both go on every platform image and on
+      # the index, and no tag moves until Podman has pulled each one under the
+      # policy files the quick start installs.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: ${{ env.COSIGN_RELEASE }}
+      - name: Sign the scanned digests
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+          IMAGE_SIGN_KEYLESS: "1"
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: scripts/image-sign.sh "$IMAGE" "$DIGEST" < platforms.tsv
+      - name: Pull the signed digests with Podman under the documented policy
+        env:
+          IMAGE_SIGN_KEYLESS: "1"
+          IMAGE_SIGN_IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          podman --version
+          mkdir -p ~/.config/containers/registries.d
+          cp deploy/signing/policy.json ~/.config/containers/policy.json
+          cp deploy/signing/registries.d/ferrospot.yaml ~/.config/containers/registries.d/ferrospot.yaml
+          scripts/image-verify-signed.sh deploy/signing "$IMAGE" "$DIGEST" < platforms.tsv
       - name: Tag the scanned digest
         env:
           TAGS: ${{ steps.meta.outputs.tags }}

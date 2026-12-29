@@ -63,15 +63,21 @@ With `podman-auto-update.timer` on, the quadlet pulls whatever
 what the station transmits. Today the hotspot trusts:
 
 - the review and CI that every merge to `main` goes through;
-- GitHub's registry account for `gx1400/ferrospot`: the hotspot doesn't yet
-  check who built an image, only that it starts healthy (a failed start rolls
-  back);
+- the project's signing key, if you installed the signing policy
+  ([host prep, *Signed images*](docs/host-prep.md#signed-images)): every
+  published image is signed by the build workflow, and Podman then refuses
+  one that isn't (decision 126). The private key is a secret of this
+  repository's build ([how it is kept and changed](docs/security.md#the-image-signing-key));
+- GitHub's registry account for `gx1400/ferrospot`, if you didn't: the
+  hotspot then doesn't check who built an image, only that it starts healthy
+  (a failed start rolls back);
 - that `main` works on air: there is no release channel between a merge and
-  every hotspot that follows `main`.
+  every hotspot that follows `main`. A signature says who built an image,
+  not that it behaves.
 
-Signed images with a host policy that requires the signature, and a release
-channel that moves only on purpose, are planned (decision 126, #568). Until
-then, pin a digest in a drop-in if you don't want a hotspot to follow `main`.
+A release channel that moves only on purpose is planned (decision 126,
+#568). Until then, pin a digest in a drop-in if you don't want a hotspot to
+follow `main`.
 
 ## Design rules
 
