@@ -831,6 +831,7 @@ export interface Messages {
   'settings.hostfiles.talkgroupsHelp': Record<never, never>
   'settings.hostfiles.talkgroupsTip': Record<never, never>
   'settings.hostfiles.talkgroupsUrl': Record<never, never>
+  'settings.https.open': Record<never, never>
   'settings.https.problem.certExpired': Record<never, never>
   'settings.https.problem.certExpiredNext': Record<never, never>
   'settings.https.problem.certFileUnusable': Record<never, never>
@@ -867,6 +868,17 @@ export interface Messages {
   'settings.https.problem.settingsInvalidNext': Record<never, never>
   'settings.https.problem.tlsConfig': Record<never, never>
   'settings.https.problem.tlsConfigNext': Record<never, never>
+  'settings.https.since': { when: string | number }
+  'settings.https.sourceFiles': Record<never, never>
+  'settings.https.sourceSelfSigned': Record<never, never>
+  'settings.https.stateDegraded': Record<never, never>
+  'settings.https.stateDegradedDetail': Record<never, never>
+  'settings.https.stateError': Record<never, never>
+  'settings.https.stateOff': Record<never, never>
+  'settings.https.stateOffDetail': Record<never, never>
+  'settings.https.stateOn': { port: string | number }
+  'settings.https.stateOnNoPort': Record<never, never>
+  'settings.https.stateStarting': Record<never, never>
   'settings.leave.body': { count: number; pages: string | number }
   'settings.leave.discard': Record<never, never>
   'settings.leave.keep': Record<never, never>
