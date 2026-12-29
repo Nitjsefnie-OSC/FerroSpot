@@ -15,10 +15,11 @@ import {
 } from './lib/browser.ts'
 import {
   formatBytes,
-  LOAD_SAMPLES,
   longestTask,
-  medianLoad,
   QUIET_WINDOW_MS,
+  sampleWithRetry,
+  timeBudgets,
+  timeMisses,
   timeToInteractive,
   type LoadSample,
 } from './lib/metrics.ts'
@@ -73,17 +74,20 @@ async function sampleLoad(browser: Browser, route: Route, n: number): Promise<Lo
 test.describe('first load on a low-end phone', () => {
   for (const route of ROUTES) {
     test(`${route.name} (${route.path}) is fast`, async ({ browser }) => {
-      // LOAD_SAMPLES loads, so three times the usual time (#253).
+      // LOAD_SAMPLES loads, twice that after a miss, so three times the
+      // usual time (#253, #908).
       test.slow()
-      const samples: LoadSample[] = []
-      for (let n = 1; n <= LOAD_SAMPLES; n++) samples.push(await sampleLoad(browser, route, n))
-      // The timing budgets apply to the median of the loads (decision 23, #253).
-      const m = medianLoad(samples)
+      // The timing budgets apply to the median of the loads (decision 23,
+      // #253), with the CI allowance on a runner (decision 142, #908).
+      const b = { ...BUDGETS.load, ...timeBudgets(BUDGETS.load, !!process.env.CI, BUDGETS.ciTimeAllowance) }
+      const run = await sampleWithRetry((n) => sampleLoad(browser, route, n), (m) => timeMisses(m, b))
+      const { samples, final: m } = run
+      if (run.retried) report('LCP, first median', run.first.lcp, ' ms')
       report('LCP', m.lcp, ' ms')
       report('interactive', m.tti ?? Number.NaN, ' ms')
       report('longest task', m.longest, ' ms')
       report('transferred', formatBytes(m.total))
-      const b = BUDGETS.load
+      report('budgets', `LCP ${b.lcpMs} ms, interactive ${b.interactiveMs} ms, longest task ${b.longTaskMs} ms${run.retried ? ', after a retry' : ''}`)
       expect.soft(m.lcp, 'largest contentful paint, median (ms)').toBeLessThanOrEqual(b.lcpMs)
       // Every route, the dashboard included while calls arrive (#154).
       expect.soft(m.tti, 'time to interactive, median (ms)').toBeDefined()

@@ -9,9 +9,10 @@
 # A job passes when it succeeded. A skipped job passes only where its skip is
 # the intended one:
 #   changes, lint-misc, gitleaks   never; they always run
-#   ux                             the event isn't a pull request, or the pull
+#   ux, ux-report                  the event isn't a pull request, or the pull
 #                                  request doesn't change the suite's inputs
-#                                  (UX=false)
+#                                  (UX=false); ux is the four shards (#911),
+#                                  ux-report their merged report
 #   every other job                the docs-only fast path (CODE=false)
 # Anything else fails, also a result or an output this script doesn't know,
 # so a doubt never reads as a pass. Exit 0 pass, 1 fail, 2 usage.
@@ -46,7 +47,7 @@ for pair in "$@"; do
 	skipped)
 		case $job in
 		changes | lint-misc | gitleaks) ;;
-		ux)
+		ux | ux-report)
 			if [ -n "$event" ] && [ "$event" != pull_request ]; then
 				verdict="ok (pull requests only)"
 			elif [ "$ux" = false ] || [ "$code" = false ]; then

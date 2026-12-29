@@ -398,14 +398,22 @@ would have let them merge (#211 merged that way with a real regression).
   about 21 minutes after a push that reaches the suite, where it took about
   8.5 (image, then the smoke test at 4.8). No runner time is added: the
   suite already ran on those pull requests. Pull requests that don't touch
-  its inputs, and docs-only ones, are as fast as before.
-- **One job, not shards (#718).** Splitting it across runners was tried on
-  #715 and dropped. In two shards it passed; in three, the shard that began
-  at `pressed.e2e.ts` failed `scroll.e2e.ts`'s Activity checks, because a
-  new instance has too few calls for that page to scroll, where the unsplit
-  suite reaches the file after about 10 minutes of traffic. Until each file
-  passes on a fresh instance, a split passes or fails by where the cut
-  falls. `perf.e2e.ts` alone is 6.7 of the suite's 16 minutes of test time.
+  its inputs, and docs-only ones, are as fast as before. Since the suite
+  runs in four shards (#911, next point), `CI OK` reports about 10 minutes
+  after such a push: on #913 the shards took 5.5 to 6.6 minutes and the
+  suite 7.0 from the first shard's start to the merged report, against 21.0
+  for the single job, for about 3 more runner-minutes.
+- **Four shards, cut by hand (#911).** By late December the suite took
+  about 21 minutes in one job. Playwright's own `--shard` splits by test
+  count, which would put all of `perf.e2e.ts` (about 7.5 of 20 minutes) and
+  a quarter of the rest in one shard, so `scripts/ux-shard.sh` cuts by
+  measured time instead, and splits `perf.e2e.ts` in two by test title. A
+  first try on #715 failed (#718): a shard that began at `pressed.e2e.ts`
+  failed `scroll.e2e.ts`'s Activity checks, because a new instance has too
+  few calls for that page to scroll. So `scroll.e2e.ts` runs after `perf`'s
+  minutes of traffic in shard 2, as it did in the single job. Until every
+  file passes on a fresh instance (#718), moving a cut can move such a
+  failure.
 - **No retries, no changed budgets.** A failure from runner noise (#671: the
   first-load budget on a slow runner, about 1 run in 20 in that sample) is
   handled by re-running the job, and fixed in the page, not in the check.
@@ -495,7 +503,7 @@ aren't measured. It prints a table and fails naming each budget exceeded.
 | Memory, steady | Highest cgroup `memory.current` of the whole container while traffic runs. It includes page cache the kernel can reclaim, so it errs high. |
 | Memory, peak | cgroup `memory.peak` over the whole run, including the load phase. Must stay below the limit with room to spare, or the kernel kills a service. |
 | ferrospot RSS | `VmRSS` of the `ferrospot` process, highest sample. |
-| Idle CPU | CPU time of the whole container over 60 s with the simulator stopped. A CI core is roughly 4-6x faster than an A53 at 1 GHz, so 1% of a CI core stands in for 5% of a Zero 2 W core. |
+| Idle CPU | CPU time of the whole container over 60 s with the simulator stopped. A CI core is roughly 4-6x faster than an A53 at 1 GHz, so 1% of a CI core stands in for 5% of a Zero 2 W core. With `CI` set, the limit is `idle_cpu_percent` plus `ci_idle_cpu_allowance_percent` (0.5), a margin for noisy shared runners kept apart from the device budget (#908); a window over the limit is measured once more, and the check fails only if both are over, showing both values. Local runs get no allowance. |
 | Steady CPU | The same with traffic. It includes `ferrospot-sim`, which a real hotspot doesn't run, so it is printed but not enforced. |
 | Writes | Bytes of files written to `/data` and `/config` during the steady phase, extrapolated to 10 minutes. SD cards wear out with writes; a hotspot at rest should write almost nothing. The `io.stat` row is the kernel's count of block writes for the whole container, for comparison. |
 | Load | 32 SSE clients on `/api/v1/status/stream`, a config apply that restarts MMDVM-Host and DMRGateway, and a 128 KiB config `PUT`. Every client must get a stream, the services must come back, and memory must stay under the peak budget. |
@@ -577,21 +585,36 @@ the run as the `rust-lcov` and `web-lcov` artifacts (14 days).
 The end-to-end UX suite (#95; NFR-1, NFR-11) runs the real image with the
 simulator and drives it with headless Chromium (Playwright). CI runs it on
 every PR that touches `web/`, `crates/`, `rootfs/` or the `Dockerfile`
-(`ci.yml`, job `ux`, on the image that workflow builds once;
+(`ci.yml`, jobs `ux` and `ux-report`, on the image that workflow builds once;
 [required](#the-ux-suite-is-required) through `CI OK`), and a 10-minute
 memory run weekly (`.github/workflows/ux.yml`); the Playwright report is
 uploaded as the `playwright-report` artifact.
+
+In CI the suite runs as four shards, each on its own runner with its own
+instances and still one test at a time (#911). `scripts/ux-shard.sh` says
+which files run in which shard; `UX suite (report)` merges the shards' blob
+reports into the one `playwright-report` artifact and fails if a test is in
+no shard or in two. Shards go by file name, so a new e2e file needs no edit,
+unless its name starts with something other than a lowercase letter. A failed
+shard doesn't stop the others, and *Re-run failed jobs* repeats only that
+shard (and the report).
 
 Run it locally (Docker or Podman; Node only for `npm ci`):
 
 ```sh
 docker build -t ferrospot:dev .
 (cd web && npm ci)
-scripts/ux-test.sh ferrospot:dev                       # everything, about 5 minutes
+scripts/ux-test.sh ferrospot:dev                       # everything, about 20 minutes
 scripts/ux-test.sh ferrospot:dev e2e/a11y.e2e.ts       # one file
 scripts/ux-test.sh ferrospot:dev -g 'operator journey' # by title
+scripts/ux-shard.sh ferrospot:dev 3                    # one CI shard
+scripts/ux-test.sh ferrospot:dev --shard=2/4           # Playwright's own split, by test count
+scripts/ux-shard.sh --check                            # every test in one shard
 UX_SOAK_SECONDS=600 scripts/ux-test.sh ferrospot:dev e2e/smooth.e2e.ts
 ```
+
+`scripts/ux-test.sh` passes every argument after the image to `playwright
+test`.
 
 Open `web/playwright-report/index.html` for the results; each test lists its
 measurements (LCP, time to interactive, bytes, frame gaps, heap, axe findings).
@@ -608,6 +631,14 @@ measurements (LCP, time to interactive, bytes, frame gaps, heap, axe findings).
   fail a PR. Bytes transferred don't depend on the runner and are checked on
   every load. The test reports every sample (`LCP #1`, ...) and the median
   (`LCP`, ...); a failed test keeps the trace of every load.
+- **On CI, and after a miss** (decision 142, #908): on a CI runner (`CI`
+  set) the time budgets are 10 % higher (`BUDGETS.ciTimeAllowance`), and a
+  median over a time budget loads as many again and is checked on the median
+  of all the loads, so a real regression fails twice. The test reports the
+  budgets it used and, after a retry, the first median (`LCP, first
+  median`). The device budgets, bytes and the Pi's budgets
+  (`docs/resource-budgets.toml`) get no allowance; locally the device values
+  apply.
 - **Bytes on the wire** are what the phone receives: the image serves the web
   UI gzip-compressed (decision 58, #267), so the dashboard's first load is
   about 120 KiB rather than the 380 KiB of raw files. A first load measured
