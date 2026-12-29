@@ -631,6 +631,14 @@ measurements (LCP, time to interactive, bytes, frame gaps, heap, axe findings).
   fail a PR. Bytes transferred don't depend on the runner and are checked on
   every load. The test reports every sample (`LCP #1`, ...) and the median
   (`LCP`, ...); a failed test keeps the trace of every load.
+- **On CI, and after a miss** (decision 142, #908): on a CI runner (`CI`
+  set) the time budgets are 10 % higher (`BUDGETS.ciTimeAllowance`), and a
+  median over a time budget loads as many again and is checked on the median
+  of all the loads, so a real regression fails twice. The test reports the
+  budgets it used and, after a retry, the first median (`LCP, first
+  median`). The device budgets, bytes and the Pi's budgets
+  (`docs/resource-budgets.toml`) get no allowance; locally the device values
+  apply.
 - **Bytes on the wire** are what the phone receives: the image serves the web
   UI gzip-compressed (decision 58, #267), so the dashboard's first load is
   about 120 KiB rather than the 380 KiB of raw files. A first load measured
