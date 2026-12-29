@@ -26,10 +26,21 @@ field from #892/#893 now shows in them), `settings-ysf-startup-*`,
 and `-mobile` (with main's HTTPS section), and
 `settings-hostfiles-{desktop,dark-desktop,mobile,open-*,tip-desktop}`.
 
-**Not retaken:** `settings-networks-custom-rule-mobile`,
-`settings-networks-talkgroups-review-mobile`,
-`settings-hostfiles-mistake-desktop` and `settings-hostfiles-own-*`: the demo
-can't reach those states.
+**Retaken in PR #785 review round 1** (2026-12-29, same build and set-up),
+in the states they were first taken in:
+`settings-networks-custom-rule-mobile` (slot 2's own rule set through the
+demo's config API first, as for #510: the *Options* field now has its (i));
+`settings-hostfiles-mistake-desktop` (the *Talkgroup names* row closed by hand
+with a download address the hotspot refuses; the demo answers the API inside
+the tab, so the check was answered by wrapping its fetch with a 422 naming
+`hostfiles.talkgroups.url`, as for #740 B1); and
+`settings-hostfiles-own-desktop`, `-own-dark-desktop`, `-own-errors-desktop`
+and `-own-tip-desktop` (two made-up M17 entries saved through the config API,
+as for #740 B2a; the demo's own check finds the three bad lines). Each shows
+the credit heading with its (i) and no inline terms or generator lines.
+`settings-hostfiles-own-short-844x390`, `-own-errors-mobile` and
+`settings-networks-talkgroups-review-mobile` don't show the changed text and
+are unchanged. axe found nothing in any of the six retaken states.
 
 **axe** (WCAG 2.2 A/AA tags plus `target-size`): 0 on every desktop shot.
 On some phone states `target-size` flags a control partly under the sticky
