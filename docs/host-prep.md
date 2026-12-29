@@ -206,7 +206,7 @@ host.
    timer more often still, with the same pre-check. The pre-check asks
    every FerroSpot container that auto-update would restart, whatever its
    `ContainerName=` (two radios on one host, below), and logs a check that
-   fails (#661). A copy of the drop-in from before 2026-12-29 asks only the
+   fails (#661). A copy of the drop-in from before #661 was fixed asks only the
    container named `ferrospot`: download it again to cover other names.
 
    **Alternative: compose** (`podman compose up -d` with
