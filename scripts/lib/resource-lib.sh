@@ -70,6 +70,40 @@ within() {
 	awk -v m="$1" -v b="$2" 'BEGIN { exit (m + 0 <= b + 0) ? 0 : 1 }'
 }
 
+# ci_allowance <allowance>: the allowance on CI (the CI variable set and not
+# "false" or "0"; GitHub Actions sets CI=true), else 0. Shared runners are
+# noisier than a quiet device, so CI gets a stated margin over the device
+# budget; local and device runs are held to the budget itself (#908).
+ci_allowance() {
+	case ${CI:-} in
+	'' | false | 0) echo 0 ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# plus <a> <b>: the sum of two numbers, shortest form (1.0 + 0 is 1).
+plus() {
+	awk -v a="$1" -v b="$2" 'BEGIN { printf "%g\n", a + b }'
+}
+
+# measure_twice <limit> <command...>: runs the command, which prints one
+# number. If it is over <limit>, runs it once more, so one noisy window on a
+# shared runner doesn't fail the check but a real regression still does.
+# Prints the first value, or both separated by a space when it retried.
+# Exit 0 if the last value is within the limit, 1 otherwise (#908).
+measure_twice() {
+	lim=$1
+	shift
+	first=$("$@") || return 2
+	if within "$first" "$lim"; then
+		echo "$first"
+		return 0
+	fi
+	second=$("$@") || return 2
+	echo "$first $second"
+	within "$second" "$lim"
+}
+
 # growth_percent <measured> <baseline>: signed growth over the baseline, one
 # decimal. Exit 1 if the baseline isn't a positive number.
 growth_percent() {
