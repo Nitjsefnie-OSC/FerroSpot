@@ -95,20 +95,24 @@ cg() { ex cat "/sys/fs/cgroup/$1"; }
 # rows: label|measured|budget|status, printed at the end.
 : >"$work/rows"
 : >"$work/over"
-# row <label> <measured> <budget> <unit>
+# row <label> <measured> <budget> <unit> [<measured text> <budget text>]
+# The texts, when given, replace the numbers in the table and the failure
+# line (a retried measure, a budget with a CI allowance).
 row() {
+	shown=${5:-$2 $4}
+	limit=${6:-$3 $4}
 	if [ "$3" = none ]; then
 		st=info
 	elif within "$2" "$3"; then
 		st=ok
 	else
 		st=OVER
-		echo "$1: $2 $4 exceeds the budget of $3 $4" >>"$work/over"
+		echo "$1: $shown exceeds the budget of $limit" >>"$work/over"
 	fi
 	if [ "$3" = none ]; then
-		printf '%s|%s %s|-|%s\n' "$1" "$2" "$4" "$st" >>"$work/rows"
+		printf '%s|%s|-|%s\n' "$1" "$shown" "$st" >>"$work/rows"
 	else
-		printf '%s|%s %s|%s %s|%s\n' "$1" "$2" "$4" "$3" "$4" "$st" >>"$work/rows"
+		printf '%s|%s|%s|%s\n' "$1" "$shown" "$limit" "$st" >>"$work/rows"
 	fi
 }
 
@@ -250,15 +254,37 @@ fi
 
 ex /command/s6-svc -d /run/service/ferrospot-sim
 sleep 10
-echo "idle: ${idle_s} s"
-proc_ticks >"$work/ticks0"
-u0=$(cpu_usec)
-sleep "$idle_s"
-u1=$(cpu_usec)
-proc_ticks >"$work/ticks1"
 hz=$(ex getconf CLK_TCK)
-idle_cpu=$(cpu_percent $((u1 - u0)) "$idle_s")
-row "Idle CPU, container" "$idle_cpu" "$(b idle_cpu_percent)" "% core"
+# measure_idle: the container's CPU over one idle window, in % of one core.
+# Leaves the per-process tick dumps of that window in ticks0/ticks1.
+measure_idle() {
+	# Runs in a command substitution where `set -e` is off: check each step.
+	echo "idle: ${idle_s} s" >&2
+	proc_ticks >"$work/ticks0" || return 1
+	u0=$(cpu_usec) || return 1
+	sleep "$idle_s"
+	u1=$(cpu_usec) || return 1
+	proc_ticks >"$work/ticks1" || return 1
+	cpu_percent $((u1 - u0)) "$idle_s"
+}
+# The device budget, plus the CI allowance on shared runners (#908). A window
+# over the limit is measured once more; the check fails only if both are over,
+# and the table shows both values.
+idle_budget=$(b idle_cpu_percent)
+idle_allow=$(ci_allowance "$(b ci_idle_cpu_allowance_percent)")
+idle_limit=$(plus "$idle_budget" "$idle_allow")
+idle_text="$idle_budget % core"
+[ "$idle_allow" = 0 ] || idle_text="$idle_text + $idle_allow CI allowance"
+idle_vals=$(measure_twice "$idle_limit" measure_idle) || [ $? -eq 1 ] || fail "idle CPU measurement"
+idle_cpu=${idle_vals##* }
+case $idle_vals in
+*' '*)
+	echo "idle CPU ${idle_vals%% *} % core was over ${idle_limit}; measured a second window: $idle_cpu % core"
+	idle_shown="${idle_vals%% *}, then $idle_cpu % core (retried)"
+	;;
+*) idle_shown="$idle_cpu % core" ;;
+esac
+row "Idle CPU, container" "$idle_cpu" "$idle_limit" "% core" "$idle_shown" "$idle_text"
 # Who uses it: per program, from /proc/<pid>/stat (tick resolution).
 cpu_by_process "$work/ticks0" "$work/ticks1" "$hz" "$idle_s" >"$work/idle.procs"
 while read -r comm pct; do
