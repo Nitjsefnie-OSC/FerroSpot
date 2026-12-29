@@ -933,9 +933,14 @@ export interface Messages {
   'settings.networks.addressHelp': Record<never, never>
   'settings.networks.apiKey': Record<never, never>
   'settings.networks.apiKeyHelp': Record<never, never>
+  'settings.networks.apiKeyNotChecked': Record<never, never>
+  'settings.networks.apiKeyNotUsed': { name: string | number }
+  'settings.networks.apiKeyRefused': Record<never, never>
   'settings.networks.apiKeyRemove': Record<never, never>
   'settings.networks.apiKeyShow': Record<never, never>
   'settings.networks.apiKeyTip': Record<never, never>
+  'settings.networks.apiKeyUnreachable': Record<never, never>
+  'settings.networks.apiKeyValid': Record<never, never>
   'settings.networks.bmPasswordLong': Record<never, never>
   'settings.networks.bmPasswordSpecial': Record<never, never>
   'settings.networks.dmrIntro': Record<never, never>

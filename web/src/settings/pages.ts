@@ -28,6 +28,7 @@ import { HOSTFILE_FIELDS } from './hostfiles/rows.ts'
 import { CantRunWarning } from './RadioModes.tsx'
 import StationIdWarning from './StationIdWarning.tsx'
 import { StationDmrFix } from './DmrFix.tsx'
+import ApiKeyStatus from './dmr/ApiKeyStatus.tsx'
 import FrequencySection from './radio/FrequencySection.tsx'
 import StartupSection from './ysf/StartupSection.tsx'
 import { preloadStartupPicker } from './ysf/pickerChunk.ts'
@@ -352,6 +353,7 @@ export const PAGES: readonly PageSpec[] = [
                 trim: true,
                 removeOnly: (entry) => !isBrandMeister(entry?.address),
               },
+              warning: ApiKeyStatus,
               when: (_doc, entry, saved) => isBrandMeister(entry?.address) || entry?.api_key !== undefined || saved !== undefined,
             },
             // The suffix select, the login it gives and a login of its own
