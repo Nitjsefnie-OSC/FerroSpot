@@ -142,16 +142,22 @@
   margin: 0;
 }
 
-/* Networks page: one card per mode, stacked, at most a readable width. */
-.networks-page {
-  display: grid;
-  gap: var(--space-4);
-  max-width: 48rem;
+/* Networks page: the same page frame as the others (#556), so the heading
+ * sits where every page's does and nothing is centred. One card per mode,
+ * stacked, each at most a readable width; the space under the h1 is its own
+ * margin, as on System. */
+.networks-page > * + * {
+  margin-top: var(--space-4);
+}
+
+.networks-page > h1 + * {
+  margin-top: 0;
 }
 
 .networks-mode {
   display: grid;
   gap: var(--space-3);
+  max-width: 48rem;
 }
 
 .networks-mode h2 {
