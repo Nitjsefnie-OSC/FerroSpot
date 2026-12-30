@@ -724,15 +724,26 @@ Which image tag to follow:
 | Tag | What it gets you |
 |---|---|
 | `:main` | Every merge, as it lands: development builds. What the test beds run, and today the only choice. |
-| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. |
+| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. Neither ever moves to a candidate or back to an older release. |
 | `:0.1.0`, `:0.1.0-rc.1` | Exactly that release or candidate; never changes. |
 | `:sha-<commit>` | Exactly that build of `main`; never changes. |
 
-To pin a version, or to roll back to one, see *Going back to an earlier
-image* below: put the tag in `90-pin.conf`, for example
-`Image=ghcr.io/gx1400/ferrospot:0.1.0` once that release exists. A 0.x MINOR
-step (0.1 to 0.2) may need you to change your config, and its release notes
-say how; a PATCH step never does.
+To follow releases instead of `main`, put the tag in a drop-in the same
+way as a pin (*Going back to an earlier image* below), for example
+`Image=ghcr.io/gx1400/ferrospot:0.1` in `90-pin.conf`: auto-update then
+brings each 0.1.x fix and nothing else. To pin one version, or to roll back
+to one, use its full tag, `Image=ghcr.io/gx1400/ferrospot:0.1.0`. All of
+this applies once that release exists. Release images are signed with the
+same key as `main`'s, so the signature check of step 4.3 covers them.
+
+**What changed.** Every release and candidate has a page under
+[Releases](https://github.com/gx1400/FerroSpot/releases) on GitHub with
+its changes in groups; *Action needed* comes first and is usually empty.
+[`CHANGELOG.md`](../CHANGELOG.md) keeps the same notes for every release
+in one file. A 0.x MINOR step (0.1 to 0.2) may need you to change your
+config, and its notes and the [upgrade notes](upgrade-notes.md) say how; a
+PATCH step never does. A candidate (`-rc.N`) is for testing: *About* never
+offers one as an update.
 
 **Updates.** With steps 4.3 and 4.4 the hotspot checks hourly for a new
 `ghcr.io/gx1400/ferrospot:main` and restarts with it. The few updates that

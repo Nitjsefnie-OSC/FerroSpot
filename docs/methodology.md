@@ -159,27 +159,69 @@ About page and the status sheets all show the same string. A test fails when
 `Cargo.toml`. No release is tagged yet: the first, `v0.1.0`, comes when the
 milestone *v0.1: on the air* closes.
 
-**Release checklist** (the maintainer or the delegate; the release workflow
-that publishes the image and notes is part B of #420):
+**What a tag does** (decision 143). Pushing a `v*` tag runs the image
+workflow (`image.yml`) on that commit, the same jobs as a `main` build:
+scan, push by digest, scan each platform, sign, pull under the shipped
+policy, attest, and only then tag. The tag build reuses `main`'s cached
+layers and rebuilds the version layer, so nothing is compiled twice as
+long as the tagged commit is still `main`'s newest build; later it compiles
+again from the same sources, which takes much longer and changes nothing
+else. Two things differ from a `main` build:
+
+- **The image tags** come from `scripts/release.mjs tags`: `:X.Y.Z-rc.N`
+  for a candidate; `:X.Y.Z` for a release, plus `:X.Y` and `:latest` while
+  no newer release tag exists. `:main` and `:sha-<commit>` are not touched.
+- **The *GitHub release* job** runs after the image is tagged. It writes the
+  notes with `scripts/release.mjs notes`: the pull requests merged since
+  the previous tag, by title, under *Action needed* (the pull request added
+  to `docs/upgrade-notes.md`, or its title is marked `!` or `BREAKING`),
+  *Features and changes*, *Fixes* and a folded *Tests, CI and docs*. A
+  candidate is published at once as a pre-release. A release is created as
+  a **draft**, for step 6 below. A release that already exists is left as
+  it is.
+
+Every other run of the workflow, pull requests included, prints *what a
+candidate tagged here would publish* in the *Prepare build inputs* job's
+summary: the tag list and the notes, from the same script. Read it before
+tagging. `node scripts/release.mjs dry-run` prints the same from a full
+clone. So a pull request says in its title what an operator would want to
+read in the notes, and puts anything an existing install must act on in
+`docs/upgrade-notes.md`; no pull request edits `CHANGELOG.md`.
+
+**Release checklist** (the maintainer; only an admin can create a `v*` tag):
 
 1. The milestone is closed, or what's left is moved, and `main` is green
    (every workflow, not only CI).
 2. `Cargo.toml`'s `[workspace.package] version` is the version to release,
    and `web/package.json` and `web/package-lock.json` say the same (the sync
    test checks it). If not, fix it in a PR first.
-3. For a candidate, tag `vX.Y.Z-rc.N` on the commit and let the test beds or
-   the soak run on that image; fix and tag `rc.N+1` until it holds.
-4. Tag the release on the same commit as the last candidate, signed and
-   annotated: `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag.
-   The build stops if the tag doesn't match `Cargo.toml`.
-5. Check that the image reports it: `GET /api/v1/about` gives
-   `"version": "X.Y.Z"` and `"channel": "release"`; the About page says
-   *FerroSpot X.Y.Z (sha)*.
-6. Write the release notes: features, fixes and *action needed* (each MINOR
-   with its upgrade note and config migration).
+3. For a candidate, tag `vX.Y.Z-rc.N` on the commit, signed and annotated
+   (`git tag -s vX.Y.Z-rc.N -m "FerroSpot X.Y.Z-rc.N"`), and push the tag.
+   When the workflow is green, put the test beds or the soak on
+   `:X.Y.Z-rc.N`; fix on `main` and tag `rc.N+1` until it holds.
+4. Tag the release on the same commit as the last candidate:
+   `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag. The build
+   stops if the tag doesn't match `Cargo.toml`.
+5. When the workflow is green, check that the image reports it: `GET
+   /api/v1/about` on `:X.Y.Z` gives `"version": "X.Y.Z"` and `"channel":
+   "release"`; the About page says *FerroSpot X.Y.Z (sha)*. The image tags
+   are live from this point; the release isn't announced yet.
+6. Open the draft under *Releases*. Edit the notes: move anything in the
+   wrong group, write *Action needed* in full sentences (each MINOR with its
+   upgrade note and config migration), and cut what no operator needs. Then
+   publish it. From then on GitHub shows it as the latest release, and the
+   About page's update check offers it.
 7. In the next PR to `main`, raise `Cargo.toml` and `web/package.json` to the
    next version (the next PATCH or MINOR), so `main` builds read
-   `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released.
+   `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released,
+   and copy the published notes into `CHANGELOG.md` under
+   `## [X.Y.Z] - YYYY-MM-DD` (`gh release view vX.Y.Z --json body --jq
+   .body`), above the earlier entries.
+
+If the workflow fails on a tag, fix the cause on `main` and tag the next
+candidate; a `v*` tag is never moved or deleted (the tag ruleset refuses
+it). Not tried yet: no tag has been pushed, so the publish and release jobs
+on a tag have only run as far as the dry run and the scripts' tests.
 
 ## Quality gates (before every push)
 

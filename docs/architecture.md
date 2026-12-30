@@ -1554,7 +1554,12 @@ systemd starts at boot, and `compose.example.yaml`).
   its provenance to GitHub's attestation store only (not the registry: a
   bundle on the index would hide its signatures from `cosign verify`,
   decision 141), and only then tags it. A digest that fails the scan, the signing or that pull stays
-  untagged in GHCR. The logic of those steps lives in
+  untagged in GHCR. On a `v*` tag the tags are the version tags
+  `scripts/release.mjs` names (`:X.Y.Z-rc.N`, or `:X.Y.Z` with `:X.Y` and
+  `:latest` while it is the newest release), and a last job creates the
+  GitHub release with notes generated from the merged pull requests
+  (decision 143, [methodology](methodology.md#versions-and-releases)); other
+  runs print a dry run of both. The logic of those steps lives in
   `scripts/image-platforms.sh`, `image-scan.sh`, `image-sign.sh`,
   `image-verify-signed.sh`, `image-tag.sh` and `check-cargo-crates.sh`;
   `scripts/test-image-scripts.sh` tests them with stub `docker`, `grype` and
