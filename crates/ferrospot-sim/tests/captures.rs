@@ -123,7 +123,7 @@ fn captures_hold_only_pseudonyms_and_test_ids() {
     let keep = consent();
     for &(name, _, _) in CAPTURES {
         let text = std::fs::read_to_string(dir().join(name)).unwrap();
-        let bad = scrub::offenders(&text, &keep);
+        let bad = callsign_offenders(&text, &keep);
         assert!(
             bad.is_empty(),
             "{name}: run `ferrospot-sim scrub` on it: {bad:?}"
@@ -136,21 +136,39 @@ fn captures_hold_only_pseudonyms_and_test_ids() {
     }
 }
 
+/// The scrub's own check, line by line: JSON values only, since upstream
+/// message keys (`M17GNSS`) have the callsign shape.
+fn callsign_offenders(text: &str, keep: &[String]) -> Vec<String> {
+    text.lines()
+        .flat_map(|line| match serde_json::from_str(line) {
+            Ok(v) => scrub::json_offenders(&v, keep),
+            Err(_) => scrub::offenders(line, keep),
+        })
+        .collect()
+}
+
+#[test]
+fn the_callsign_guard_skips_keys_but_not_values() {
+    let m17 = r#"{"t":0,"kind":"mqtt","topic":"m17-gateway/json","payload":{"M17GNSS":{"src_callsign":"X1AAAB"}}}"#;
+    assert_eq!(callsign_offenders(m17, &[]), Vec::<String>::new());
+    let bad = format!("{}\nnot json XX0ABC", m17.replace("X1AAAB", "XX0DEF"));
+    assert_eq!(callsign_offenders(&bad, &[]), ["XX0DEF", "XX0ABC"]);
+}
+
 /// Addresses left in a capture must be loopback or the RFC 5737 / RFC 3849
-/// documentation ranges the scrub writes.
+/// documentation ranges the scrub writes, found the way the scrub finds
+/// them (ports and all), and MAC addresses its placeholder.
 #[test]
 fn captures_hold_only_documentation_addresses() {
     for &(name, _, _) in CAPTURES {
         let text = std::fs::read_to_string(dir().join(name)).unwrap();
-        for word in text.split(|c: char| !(c.is_ascii_hexdigit() || c == '.' || c == ':')) {
-            let word = word.trim_matches(|c| c == '.' || c == ':');
-            if let Ok(ip) = word.parse::<std::net::IpAddr>() {
-                let ok = ip.is_loopback()
-                    || ip.is_unspecified()
-                    || word.starts_with("192.0.2.")
-                    || word.starts_with("2001:db8:");
-                assert!(ok, "{name}: real-looking address {word}");
-            }
-        }
+        let bad = scrub::offending_addresses(&text);
+        assert!(bad.is_empty(), "{name}: real-looking addresses {bad:?}");
     }
+}
+
+#[test]
+fn the_address_guard_sees_ports() {
+    let text = "to 172.16.5.4:62031, [fd12::7]:62030 and 192.0.2.10:62031 via 127.0.0.1:1883";
+    assert_eq!(scrub::offending_addresses(text), ["172.16.5.4", "fd12::7"]);
 }

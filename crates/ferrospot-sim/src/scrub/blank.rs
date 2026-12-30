@@ -114,11 +114,7 @@ impl State {
     }
 
     fn ip(&mut self, ip: IpAddr) -> Result<IpAddr, ScrubError> {
-        let doc = match ip {
-            IpAddr::V4(a) => a.octets()[..3] == [192, 0, 2],
-            IpAddr::V6(a) => a.segments()[..2] == [0x2001, 0xdb8],
-        };
-        if doc || ip.is_loopback() || ip.is_unspecified() {
+        if kept(ip) {
             return Ok(ip);
         }
         if let Some(m) = self.ips.get(&ip) {
@@ -136,47 +132,103 @@ impl State {
         Ok(m)
     }
 
-    /// IP and MAC addresses: runs of hex digits, dots and colons. Ours are
-    /// mapped to documentation addresses in order of appearance.
+    /// IP and MAC addresses ([`find_addresses`]). Ours are mapped to
+    /// documentation addresses in order of appearance.
     fn addresses(&mut self, s: &str, edits: &mut Vec<Edit>) -> Result<(), ScrubError> {
-        let is_addr = |c: char| c.is_ascii_hexdigit() || c == '.' || c == ':';
-        let mut start = None;
-        for (i, c) in s.char_indices().chain(std::iter::once((s.len(), ' '))) {
-            match (is_addr(c), start) {
-                (true, None) => start = Some(i),
-                (false, Some(st)) => {
-                    start = None;
-                    let run = s.get(st..i).unwrap_or("");
-                    let a = st + (run.len() - run.trim_start_matches(['.', ':']).len());
-                    let tok = run.trim_matches(['.', ':']);
-                    let host = tok
-                        .parse::<IpAddr>()
-                        .ok()
-                        .map(|ip| (ip, tok.len()))
-                        .or_else(|| {
-                            let (h, _port) = tok.rsplit_once(':')?;
-                            h.parse::<Ipv4Addr>()
-                                .ok()
-                                .map(|ip| (IpAddr::V4(ip), h.len()))
-                        });
-                    let mac = tok.split(':').count() == 6
-                        && tok
-                            .split(':')
-                            .all(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()));
-                    if let Some((ip, len)) = host {
-                        let m = self.ip(ip)?;
-                        if m != ip {
-                            edits.push((a, a + len, m.to_string()));
-                        }
-                    } else if mac {
-                        edits.push((a, a + tok.len(), MAC.to_owned()));
+        for (a, b, found) in find_addresses(s) {
+            match found {
+                Found::Ip(ip) => {
+                    let m = self.ip(ip)?;
+                    if m != ip {
+                        edits.push((a, b, m.to_string()));
                     }
                 }
-                _ => {}
+                Found::Mac => edits.push((a, b, MAC.to_owned())),
             }
         }
         Ok(())
     }
+}
+
+/// Whether the scrub leaves an address as it is: loopback, unspecified, or
+/// the RFC 5737 / RFC 3849 documentation ranges it maps addresses to.
+fn kept(ip: IpAddr) -> bool {
+    let doc = match ip {
+        IpAddr::V4(a) => a.octets()[..3] == [192, 0, 2],
+        IpAddr::V6(a) => a.segments()[..2] == [0x2001, 0xdb8],
+    };
+    doc || ip.is_loopback() || ip.is_unspecified()
+}
+
+enum Found {
+    Ip(IpAddr),
+    Mac,
+}
+
+/// The IP and MAC addresses in `s` as byte ranges, a port left out: runs
+/// of hex digits, dots and colons. A run that isn't an address is tried
+/// again after each colon, for an address glued to a word (`Feed:10.1.2.3`).
+fn find_addresses(s: &str) -> Vec<(usize, usize, Found)> {
+    let is_addr = |c: char| c.is_ascii_hexdigit() || c == '.' || c == ':';
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in s.char_indices().chain(std::iter::once((s.len(), ' '))) {
+        match (is_addr(c), start) {
+            (true, None) => start = Some(i),
+            (false, Some(mut a)) => {
+                start = None;
+                loop {
+                    let run = s.get(a..i).unwrap_or("");
+                    a += run.len() - run.trim_start_matches(['.', ':']).len();
+                    let tok = run.trim_matches(['.', ':']);
+                    if let Some((len, found)) = address(tok) {
+                        out.push((a, a + len, found));
+                        break;
+                    }
+                    let Some(colon) = tok.find(':') else { break };
+                    a += colon + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `tok` as an address: its length without a port, and what it is.
+fn address(tok: &str) -> Option<(usize, Found)> {
+    if let Ok(ip) = tok.parse::<IpAddr>() {
+        return Some((tok.len(), Found::Ip(ip)));
+    }
+    if let Some((h, _port)) = tok.rsplit_once(':')
+        && let Ok(ip) = h.parse::<Ipv4Addr>()
+    {
+        return Some((h.len(), Found::Ip(IpAddr::V4(ip))));
+    }
+    let mac = tok.split(':').count() == 6
+        && tok
+            .split(':')
+            .all(|p| p.len() == 2 && p.bytes().all(|c| c.is_ascii_hexdigit()));
+    mac.then_some((tok.len(), Found::Mac))
+}
+
+/// The addresses in `text` that a committed capture may not hold: an IP
+/// address the scrub would have mapped, or a MAC address other than its
+/// placeholder. The guard test uses this, so the scrub and the guard can't
+/// find addresses differently.
+#[must_use]
+pub fn offending_addresses(text: &str) -> Vec<String> {
+    find_addresses(text)
+        .into_iter()
+        .filter_map(|(a, b, found)| {
+            let tok = text.get(a..b).unwrap_or("");
+            let bad = match found {
+                Found::Ip(ip) => !kept(ip),
+                Found::Mac => tok != MAC,
+            };
+            bad.then(|| tok.to_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -201,6 +253,32 @@ mod tests {
         assert_eq!(
             out.unwrap(),
             r#""no password here, hostname=REDACTED at 192.0.2.5 and 127.0.0.1""#
+        );
+    }
+
+    #[test]
+    fn m17_gnss_is_zeroed() {
+        let out = one(
+            r#"{"M17GNSS":{"timestamp":"t4","source":"rf","src_callsign":"XX0ABC",
+                "data_source":1,"station_type":2,"latitude":39.5,"longitude":-98.35,
+                "altitude":39,"speed":62,"bearing":35}}"#,
+        );
+        assert_eq!(
+            out.unwrap(),
+            r#"{"M17GNSS":{"altitude":0,"bearing":35,"data_source":1,"latitude":0.0,"longitude":0.0,"source":"rf","speed":62,"src_callsign":"X1AAAB","station_type":2,"timestamp":"t4"}}"#
+        );
+    }
+
+    #[test]
+    fn addresses_with_ports_or_glued_to_a_word() {
+        let out = one(r#""Feed:10.1.2.3 to 172.16.5.4:62031 [fd12::7]:62030 at 192.0.2.99:62031""#);
+        assert_eq!(
+            out.unwrap(),
+            r#""Feed:192.0.2.10 to 192.0.2.11:62031 [2001:db8::c]:62030 at 192.0.2.99:62031""#
+        );
+        assert_eq!(
+            offending_addresses("15:29:29.290 Feed:10.1.2.3 aa:bb:cc:dd:ee:ff 02:00:00:00:00:00"),
+            ["10.1.2.3", "aa:bb:cc:dd:ee:ff"]
         );
     }
 

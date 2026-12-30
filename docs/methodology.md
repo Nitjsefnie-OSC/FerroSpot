@@ -530,15 +530,20 @@ fixture in three steps (SR-20):
    names, positions, MACs, host names, SSIDs, USB serial paths and secrets
    are blanked, and addresses become RFC 5737 / RFC 3849 ones. Talkgroups,
    service IDs (9990, 4000), reflectors, modes, counts and timestamps stay.
-   A callsign or ID in a place the scrub doesn't know fails the run with its
-   record number, and nothing is written. `--print-map` shows the mapping on
+   M17 records: an `M17GNSS` position keeps its fields with the latitude,
+   longitude and altitude zeroed, and an `M17Packet`'s SMS `text` and its
+   `data` are blanked to `X`s and `0`s of the same length. A callsign or
+   ID in a place the scrub doesn't know fails the run with its record
+   number, and nothing is written. `--print-map` shows the mapping on
    stderr for checking. Only `mqtt` records are scrubbed; serial records are
    copied with a warning, so serial captures and audio come only from
    consenting operators.
 3. **Commit** the output under `crates/ferrospot-sim/tests/fixtures/captures/`
    and add it to `CAPTURES` in `tests/captures.rs`, whose guard fails on any
-   other callsign, station ID or address. `--keep <CALL>` keeps a callsign
-   as it is only for an operator who agreed in writing on #147; add it to
+   other callsign or station ID (in JSON values; keys such as `M17GNSS`
+   aren't stations) or address (found the way the scrub finds them, with a
+   port or glued to a word). `--keep <CALL>` keeps a callsign as it is
+   only for an operator who agreed in writing on #147; add it to
    `consent.txt` there, with the link to that comment.
 
 ## Resource budgets and the headless image
