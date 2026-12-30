@@ -49,8 +49,9 @@ struct Bed {
     key_reports: watch::Receiver<Option<crate::bm_api::Report>>,
     /// The router's services: which ones it restarted.
     services: Arc<Recorder>,
-    /// Held, so waits for idle in the router don't end as a shutdown.
-    _shutdown: watch::Sender<bool>,
+    /// Held, so waits for idle in the router don't end as a shutdown;
+    /// `true` shuts the router's waits down.
+    shutdown: watch::Sender<bool>,
     /// The router's limit on waits for idle.
     idle_waits: Arc<tokio::sync::Semaphore>,
 }
@@ -148,7 +149,7 @@ impl Bed {
             csrf: body["csrf_token"].as_str().unwrap().to_owned(),
             key_reports,
             services,
-            _shutdown: shutdown,
+            shutdown,
             idle_waits,
         }
     }

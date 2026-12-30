@@ -629,9 +629,7 @@ async fn save_once_made(
 ) {
     match settle::wait(state, &save.wanted, before.as_ref(), seq).await {
         settle::Ended::Done => log_saved(&keep_link(state, save.keep).await),
-        ended => tracing::info!(
-            "link control: the M17 change isn't saved as the startup link ({ended:?}), so it stays as it was"
-        ),
+        ended => tracing::info!("link control: M17 startup link left as it was: {ended:?}"),
     }
 }
 
@@ -648,15 +646,12 @@ async fn restore_unless_made(
     if !matches!(ended, settle::Ended::Refused | settle::Ended::TimedOut) {
         return;
     }
+    let why = format!("the M17 link wasn't established ({ended:?})");
     if saved_text(&state.paths, &restore.keep).is_err() {
-        tracing::info!(
-            "link control: the M17 link wasn't established ({ended:?}); the settings changed since, so they stay"
-        );
+        tracing::info!("link control: {why}; the settings changed since, so they stay");
         return;
     }
-    tracing::info!(
-        "link control: the M17 link wasn't established ({ended:?}): putting the startup link back"
-    );
+    tracing::info!("link control: {why}: putting the startup link back");
     log_saved(&keep_link(state, restore.keep).await);
 }
 

@@ -109,6 +109,40 @@ async fn an_unlink_is_saved_only_once_it_stands() {
     assert_eq!(m17_startup(&bed).0, None);
 }
 
+/// A link made by radio while an unlink settles: the unlink waits on, and
+/// is saved once no link stands again.
+#[tokio::test]
+async fn an_unlink_waits_on_while_a_link_comes_back() {
+    let (bed, _fake) = live_bed("links-m17-save-unlink-back", |s| {
+        s.m17_saves.settle = std::time::Duration::from_millis(300);
+    })
+    .await;
+    let before = m17_config(&bed);
+    m17_said(&bed, "t1", "linking", "established", "M17-M17 C");
+    let (status, _) = bed.post("m17", json!({"action": "unlink"})).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    m17_said(&bed, "t2", "unlinked", "remote", "M17-M17 C");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    m17_said(&bed, "t3", "linking", "established", "M17-XOR A");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(m17_config(&bed), before);
+    m17_said(&bed, "t4", "unlinked", "remote", "M17-XOR A");
+    m17_saved(&bed, None).await;
+}
+
+/// The hotspot shutting down ends the wait: nothing saved.
+#[tokio::test]
+async fn shutting_down_saves_nothing() {
+    let (bed, _fake) = live_bed("links-m17-save-shutdown", |_| {}).await;
+    let before = m17_config(&bed);
+    m17_live_link(&bed, "M17-XOR A").await;
+    bed.shutdown.send(true).unwrap();
+    m17_a_moment().await;
+    m17_said(&bed, "t1", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
+    assert_eq!(m17_config(&bed), before);
+}
+
 /// An unlink m17-gateway never reports, while a link is up, saves nothing.
 #[tokio::test]
 async fn an_unanswered_unlink_saves_nothing() {
