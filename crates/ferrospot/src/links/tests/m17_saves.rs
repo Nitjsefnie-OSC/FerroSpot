@@ -136,6 +136,9 @@ async fn shutting_down_saves_nothing() {
     let (bed, _fake) = live_bed("links-m17-save-shutdown", |_| {}).await;
     let before = m17_config(&bed);
     m17_live_link(&bed, "M17-XOR A").await;
+    // Told it isn't shutting down: it waits on.
+    bed.shutdown.send(false).unwrap();
+    m17_a_moment().await;
     bed.shutdown.send(true).unwrap();
     m17_a_moment().await;
     m17_said(&bed, "t1", "linking", "established", "M17-XOR A");
