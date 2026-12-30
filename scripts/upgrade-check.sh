@@ -180,7 +180,9 @@ missing=$(awk '{ print $2 }' "$dir/before" | while read -r f; do
 done)
 [ -z "$missing" ] || fail "files gone after the upgrade: $missing"
 # These are the user's: the new image must not change them. Everything else
-# (downloads, caches) may be refreshed.
+# (downloads, caches) may be refreshed. The config is compared byte for byte
+# because no image migrates it yet; once one does (NFR-12 allows automatic
+# changes on start), compare the API's view of it for that pair instead.
 for f in /config/ferrospot.toml /data/secrets/accounts.json /data/radio-id /data/notes.txt; do
 	b=$(grep " ${f}\$" "$dir/before" | cut -d' ' -f1)
 	a=$(grep " ${f}\$" "$dir/after" | cut -d' ' -f1)
