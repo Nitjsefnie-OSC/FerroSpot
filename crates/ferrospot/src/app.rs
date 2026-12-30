@@ -128,6 +128,8 @@ pub struct State {
     pub gps_test_wait: std::time::Duration,
     /// The M17 link test's wait and rate limit (#786).
     pub m17_tests: crate::links::m17_probe::Tests,
+    /// M17 link changes waiting to be saved as the startup link (#930).
+    pub m17_saves: crate::links::settle::Saves,
     /// `[metrics]` of the applied config (#299).
     pub metrics: crate::metrics::Settings,
     /// The dashboard layouts on disk (#296).
@@ -215,6 +217,7 @@ impl State {
             gps,
             gps_test_wait: crate::gps::http::TEST_WAIT,
             m17_tests: crate::links::m17_probe::Tests::default(),
+            m17_saves: crate::links::settle::Saves::default(),
             metrics,
             layouts,
             metrics_sample: crate::metrics::SAMPLE_INTERVAL,

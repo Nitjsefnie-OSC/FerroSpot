@@ -1847,7 +1847,8 @@ the radio).
   wherever the link control renders; the Now card doesn't change, and
   someone signed out sees none of it. A DMR talkgroup switched from here has
   no startup setting, so its slot says *Dropped on restart.* M17 saves every
-  link as its startup link already (decision 135): no line, no button.
+  link a reflector accepts as its startup link already (decisions 135 and
+  144): no line, no button.
   D-Star's panel has the same line and button at its top, above the search:
   the default link is `[dstar] startup`, the quiet spell is `reconnect`'s
   minutes, *Always returns to …* is its `fixed`, and a link still waiting
@@ -1949,7 +1950,11 @@ the radio).
     already linking to. Either button goes once pressed, so focus goes to
     Link once the panel takes changes again (the result, or a refusal), as
     after *Stop waiting*. A live change is saved as the startup link too,
-    without a restart (*How this works* says so). Screenshot:
+    without a restart (*How this works* says so), once m17-gateway reports
+    it made: a link once the reflector accepts it (*Linked*), an unlink once
+    it stands (decision 144). A refused link, one that never answers, or one
+    replaced by a newer request saves nothing, so a restart goes back to the
+    last link a reflector accepted. Screenshot:
     `networks-m17-still-linking-mobile-light`. *Saved,
     but m17-gateway didn't restart. Open System to check it.* when the
     restart failed; otherwise the server's sentence. Failures are in the
@@ -1968,6 +1973,7 @@ the radio).
     link is the one refused. A refusal FerroSpot makes before sending (an
     unknown reflector, an unlisted module) keeps its *…Nothing was
     changed…* sentence and offers no Relink, since nothing was dropped.
+    A refusal saves nothing, so the default link stays what it was (#930).
     After your own Link press the sentence is only read out in the progress
     line, and focus goes to Relink (or Link). Screenshots:
     `networks-m17-refused-desktop-light`, `networks-m17-unlisted-module-desktop-light`.
