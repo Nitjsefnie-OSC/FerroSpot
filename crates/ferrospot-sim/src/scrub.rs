@@ -183,6 +183,34 @@ pub fn offenders(text: &str, keep: &[String]) -> Vec<String> {
     out
 }
 
+/// [`offenders`] in the values of a JSON document, never its object keys:
+/// upstream message keys such as m17-gateway's `M17GNSS` have the callsign
+/// shape. A number under a key that says it isn't a station (`tg`) is
+/// checked with that key before it, as in a log line.
+#[must_use]
+pub fn json_offenders(v: &Value, keep: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    json_walk(v, "", keep, &mut out);
+    out
+}
+
+fn json_walk(v: &Value, key: &str, keep: &[String], out: &mut Vec<String>) {
+    let leaf = |text: &str| {
+        if lower_in(Some(key), BEFORE_NOT_STATION) {
+            offenders(&format!("{key} {text}"), keep)
+        } else {
+            offenders(text, keep)
+        }
+    };
+    match v {
+        Value::Object(map) => map.iter().for_each(|(k, c)| json_walk(c, k, keep, out)),
+        Value::Array(items) => items.iter().for_each(|c| json_walk(c, key, keep, out)),
+        Value::String(s) => out.extend(leaf(s)),
+        Value::Number(n) => out.extend(leaf(&n.to_string())),
+        Value::Bool(_) | Value::Null => {}
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     own: Option<String>,
@@ -241,6 +269,7 @@ impl State {
             Value::Object(map) => {
                 let inner = Ctx {
                     group: map.get("group").and_then(Value::as_str) == Some("yes"),
+                    packet: key == "M17Packet",
                     text: (key == "Text").then(|| {
                         map.get("mode")
                             .and_then(Value::as_str)
@@ -288,6 +317,10 @@ impl State {
         Ok(match lk {
             "src_ext" => "R".repeat(s.len()),
             "value" if ctx.text.as_deref() == Some("D-Star") => "X".repeat(s.chars().count()),
+            // An M17 SMS is free text like slow data, and a data packet can
+            // carry any payload (a position, a name): blanked, length kept.
+            "text" if ctx.packet => "X".repeat(s.chars().count()),
+            "data" if ctx.packet => "0".repeat(s.len()),
             "value" if ctx.text.is_some() => self.alias(s)?,
             "src_info" if is_callsign(first) => {
                 self.note_call(first)?;
@@ -420,6 +453,8 @@ fn apply(s: &str, mut edits: Vec<Edit>) -> String {
 #[derive(Debug, Default)]
 struct Ctx {
     group: bool,
+    /// Inside m17-gateway's `M17Packet`.
+    packet: bool,
     text: Option<String>,
 }
 
@@ -489,8 +524,7 @@ pub fn scrub(files: &[(String, Vec<Record>)], opts: &Options) -> Result<Scrubbed
                         Err(Fail::Miss((what, token))) => return Err(at(what, token)),
                         Ok(()) => {}
                     }
-                    if replace && let Some(token) = offenders(&payload.to_string(), &st.keep).pop()
-                    {
+                    if replace && let Some(token) = json_offenders(payload, &st.keep).pop() {
                         return Err(at("token left after the scrub", token));
                     }
                 } else if replace {
@@ -568,6 +602,48 @@ mod tests {
         let err = one(r#"{"DMR":{"dst_id":3101234,"group":"yes"}}"#).unwrap_err();
         let left = "token left after the scrub";
         assert!(matches!(err, ScrubError::Unknown { what, .. } if what == left));
+    }
+
+    #[test]
+    fn m17_records_scrub_clean() {
+        // The message key has the callsign shape; only values are checked.
+        let gnss = one(
+            r#"{"M17GNSS":{"timestamp":"t4","source":"rf","src_callsign":"XX0ABC",
+                "data_source":1,"station_type":2,"latitude":39.5,"longitude":-98.35,
+                "altitude":39,"speed":62,"bearing":35}}"#,
+        )
+        .unwrap();
+        assert!(gnss.contains(r#""src_callsign":"X1AAAB""#), "{gnss}");
+        assert!(!gnss.contains("XX0ABC"), "{gnss}");
+        // SMS text and packet data are blanked, keeping their length.
+        let sms = one(
+            r#"{"M17Packet":{"timestamp":"t2","source":"rf","src_callsign":"XX0ABC",
+                "dst_callsign":"XX0DEF","protocol":5,"length":32,
+                "text":"Fred here, 555-0100 Springfield","can":0}}"#,
+        )
+        .unwrap();
+        let xs = "X".repeat("Fred here, 555-0100 Springfield".len());
+        assert!(sms.contains(&format!(r#""text":"{xs}""#)), "{sms}");
+        assert!(!sms.contains("XX0") && !sms.contains("555"), "{sms}");
+        let data = one(
+            r#"{"M17Packet":{"timestamp":"t3","source":"network","src_callsign":"XX0ABC",
+                "dst_callsign":"ALL","protocol":129,"length":3,"data":"81DEAD","can":0}}"#,
+        )
+        .unwrap();
+        assert!(data.contains(r#""data":"000000""#), "{data}");
+        assert!(data.contains(r#""dst_callsign":"ALL""#), "{data}");
+        // Outside a packet, `text` and `data` are ordinary fields.
+        let other = one(r#"{"Other":{"data":"81DEAD","text":"hello"}}"#).unwrap();
+        assert_eq!(other, r#"{"Other":{"data":"81DEAD","text":"hello"}}"#);
+    }
+
+    #[test]
+    fn json_offenders_skip_keys() {
+        let v: Value = serde_json::from_str(
+            r#"{"M17GNSS":{"src_callsign":"XX0ABC","tg":3101234,"ids":[3204551],"n":0.1234567,"on":true,"off":null}}"#,
+        )
+        .unwrap();
+        assert_eq!(json_offenders(&v, &[]), ["3204551", "XX0ABC"]);
     }
 
     #[test]
