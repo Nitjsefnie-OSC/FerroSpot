@@ -7,11 +7,12 @@ import { getAbout } from '../about/api.ts'
 import { shortCommit, versionWithCommit, when } from '../about/info.ts'
 import { feedSlice, useFeedSlice } from '../connection.ts'
 import { age } from '../format.ts'
+import Icon from '../icons.tsx'
 import { t } from '../i18n/index.ts'
 import Link from '../Link.tsx'
 import { filtersQuery, DEFAULT_FILTERS } from '../logs/model.ts'
 import ProblemText, { LOGS_PATH } from '../ProblemText.tsx'
-import { useQuery } from '../query.ts'
+import { invalidate, useQuery } from '../query.ts'
 import { pauseOf, serviceStatus } from '../services.ts'
 import { modemStatus, type Load } from '../status.ts'
 import { useDisplayPrefs, useShortTime } from '../prefs/display.ts'
@@ -68,13 +69,22 @@ function Rows({ rows }: { rows: [string, ReactNode][] }) {
   )
 }
 
-function Pending<T>({ load, children }: { load: Load<T>; children: (data: T) => ReactNode }) {
+/** A section's load: *Loading…*, then its data, or the reason it failed with
+ * *Try again*, which asks the hotspot again now (#552). A request that gets no
+ * answer fails with api.ts's timeout, so a section never waits for ever. */
+function Pending<T>({ load, retry, children }: { load: Load<T>; retry: () => void; children: (data: T) => ReactNode }) {
   if (load.state === 'loading') return <p className="empty">{t('system.loading')}</p>
   if (load.state === 'error') {
     return (
-      <p className="form-error" role="alert">
-        <ProblemText text={load.message} />
-      </p>
+      <div className="system-error" role="alert">
+        <p className="form-error">
+          <ProblemText text={load.message} />
+        </p>
+        <button type="button" className="button" onClick={retry}>
+          <Icon name="reset" />
+          {t('about.retry')}
+        </button>
+      </div>
     )
   }
   return <>{children(load.data)}</>
@@ -128,7 +138,7 @@ function builtText(iso: string): string {
 function Versions() {
   const about = useQuery(ABOUT_SIGNED_IN_KEY, getAbout)
   return (
-    <Pending load={about}>
+    <Pending load={about} retry={() => invalidate(ABOUT_SIGNED_IN_KEY)}>
       {({ build }) => (
         <>
           <Rows
@@ -281,7 +291,7 @@ export default function System() {
       {/* No line under the h1 (#575): the cards say what is here. */}
       <div className="system-grid">
         <Card id="services" title={t('system.services.title')}>
-          <Pending load={report}>{(r) => <Services report={r} />}</Pending>
+          <Pending load={report} retry={() => invalidate(SYSTEM_KEY)}>{(r) => <Services report={r} />}</Pending>
           <p className="system-foot">
             <Link to={LOGS_PATH}>{t('logs.open')}</Link>
           </p>
@@ -290,7 +300,7 @@ export default function System() {
           <Versions />
         </Card>
         <Card id="hostfiles" title={t('system.hostfiles.title')}>
-          <Pending load={report}>{(r) => <HostFiles report={r} />}</Pending>
+          <Pending load={report} retry={() => invalidate(SYSTEM_KEY)}>{(r) => <HostFiles report={r} />}</Pending>
         </Card>
         <Card
           id="resources"
@@ -301,7 +311,7 @@ export default function System() {
               : undefined
           }
         >
-          <Pending load={report}>{(r) => <ResourcesCard report={r} />}</Pending>
+          <Pending load={report} retry={() => invalidate(SYSTEM_KEY)}>{(r) => <ResourcesCard report={r} />}</Pending>
         </Card>
         <Card id="modem" title={t('system.modem.title')}>
           <Modem />
