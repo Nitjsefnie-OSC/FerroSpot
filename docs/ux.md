@@ -783,6 +783,16 @@ border and a *Not live: last known values* chip in place of their own, and a
 call that was on air shows *Was on air* with its timer stopped. Modes is a
 live card too and is marked the same way.
 
+**Coming back to a page isn't lost contact** (#917). While the tab is hidden,
+no banner starts and nothing is announced. When the page comes back (the tab
+is shown again, a page returns from the back/forward cache, or a watchdog
+timer fires long after it was due because the device slept), it reopens the
+stream at once and gives that wake-up a **resume grace of 10 s**: no banner,
+no *Stale*, and the reopen doesn't count in *Reconnects*. The first event
+ends it. If none arrives within the 10 s, the banner shows as usual. A tab
+that was hidden only briefly, with events still arriving, reopens nothing.
+An outage while the page is in view keeps the 2 s grace.
+
 **Alerts, in order of precedence.** Only one thing shouts at a time:
 
 1. Lost contact with the hotspot: the banner. Data on screen is marked *Not live*.
