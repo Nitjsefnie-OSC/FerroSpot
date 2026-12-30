@@ -41,6 +41,19 @@ export function powerRows(health: Load<Health>): [string, Status, string][] {
   ]
 }
 
+/** System health's *Clock* row (#442): only while the host's clock isn't
+ * synchronised. It goes by itself once the host has the time. */
+export function clockRows(health: Load<Health>): [string, Status, string][] {
+  if (health.state !== 'ok' || health.data.clock_synced !== false) return []
+  return [
+    [
+      t('status.clock.label'),
+      { tone: 'warn', text: t('status.clock.unsynced'), detail: t('status.clock.advice') },
+      'clock',
+    ],
+  ]
+}
+
 const LAYOUT_REASONS = {
   not_found: 'status.defaultLayout.notFound',
   unreadable: 'status.defaultLayout.unreadable',

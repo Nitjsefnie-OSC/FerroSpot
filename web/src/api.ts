@@ -15,6 +15,9 @@ export interface Health {
   /** Under-voltage on a Raspberry Pi since FerroSpot started (#443); absent
    * where the hotspot can't tell (not a Pi) or doesn't say (no sign-in). */
   under_voltage?: 'ok' | 'seen'
+  /** Whether the host's clock is synchronised (#442); absent where the
+   * hotspot can't tell (not Linux) or doesn't say (no sign-in). */
+  clock_synced?: boolean
   /** `[dashboard] default_layout` names a file that isn't used (#426 part
    * B6b); `path` for a signed-in session only. */
   default_layout?: { problem: DefaultLayoutProblem; path?: string }

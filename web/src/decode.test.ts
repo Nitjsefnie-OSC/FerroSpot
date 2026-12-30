@@ -364,6 +364,18 @@ describe('REST decoders', () => {
       status: 'ok',
       version: '0.1.0',
     })
+    // The clock (#442): only a boolean says anything.
+    for (const clock_synced of [true, false]) {
+      expect(decodeHealth({ status: 'ok', version: '0.1.0', clock_synced })).toEqual({
+        status: 'ok',
+        version: '0.1.0',
+        clock_synced,
+      })
+    }
+    expect(decodeHealth({ status: 'ok', version: '0.1.0', clock_synced: 'no' })).toEqual({
+      status: 'ok',
+      version: '0.1.0',
+    })
     // A configured default layout that isn't used (#426 part B6b); an
     // unknown reason, or no object, says nothing.
     const h = (default_layout: unknown) => decodeHealth({ status: 'ok', version: '0.1.0', default_layout })

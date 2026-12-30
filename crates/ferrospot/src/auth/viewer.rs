@@ -17,9 +17,11 @@
 //!
 //! `health` keeps `under_voltage` (#443): it tells only that the hotspot is a
 //! Raspberry Pi whose supply dipped, nothing about where it is or how it is
-//! set up, and a visitor told the hotspot is flaky deserves the reason. Its
-//! `default_layout` (#426 part B6b) keeps the reason a configured layout
-//! file isn't used, and loses the file's path.
+//! set up, and a visitor told the hotspot is flaky deserves the reason. It
+//! keeps `clock_synced` (#442) for the same reason: it tells only that the
+//! host's clock isn't set yet. Its `default_layout` (#426 part B6b) keeps
+//! the reason a configured layout file isn't used, and loses the file's
+//! path.
 
 use axum::Extension;
 use serde_json::Value;

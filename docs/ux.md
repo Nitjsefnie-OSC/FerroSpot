@@ -1374,6 +1374,12 @@ inline start), until that device class has an order of its own (#426).
    cable, and power the modem hat from the Pi. It stays until FerroSpot
    restarts, since a weak supply comes back under load. Elsewhere, and
    while the supply has been fine, the row is absent.
+   While the host's clock isn't synchronised (#442; typically after a
+   power cut, until the host reaches a time server) it has a *Clock* row,
+   a warning: *Not synchronised yet*, with why it matters (networks may
+   refuse the hotspot) and what to do if it stays (check the internet
+   connection). It needs no GPS and goes by itself once the host has the
+   time. Synchronised, or where the hotspot can't tell, the row is absent.
 8. **Satellites** *(optional, #284)*: only while the hotspot offers it
    (Settings → GPS, *Offer the Satellites card*, off by default). An
    optional layout card on every device class (last on a phone's or

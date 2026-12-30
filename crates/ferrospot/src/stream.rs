@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::app::State;
+use crate::clock::Clock;
 use crate::feed::{Call, Snapshot};
 use crate::power::Power;
 
@@ -222,6 +223,8 @@ struct Inner {
     connected: bool,
     /// Under-voltage on a Raspberry Pi (#443).
     power: Power,
+    /// Whether the host's clock is synchronised (#442).
+    clock: Clock,
     /// A configured default layout file that isn't used (#426 part B6b):
     /// `{"problem", "path"}`.
     default_layout: Option<Value>,
@@ -258,10 +261,11 @@ fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The `health` data for a feed connection state and the supply (#443:
-/// `under_voltage`, `ok` or `seen`, absent where it can't be read), and a
-/// default layout file that isn't used (#426 part B6b).
-fn health(connected: bool, power: Power, default_layout: Option<&Value>) -> Value {
+/// The `health` data for a feed connection state, the supply (#443:
+/// `under_voltage`, `ok` or `seen`) and the clock (#442: `clock_synced`),
+/// each absent where it can't be read, and a default layout file that
+/// isn't used (#426 part B6b).
+fn health(connected: bool, power: Power, clock: Clock, default_layout: Option<&Value>) -> Value {
     let mut v = json!({
         "status": "ok",
         "version": crate::about::current().version,
@@ -270,6 +274,9 @@ fn health(connected: bool, power: Power, default_layout: Option<&Value>) -> Valu
     });
     if let Some(p) = power.wire() {
         v["under_voltage"] = json!(p);
+    }
+    if let Some(synced) = clock.wire() {
+        v["clock_synced"] = json!(synced);
     }
     if let Some(d) = default_layout {
         v["default_layout"] = d.clone();
@@ -382,7 +389,12 @@ impl Hub {
         }
         inner.connected = after.connected;
         if before.connected != after.connected {
-            let data = health(after.connected, inner.power, inner.default_layout.as_ref());
+            let data = health(
+                after.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -397,7 +409,12 @@ impl Hub {
         let mut inner = self.lock();
         if inner.power != power {
             inner.power = power;
-            let data = health(inner.connected, power, inner.default_layout.as_ref());
+            let data = health(
+                inner.connected,
+                power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -409,7 +426,12 @@ impl Hub {
         let mut inner = self.lock();
         if inner.default_layout != default_layout {
             inner.default_layout = default_layout;
-            let data = health(inner.connected, inner.power, inner.default_layout.as_ref());
+            let data = health(
+                inner.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -417,6 +439,27 @@ impl Hub {
     /// The supply's state, as last set.
     pub fn power(&self) -> Power {
         self.lock().power
+    }
+
+    /// Whether the host's clock is synchronised (#442); a `health` event
+    /// when it changed.
+    pub fn set_clock(&self, clock: Clock) {
+        let mut inner = self.lock();
+        if inner.clock != clock {
+            inner.clock = clock;
+            let data = health(
+                inner.connected,
+                inner.power,
+                clock,
+                inner.default_layout.as_ref(),
+            );
+            inner.push(&self.tx, Kind::Health, &data);
+        }
+    }
+
+    /// The clock's state, as last set.
+    pub fn clock(&self) -> Clock {
+        self.lock().clock
     }
 
     /// An RSSI or BER sample from MMDVM-Host. `active` is the call in
@@ -513,7 +556,12 @@ impl Hub {
         let mut data = json!({
             "status": snapshot,
             "history": history,
-            "health": health(snapshot.connected, inner.power, inner.default_layout.as_ref()),
+            "health": health(
+                snapshot.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            ),
             "config": inner.config,
             "services": inner.services,
             "gps": inner.gps,

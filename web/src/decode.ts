@@ -439,6 +439,9 @@ const revision: Decoder<string | undefined> = (v) =>
  * health answer. */
 const underVoltage: Decoder<Health['under_voltage']> = (v) => (v === 'ok' || v === 'seen' ? v : undefined)
 
+/** Anything but a boolean says nothing, as for `under_voltage`. */
+const clockSynced: Decoder<Health['clock_synced']> = (v) => (typeof v === 'boolean' ? v : undefined)
+
 const LAYOUT_PROBLEMS: readonly unknown[] = ['not_found', 'unreadable', 'not_layout', 'newer', 'damaged']
 
 /** A configured default layout file that isn't used (#426 part B6b); a
@@ -450,7 +453,14 @@ const defaultLayout: Decoder<Health['default_layout']> = (v) => {
   return typeof o.path === 'string' ? { problem, path: o.path } : { problem }
 }
 
-const healthDecoder = object<Health>({ status: text(), version: text(), revision, under_voltage: underVoltage, default_layout: defaultLayout })
+const healthDecoder = object<Health>({
+  status: text(),
+  version: text(),
+  revision,
+  under_voltage: underVoltage,
+  clock_synced: clockSynced,
+  default_layout: defaultLayout,
+})
 
 const heartbeatDecoder = object<Heartbeat>({ interval_ms: count, server_ms: count, version: text(), revision })
 

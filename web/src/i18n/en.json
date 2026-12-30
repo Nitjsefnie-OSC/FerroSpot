@@ -2569,8 +2569,14 @@
   "simple.wasOnAir": "Was on air when contact was lost",
   "@simple.wasOnAir": { "description": "Simple view: replaces the running call time when the browser lost contact with the hotspot during a call, so nobody knows if the call still runs." },
 
-  "status.config.invalidUnknown": "The config file has a mistake the hotspot couldn't point to. Open Settings to check it; {logs} has what the hotspot found.",
+  "status.clock.advice": "The hotspot hasn't got the time from the network yet, so its clock may be wrong and networks may refuse it. This goes by itself once it has the time; if it stays, check the internet connection.",
 
+  "@status.clock.advice": { "description": "System health, Clock row detail: why an unsynchronised clock matters and what to do. 'networks' are the digital voice networks the hotspot logs in to." },
+  "status.clock.label": "Clock",
+  "@status.clock.label": { "description": "System health row label: the hotspot's own clock (date and time), shown only while it isn't synchronised (#442)." },
+  "status.clock.unsynced": "Not synchronised yet",
+  "@status.clock.unsynced": { "description": "System health, Clock row headline: the hotspot's clock hasn't been set from a time server yet, typically just after power-up." },
+  "status.config.invalidUnknown": "The config file has a mistake the hotspot couldn't point to. Open Settings to check it; {logs} has what the hotspot found.",
   "@status.config.invalidUnknown": { "description": "System card, Configuration row: the config file is invalid and the hotspot gave no line or setting. logs is request.place.logs." },
   "status.defaultLayout.damaged": "damaged",
   "@status.defaultLayout.damaged": { "description": "Reason in status.defaultLayout.detail: the file is a layout but fails its checks. Lower case, mid-sentence." },
