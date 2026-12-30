@@ -127,7 +127,7 @@ RUN GOMODCACHE=/go-mod GOFLAGS=-mod=readonly GOTOOLCHAIN=local go -C /m17 mod do
 
 # --- G4KLX programs at the pinned submodule commits, cross-compiled ---------
 # Everything from here to the next FROM is an input of the artifact's tag hash.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS g4klx-source
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS g4klx-source
 COPY --from=xx / /
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang lld llvm make nlohmann-json3-dev patch \
@@ -208,7 +208,7 @@ FROM ${G4KLX_IMAGE} AS g4klx-prebuilt
 FROM g4klx-${G4KLX_FROM} AS g4klx
 
 # --- s6-overlay, checksum-pinned --------------------------------------------
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS s6
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS s6
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG S6_OVERLAY_VERSION=3.2.3.2
 ARG TARGETARCH
@@ -237,7 +237,7 @@ RUN set -eux; \
 # only the top ones: a registry blob is shared by content, but a build can only
 # reuse a cached layer when every layer below it is cached too. Measured
 # compressed sizes per platform are in docs/architecture.md ("Image layers").
-FROM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG FSP_UID=1000
 # Packages and accounts: changes only with the base image or this list. The
 # weekly upgrade below brings the packages up to date.
