@@ -19,8 +19,9 @@ import { tRich } from '../i18n/rich.tsx'
 import Link from '../Link.tsx'
 import ProblemText from '../ProblemText.tsx'
 import { postLink, type LinkRequest, type Provider } from './api.ts'
-import { m17Target } from '../status.ts'
-import { alreadyLinked, checkTarget, failedFor, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, splitTarget, stillLinking } from './m17.ts'
+import { m17RowStatus, m17Target } from '../status.ts'
+import Toggletip from '../Toggletip.tsx'
+import { alreadyLinked, checkTarget, failedFor, linkedTo, listedReflector, M17_MAX_RESULTS, matchReflectors, notLinked, ownEntry, refused, relinkTarget, splitTarget, stillLinking } from './m17.ts'
 import './m17-control.css'
 import { refreshLinks } from './store.ts'
 
@@ -45,7 +46,9 @@ type Phase =
    * longer than the settle time (live only, #819): still followed. */
   | { kind: 'settling'; text: ReactNode; done: ReactNode; until: (link: M17GatewayLink | undefined) => boolean; failed?: (link: M17GatewayLink | undefined) => boolean; started: number; to?: Target; late?: boolean }
   | { kind: 'done'; text: ReactNode }
-  | { kind: 'failed'; text: ReactNode }
+  /** `refused`: the reflector refused it (#847); the row already shows the
+   * sentence, so it is only read out here. */
+  | { kind: 'failed'; text: ReactNode; refused?: boolean }
 
 /** A reflector and module in a sentence: never translated, and kept in one
  * piece in a right-to-left sentence. */
@@ -58,6 +61,16 @@ const name = (target: string) => (
 /** m17-gateway's *Link failed* in the row's own words. */
 const failedText = (link: M17GatewayLink | undefined) =>
   t('dashboard.m17.failedDetail', { reflector: m17Target(link) ?? 'none', reason: link?.reason ?? 'none' })
+
+/** The id of the M17 row's detail line on the Networks page, which says a
+ * link was refused; *Relink to …* points at it (#847). */
+export const M17_DETAIL_ID = 'networks-m17-detail'
+
+/** The (i) after a refused link's detail line (#847): why a reflector
+ * refuses, and what to do. */
+export function M17RefusedWhy() {
+  return <Toggletip label={t('links.m17.whyRefused')} name={t('links.m17.whyRefused')} text={t('links.m17.whyRefusedBody')} />
+}
 
 /** The M17 panel, for someone signed in on a hotspot that can change it. */
 export default function M17Control({ provider }: { provider: Provider }) {
@@ -75,6 +88,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
   const reflectorField = useRef<HTMLInputElement>(null)
   const moduleField = useRef<HTMLInputElement>(null)
   const linkButton = useRef<HTMLButtonElement>(null)
+  const relinkButton = useRef<HTMLButtonElement>(null)
   const focusLink = useRef(false)
 
   // The stream says when m17-gateway has done it (state adjusted while
@@ -90,7 +104,9 @@ export default function M17Control({ provider }: { provider: Provider }) {
     setPhase({ kind: 'done', text: settling.done })
     // Linked: the field is free for the next reflector.
     if (settling.failed) setReflector('')
-  } else if (settling?.failed?.(link)) setPhase({ kind: 'failed', text: failedText(link) })
+  } else if (settling?.failed?.(link)) {
+    setPhase(refused(link) ? { kind: 'failed', text: m17RowStatus(link, true).detail, refused: true } : { kind: 'failed', text: failedText(link) })
+  }
   // Once the call has ended, m17-gateway gets the full time to report.
   const wasHeld = useRef(false)
   useEffect(() => {
@@ -132,6 +148,15 @@ export default function M17Control({ provider }: { provider: Provider }) {
       linkButton.current?.focus()
     }
   }, [busy])
+  // Refused after your own Link press (#847): the way back, else Link. A
+  // refusal reported without a request from here moves no focus.
+  const refusedHere = phase.kind === 'failed' && phase.refused === true
+  useEffect(() => {
+    if (refusedHere) (relinkButton.current ?? linkButton.current)?.focus()
+  }, [refusedHere])
+  // Refused (#847): the link that was up before, to go back to.
+  const back = relinkTarget(link)
+  const isRefused = refused(link)
   // m17-gateway is still linking past the settle time: the link asked for.
   const late = settling?.late ? settling.to : undefined
   const waitingForCall = (phase.kind === 'sending' && callOnAir) || heldLive
@@ -384,13 +409,29 @@ export default function M17Control({ provider }: { provider: Provider }) {
             </button>
           </>
         )}
+        {/* Refused (#847): back to the link that was up, first and primary;
+            a normal link request. */}
+        {!late && back && (
+          <button
+            type="button"
+            ref={relinkButton}
+            className="button primary"
+            disabled={busy}
+            aria-describedby={[M17_DETAIL_ID, describedBy].filter(Boolean).join(' ')}
+            data-testid="link-m17-relink"
+            onClick={() => void linkTo(back, link?.since)}
+          >
+            <span>{tRich('links.m17.relinkTo', { target: name(back.target) })}</span>
+          </button>
+        )}
         {!late && (
-          <button type="submit" ref={linkButton} className="button primary" disabled={busy || noList} aria-describedby={describedBy} data-testid="link-m17-link">
+          <button type="submit" ref={linkButton} className={back ? 'button' : 'button primary'} disabled={busy || noList} aria-describedby={describedBy} data-testid="link-m17-link">
             {/* One piece of text, so the button's gap doesn't split the sentence. */}
             <span>{check.ok ? tRich('links.m17.linkTo', { target: name(check.target) }) : t('links.m17.link')}</span>
           </button>
         )}
-        {!late && (live ? !notLinked(link) : current) && (
+        {/* Refused: nothing is linked to unlink. */}
+        {!late && !isRefused && (live ? !notLinked(link) : current) && (
           <button type="button" className="button" disabled={busy} aria-describedby={describedBy} onClick={unlink}>
             {t('links.m17.unlink')}
           </button>
@@ -404,7 +445,8 @@ export default function M17Control({ provider }: { provider: Provider }) {
         )}
       </div>
       {/* Always in the page, so a change of its text is announced. */}
-      <p className="link-progress" role="status" data-phase={waitingForCall ? 'waiting' : late ? 'still-linking' : phase.kind} data-testid="link-progress-m17">
+      {/* A refusal's sentence is the row's; here it is only read out. */}
+      <p className={refusedHere ? 'link-progress visually-hidden' : 'link-progress'} role="status" data-phase={waitingForCall ? 'waiting' : late ? 'still-linking' : phase.kind} data-testid="link-progress-m17">
         {waitingForCall
           ? t('links.m17.waitingCall')
           : late

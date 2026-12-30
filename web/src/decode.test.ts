@@ -229,7 +229,7 @@ describe('decodeSnapshot: station state (#37)', () => {
       },
       dmr_networks: { XLX: { action: 'linking', module: 'D', since: 't' } },
       ysf_gateway: { action: 'unlinked', since: 't' },
-      m17_gateway: { action: 'linking', reason: 'established', reflector: 'M17-M17', module: 'C', since: 't' },
+      m17_gateway: { action: 'failed', reason: 'rejected', reflector: 'M17-M17', module: 'B', since: 't', previous: { reflector: 'M17-M17', module: 'C' } },
       modes: { DMR: { enabled: true, supported: false, fault: 'unsupported' } },
     }
     expect(decodeSnapshot(structuredClone(full))).toEqual(full)

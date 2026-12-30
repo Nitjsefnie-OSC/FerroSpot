@@ -650,6 +650,26 @@ clears, check internet and DNS:
 4. `[modem] port = "/dev/ttyAMA0"` and `speed = 115200` (both test bed
    hats). On a Pi 5 never use `/dev/serial0`: it is the debug UART there.
 
+**My radio doesn't key up the hotspot: TRX is *Listening*, but the call
+never shows.** Check, in this order:
+
+1. The radio's channel: it transmits on the hotspot's `rx_frequency_hz`
+   and listens on its `tx_frequency_hz` (the same frequency on a simplex
+   hat). DMR: the colour code is the hotspot's `color_code`, and the
+   timeslot is TS2 on a simplex hat. YSF: digital (DN) mode.
+2. The mode is on (`enabled = true` under `[dmr]` or `[ysf]`), and
+   `duplex` matches the hat: `false` for an MMDVM_HS_Hat, `true` with a
+   frequency pair for a duplex hat.
+3. Calibration: if the call shows only close to the hotspot, or with a
+   high BER (the Networks page says *Poor*), or not at all although 1 and
+   2 are right, the hat's crystal is off. Set `rx_offset_hz` under
+   `[modem]`, or Settings → Radio → *Calibration*: try `-100`, then `100`,
+   keep the side where the BER falls and go on in 25 to 50 Hz steps until
+   it is below 1 % (README, *Calibration*).
+4. The hotspot hears you but you don't hear it, for example the parrot
+   (step 6): set `tx_offset_hz` the same way; it is usually close to the
+   receive offset.
+
 **Settings says a DMR network needs a password.** DMRGateway can't start a
 network without one, and one such network used to stop every DMR network.
 Enter the hotspot password (BrandMeister: *Hotspot Security* in SelfCare) in

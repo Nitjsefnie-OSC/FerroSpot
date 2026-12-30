@@ -193,16 +193,24 @@ describe('M17 reflector row (#275)', () => {
     expect(m17RowStatus(m17('unlinked', 'shutdown'), true)).toEqual({ tone: 'pending', text: 'Idle', detail: 'Unlinked: m17-gateway stopped.' })
     expect(m17RowStatus(m17('unlinked', 'timer'), true).detail).toBe('Unlinked after the reflector stopped answering.')
     expect(m17RowStatus(m17('unlinked'), true).detail).toBe('Not linked to a reflector')
-    expect(m17RowStatus(m17('failed', 'rejected'), true)).toEqual({
+    // Refused (#847): it says the hotspot has no link now.
+    const previous = { reflector: 'M17-XOR', module: 'A' }
+    expect(m17RowStatus({ ...m17('failed', 'rejected'), previous }, true)).toEqual({
+      tone: 'error',
+      text: 'Link refused',
+      detail: 'M17-M17 C refused the link. The hotspot is now not linked.',
+    })
+    expect(m17RowStatus(m17('failed', 'rejected'), true).detail).toBe("M17-M17 C refused the link. The hotspot isn't linked.")
+    // A refusal that names no reflector says so without one.
+    expect(m17RowStatus(m17('failed', 'rejected', null, null), true).detail).toBe(
+      'The reflector refused the link. The hotspot is now not linked.',
+    )
+    // Other failures keep their words.
+    expect(m17RowStatus(m17('failed', 'timer'), true)).toEqual({
       tone: 'error',
       text: 'Link failed',
-      detail: 'M17-M17 C refused the link. Check the reflector and module.',
+      detail: 'Could not link to M17-M17 C. Check the reflector and module.',
     })
-    expect(m17RowStatus(m17('failed'), true).detail).toBe('Could not link to M17-M17 C. Check the reflector and module.')
-    // A failure that names no reflector says so without one.
-    expect(m17RowStatus(m17('failed', 'rejected', null, null), true).detail).toBe(
-      'The reflector refused the link. Check the reflector and module.',
-    )
     expect(m17RowStatus(m17('failed', undefined, null, null), true).detail).toBe('Could not link. Check the reflector and module.')
     expect(m17RowStatus(m17('odd'), true)).toEqual({ tone: 'pending', text: 'Unknown', detail: 'm17-gateway reports “odd”' })
   })

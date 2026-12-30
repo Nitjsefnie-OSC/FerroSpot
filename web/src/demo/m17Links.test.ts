@@ -14,6 +14,7 @@ import {
   DEMO_M17_SILENT,
   DEMO_M17_POLL_MS,
   DEMO_M17_REFLECTORS,
+  DEMO_M17_REFUSED,
   DEMO_M17_RESTART_MS,
   demoM17Hold,
   demoM17Busy,
@@ -144,7 +145,8 @@ describe('demo M17 link control', () => {
     expect(post('m17', { action: 'unlink' }).status).toBe(200)
     resetDemoM17Links()
     setDemoM17Variant('failed')
-    expect(link(QUIET)).toMatchObject({ action: 'failed', reason: 'rejected', reflector: 'M17-DEMO', module: 'C' })
+    // Opens on a refused relink, with the scenario's link to go back to (#847).
+    expect(link(QUIET)).toMatchObject({ action: 'failed', reason: 'rejected', reflector: 'M17-DEMO', module: 'B', previous: { reflector: 'M17-DEMO', module: 'C' } })
     // Linking elsewhere is the way out.
     post('m17', { action: 'link', target: 'M17-M17 C' })
     expect(link(QUIET + DEMO_M17_RESTART_MS)).toMatchObject({ reason: 'established', reflector: 'M17-M17' })
@@ -332,5 +334,25 @@ describe('the live M17 hotspot (#819, ?demo-m17=live)', () => {
     await demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target: `${DEMO_M17_SILENT} B` }), undefined, c.now, c.sleep)
     await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', reflector: DEMO_M17_SILENT }))
     expect(link(c.now() + 3_600_000)).toMatchObject({ action: 'linking', reason: 'remote' })
+  })
+
+  it('refuses M17-DEMO B, offering the link that was up, and Relink to it links again (#847)', async () => {
+    setDemoM17Variant('live')
+    setDemoHotspot('m17')
+    const c = clock(QUIET)
+    const to = (target: string) => demoHold('POST', '/api/v1/links/m17', JSON.stringify({ action: 'link', target }), undefined, c.now, c.sleep)
+    await to(`${DEMO_M17_REFUSED.reflector} ${DEMO_M17_REFUSED.module}`)
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', reason: 'remote', module: 'B' }))
+    const back = { reflector: 'M17-DEMO', module: 'C' }
+    expect(link(c.now() + DEMO_M17_LIVE_MS)).toEqual({ action: 'failed', reason: 'rejected', reflector: 'M17-DEMO', module: 'B', since: expect.any(String), previous: back })
+    // Refused again: the same way back.
+    c.sleep(DEMO_M17_LIVE_MS)
+    await to('M17-DEMO B')
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', module: 'B' }))
+    expect(link(c.now() + DEMO_M17_LIVE_MS)).toMatchObject({ action: 'failed', previous: back })
+    c.sleep(DEMO_M17_LIVE_MS)
+    await to('M17-DEMO C')
+    await vi.waitFor(() => expect(link(c.now())).toMatchObject({ action: 'linking', module: 'C' }))
+    expect(link(c.now() + DEMO_M17_LIVE_MS)).toEqual({ action: 'linking', reason: 'established', ...back, since: expect.any(String) })
   })
 })

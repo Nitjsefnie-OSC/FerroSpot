@@ -64,6 +64,36 @@ describe('Networks page', () => {
     expect(screen.queryByRole('region', { name: 'M17' })).toBeNull()
   })
 
+  it('says a refused M17 link left the hotspot not linked, why behind an (i), and offers the way back (#847)', async () => {
+    window.history.replaceState(null, '', '/networks')
+    resetAuth({ status: 'signed-in', user: { username: 'a', role: 'admin' }, csrf: 't' })
+    conn.snapshot = {
+      services: { 'm17-gateway': '2026-12-20T20:00:00Z' },
+      modes: { DMR: { enabled: false }, YSF: { enabled: false }, M17: { enabled: true, supported: true } },
+      m17_gateway: { action: 'failed', reason: 'rejected', reflector: 'M17-BYG', module: 'B', since: 't', previous: { reflector: 'M17-BYG', module: 'A' } },
+      last_heard: [],
+    }
+    const m17Provider = {
+      mode: 'm17',
+      call_mode: 'M17',
+      capabilities: { how: 'live', actions: ['link', 'unlink'], targets: { kind: 'm17-reflectors', reflectors: ['M17-BYG'], current: { reflector: 'M17-BYG', module: 'B' } } },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ providers: [m17Provider] }), { status: 200 })))
+    render(<Networks route={route} />)
+    const m17 = screen.getByRole('region', { name: 'M17' })
+    const row = within(m17).getByTestId('networks-row-m17')
+    expect(row).toHaveTextContent('Link refused')
+    const detail = within(row).getByText('M17-BYG B refused the link. The hotspot is now not linked.')
+    const why = within(row).getByRole('button', { name: 'Why a reflector refuses' })
+    // The (i) comes first in the tab order, before the control's fields.
+    const field = await within(m17).findByLabelText('Find an M17 reflector')
+    expect(why.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const relink = within(m17).getByRole('button', { name: 'Relink to M17-BYG A' })
+    expect(relink.getAttribute('aria-describedby')?.split(' ')).toContain(detail.id)
+    // Said once on screen: the control adds no second sentence.
+    expect(within(m17).getAllByText(/refused the link/)).toHaveLength(1)
+  })
+
   it('lists only M17 as off on an M17 hotspot with M17 turned off, and nothing of DMR or YSF (#275, #415)', () => {
     conn.snapshot = {
       services: {},

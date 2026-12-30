@@ -102,5 +102,17 @@ export function failedFor(link: M17GatewayLink | undefined, reflector: string, m
   return link.reflector === undefined || (norm(link.reflector) === norm(reflector) && norm(link.module ?? '') === norm(module))
 }
 
+/** The reflector refused the link (#847): m17-gateway dropped the link it
+ * had to try this one, so the hotspot is now not linked. */
+export const refused = (link: M17GatewayLink | undefined) => link?.action === 'failed' && link.reason === 'rejected'
+
+/** The link to offer back after a refusal (#847): the one that was up
+ * before, unless it is the one just refused. */
+export function relinkTarget(link: M17GatewayLink | undefined): { reflector: string; module: string; target: string } | undefined {
+  const was = refused(link) ? link?.previous : undefined
+  if (!was || (norm(was.reflector) === norm(link?.reflector ?? '') && norm(was.module) === norm(link?.module ?? ''))) return undefined
+  return { reflector: was.reflector, module: was.module, target: m17TargetText(was.reflector, was.module) }
+}
+
 /** The stream reports no link: no report at all, or `unlinked`. */
 export const notLinked = (link: M17GatewayLink | undefined) => link === undefined || link.action === 'unlinked'
