@@ -214,9 +214,10 @@ describe('Now card links', () => {
     expect(m17({ action: 'linking', reason: 'established', ...at })?.value).toEqual({ kind: 'muted', text: 'Linking' })
     expect(m17({ action: 'relinking', ...to })?.value).toEqual({ kind: 'chip', tone: 'warn', text: 'Relinking to M17-M17 C' })
     expect(m17({ action: 'failed', reason: 'rejected', ...to })).toMatchObject({
-      value: { kind: 'chip', tone: 'error', text: 'Link failed' },
+      value: { kind: 'chip', tone: 'error', text: 'Link refused' },
       settled: '',
     })
+    expect(m17({ action: 'failed', reason: 'timer', ...to })?.value).toEqual({ kind: 'chip', tone: 'error', text: 'Link failed' })
     expect(m17({ action: 'unlinked', reason: 'timer', ...at })).toMatchObject({ value: { kind: 'muted', text: 'Not linked' }, settled: '' })
     expect(m17({ action: 'odd', ...at })?.value).toEqual({ kind: 'muted', text: 'Not reported' })
     // An idle gateway isn't linked; no gateway yet isn't known (decision 105).

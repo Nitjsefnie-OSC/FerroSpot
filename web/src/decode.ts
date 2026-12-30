@@ -259,6 +259,8 @@ const m17GatewayDecoder = object<M17GatewayLink>({
   reflector: optional(text()),
   module: optional(text()),
   since: text(),
+  // The link a refused one dropped (#847).
+  previous: optional(object<{ reflector: string; module: string }>({ reflector: text(), module: text() })),
 })
 
 /** Most D-Star links read: a hotspot's one repeater has one at a time. */

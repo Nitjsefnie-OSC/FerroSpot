@@ -205,6 +205,7 @@ fn the_linked_reflector_is_m17_gateway_s_latest_word_else_the_config() {
         reflector: reflector.map(Into::into),
         module: None,
         since: String::new(),
+        previous: None,
     };
     assert_eq!(linked(None, &config), Linked::To("M17-M17".into()));
     assert_eq!(linked(None, &off), Linked::Nothing, "M17 off");
