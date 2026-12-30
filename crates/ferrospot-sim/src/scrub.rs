@@ -5,18 +5,22 @@
 //! every station DMR ID one of `99999xx`. Pseudonyms follow the order of first
 //! appearance across all the files of one run, never a hash (the callsign
 //! space is small enough to reverse a hash), so a station keeps one pseudonym
-//! in every file and the same input gives byte-identical output. Names are
-//! dropped.
+//! in every file and the same input gives byte-identical output. Names,
+//! positions, addresses, device identifiers and secrets are blanked
+//! (`blank`).
 //!
 //! It fails closed: a callsign- or ID-shaped token the scrub didn't learn
 //! from a field or log position it knows, or one still left in the output,
 //! is an error, and then nothing is written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use serde_json::Value;
 
 use crate::capture::{Event, Record};
+
+mod blank;
 
 /// Callsign-shaped tokens that are public reference data, not stations: the
 /// `MMDVM_HS` hat firmware's author string.
@@ -49,6 +53,8 @@ pub enum ScrubError {
     CallsExhausted(usize),
     #[error("more than 99 station DMR IDs: split the capture")]
     IdsExhausted,
+    #[error("more than 241 addresses: split the capture")]
+    AddressesExhausted,
 }
 
 #[derive(Debug, Default)]
@@ -192,6 +198,7 @@ struct State {
     id_order: Vec<u64>,
     own_ids: BTreeSet<u64>,
     ids: BTreeMap<u64, u64>,
+    ips: BTreeMap<IpAddr, IpAddr>,
     replace: bool,
 }
 
@@ -237,6 +244,9 @@ impl State {
     /// object, with its `mode`.
     fn value(&mut self, v: &mut Value, key: &str, ctx: &Ctx) -> Result<(), Fail> {
         let lk = key.to_ascii_lowercase();
+        if !v.is_object() && !v.is_array() && self.blank_value(&lk, v) {
+            return Ok(());
+        }
         match v {
             Value::Object(map) => {
                 let inner = Ctx {
@@ -356,6 +366,7 @@ impl State {
         {
             edits.push((a, b, self.alias(s.get(a..b).unwrap_or(""))?));
         }
+        self.blank_text(s, &mut edits)?;
         let ws = words(s);
         let free = |edits: &[Edit], a: usize, b: usize| edits.iter().all(|e| b <= e.0 || a >= e.1);
         let mut suffix_next = false;

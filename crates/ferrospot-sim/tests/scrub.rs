@@ -215,3 +215,42 @@ fn keep_keeps_exactly_the_calls_it_names() {
     assert!(!out.contains("XX0OWN") && !out.contains("XX0DEF") && !out.contains("Fred"));
     assert_eq!(scrub::offenders(&out, &opts.keep), Vec::<String>::new());
 }
+
+/// Positions, addresses, device identifiers and secrets get placeholders.
+#[test]
+fn positions_addresses_and_secrets_are_blanked() {
+    let info = r#"{"Addresses":[{"ipv4":"10.20.30.40","ipv6":"fd12:3456::7","name":"wlan0"}]}"#;
+    let recs = records(&[
+        log(0.1, "UDID: 00240035313334194135AB33"),
+        log(
+            0.2,
+            "Opening /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, 115200",
+        ),
+        log(
+            0.3,
+            "GPS position [43.123456,-89.654321] (Position error 10m)",
+        ),
+        format!(r#"{{"t":0.4,"kind":"mqtt","topic":"mmdvm-info/json","payload":{info}}}"#),
+        log(
+            0.5,
+            "Connected to 172.16.5.4:62031 mac b8:27:eb:01:02:03 ssid=HomeNet hostname=pi-xx0own password=hunter2",
+        ),
+        log(0.6, "APRS: !4903.50N/07201.75W-"),
+    ]);
+    let done = scrub::scrub(&[("x".to_owned(), recs)], &Options::default()).unwrap();
+    let out = written(&done.files).concat();
+    let leaks = "AB33 1a86 43.123456 89.654321 10.20.30.40 fd12:3456 172.16.5.4 b8:27:eb HomeNet xx0own hunter2 4903.50 07201.75";
+    for leak in leaks.split(' ') {
+        assert!(!out.contains(leak), "{leak} left in:\n{out}");
+    }
+    for want in [
+        "UDID: 000000000000000000000000",
+        "by-id/usb-REDACTED, 115200",
+        "[00.000000,-00.000000] (Position error 10m)",
+        r#""ipv4":"192.0.2.10","ipv6":"2001:db8::b","name":"wlan0""#,
+        "to 192.0.2.12:62031 mac 02:00:00:00:00:00 ssid=REDACTED hostname=REDACTED password=REDACTED",
+        "!0000.00N/00000.00W-",
+    ] {
+        assert!(out.contains(want), "{want} not in:\n{out}");
+    }
+}
