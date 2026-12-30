@@ -4,7 +4,7 @@
 // in `vite build --mode demo` only, so normal builds don't contain it.
 import type { ConfigStatus, Health } from '../api.ts'
 import { sameCall } from '../events.ts'
-import { demoLinksResponse, withDemoLinks } from './links.ts'
+import { demoKeepResponse, demoLinksResponse, withDemoLinks } from './links.ts'
 import { STREAM_URL, type Call, type Snapshot } from '../feed.ts'
 import { DASHBOARD_HISTORY_CALLS } from '../decode.ts'
 import { demoGps, demoGpsProbe, demoGpsSettings, GPS_EVERY_MS } from './gps.ts'
@@ -457,6 +457,11 @@ export async function demoHold(
   now: () => number = Date.now,
   sleep?: (ms: number) => Promise<unknown>,
 ): Promise<Response | undefined> {
+  // YSF's *Keep after restart* (#610) takes a moment too, as an apply does.
+  if (demoHotspot === 'mmdvm' && demoAuth === 'signed-in') {
+    const kept = await demoKeepResponse(method.toUpperCase(), path, now(), body)
+    if (kept) return kept
+  }
   const held = demoHotspot === 'm17' && demoAuth === 'signed-in' && method.toUpperCase() === 'POST' && path === '/api/v1/links/m17'
   return held ? demoM17Request(body, now, signal, sleep) : undefined
 }

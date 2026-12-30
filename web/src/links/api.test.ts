@@ -63,6 +63,29 @@ describe('decodeLinks', () => {
   })
 })
 
+describe('decodeLinks, where a link returns (#610)', () => {
+  const one = (returns: unknown, actions: unknown = ['link', 'unlink', 'keep']) =>
+    decodeLinks({ providers: [{ mode: 'ysf', capabilities: { how: 'live', actions }, returns }] })[0]!
+
+  it('keeps the default link, the quiet spell and the keep action', () => {
+    const p = one({ startup: 'US-KCWide', found: true, quiet: { minutes: 15, to: 'startup' }, fixed: false })
+    expect(p.actions).toEqual(['link', 'unlink', 'keep'])
+    expect(p.returns).toEqual({ startup: 'US-KCWide', found: true, quiet: { minutes: 15, to: 'startup' }, fixed: false })
+    expect(one({ startup: 'XRF757 C', found: null, quiet: { minutes: 30, to: 'other' }, fixed: true }).returns).toEqual({
+      startup: 'XRF757 C',
+      quiet: { minutes: 30, to: 'unlink' },
+      fixed: true,
+    })
+  })
+
+  it('reads none set and no quiet spell as absent, and no facts as none', () => {
+    expect(one({ startup: null, found: null, quiet: null, fixed: false }).returns).toEqual({ fixed: false })
+    expect(one({ startup: '', quiet: { minutes: 0, to: 'unlink' } }).returns).toEqual({ fixed: false })
+    expect(one(undefined).returns).toBeUndefined()
+    expect(one('soon').returns).toBeUndefined()
+  })
+})
+
 describe('decodeLinks, the M17 provider', () => {
   const m17 = (targets: unknown) =>
     decodeLinks({ providers: [{ mode: 'm17', call_mode: 'M17', capabilities: { how: 'restart', actions: ['link', 'unlink'], targets } }] })[0]

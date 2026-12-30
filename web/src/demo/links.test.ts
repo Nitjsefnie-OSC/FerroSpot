@@ -1,9 +1,14 @@
 // The demo's simulated link control (#241).
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resetDemoConfig, setDemoConfig } from './config.ts'
 import { snapshotAt } from './scenario.ts'
-import { DEMO_LINK_DELAY_MS, demoLinksResponse, resetDemoLinks, withDemoLinks } from './links.ts'
+import { DEMO_LINK_DELAY_MS, demoKeepResponse, demoLinksResponse, resetDemoLinks, withDemoLinks } from './links.ts'
 
-afterEach(() => resetDemoLinks())
+afterEach(() => {
+  resetDemoLinks()
+  resetDemoConfig()
+  vi.useRealTimers()
+})
 
 /** A moment of the scenario with no call on air. */
 const quiet = (() => {
@@ -60,5 +65,47 @@ describe('demo link control', () => {
     expect(post('ysf', { action: 'unlink', confirm: true }, onAir('YSF')).status).toBe(202)
     expect(demoLinksResponse('GET', '/api/v1/other', quiet)).toBeUndefined()
     expect(demoLinksResponse('PUT', '/api/v1/links/ysf', quiet)).toBeUndefined()
+  })
+
+  const returns = async () => (await demoLinksResponse('GET', '/api/v1/links', quiet)!.json()).providers[0].returns
+  const keep = (body: unknown, path = '/api/v1/links/ysf') => demoKeepResponse('POST', path, quiet, typeof body === 'string' ? body : JSON.stringify(body))
+
+  it('says where YSF returns, from the saved config (#610)', async () => {
+    expect(await returns()).toEqual({ startup: 'DEMO-REFLECTOR', found: true, quiet: { minutes: 15, to: 'startup' }, fixed: false })
+    setDemoConfig('[ysf]\nenabled = true\nstartup = "US-KCWide"\n')
+    expect(await returns()).toEqual({ startup: 'US-KCWide', found: true, quiet: { minutes: 10, to: 'unlink' }, fixed: false })
+    setDemoConfig('[ysf]\nenabled = true\ninactivity_timeout_min = 0\nrevert = true\n')
+    expect(await returns()).toEqual({ startup: null, found: null, quiet: null, fixed: false })
+    setDemoConfig('')
+    expect((await returns()).startup).toBeNull()
+  })
+
+  it('previews a keep at once and saves it a moment later', async () => {
+    vi.useFakeTimers()
+    const preview = await (await keep({ action: 'keep', target: '00001', preview: true }))!.json()
+    expect(preview).toMatchObject({ valid: true, restarts: ['ysfgateway'], changes: [{ path: 'ysf.startup', old: 'DEMO-REFLECTOR', new: 'US-America Link' }] })
+    expect((await returns()).startup).toBe('DEMO-REFLECTOR')
+    const saving = keep({ action: 'keep', target: 'us-america link' })
+    await vi.advanceTimersByTimeAsync(DEMO_LINK_DELAY_MS - 1)
+    expect((await returns()).startup).toBe('DEMO-REFLECTOR')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await (await saving)!.json()).toMatchObject({ applied: true, report: { restarted: ['ysfgateway'], restart_errors: [] } })
+    // Only the default link changed.
+    expect(await returns()).toEqual({ startup: 'US-America Link', found: true, quiet: { minutes: 15, to: 'startup' }, fixed: false })
+    void keep({ action: 'keep', target: 'FCS00290' })
+    await vi.advanceTimersByTimeAsync(DEMO_LINK_DELAY_MS)
+    expect((await returns()).startup).toBe('FCS00290')
+  })
+
+  it('refuses a keep as a hotspot does, and leaves every other request alone', async () => {
+    expect((await keep({ action: 'keep', target: 'nowhere' }))!.status).toBe(422)
+    expect((await keep({ action: 'keep' }))!.status).toBe(422)
+    expect(await keep({ action: 'link', target: '00001' })).toBeUndefined()
+    expect(await keep('not json')).toBeUndefined()
+    expect(await keep({ action: 'keep', target: '00001' }, '/api/v1/links/dmr')).toBeUndefined()
+    expect(await demoKeepResponse('GET', '/api/v1/links/ysf', quiet)).toBeUndefined()
+    const dmr = post('dmr', { action: 'keep', target: '91' })
+    expect(dmr.status).toBe(422)
+    expect((await dmr.json()).error).toMatch(/^DMR has no startup link/)
   })
 })

@@ -559,7 +559,12 @@ What a working hotspot looks like on the dashboard
       *duplex* as your hat, the DMR ID with the network's ESSID, colour code,
       and the timeslots: *TS2* simplex, *TS1 + TS2* duplex.
 - [ ] **Networks card:** *DMR BM* **Logged in**; *YSF* **Linked to** your
-      reflector.
+      reflector. A YSF link you change on the Networks page lasts until the
+      hotspot restarts (or, if set in Settings → Modes, until a quiet
+      spell): the line under the link, such as *Returns to US-KCWide on
+      restart*, says where it goes back to. **Keep after restart** there
+      makes the current link the one the hotspot starts on (`[ysf] startup`,
+      its default link), after showing what changes and what restarts.
 - [ ] **Services card:** every service running; YSFGateway may show
       *Waiting for network* for a moment after boot (troubleshooting below).
 - [ ] **Configuration row:** no *Needs attention*. It warns, for example,
