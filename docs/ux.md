@@ -73,6 +73,14 @@ the public demo only, as prototypes with the Prototype marker, and show
 line under its `h1` that lists what it shows (Activity, Networks, System;
 the Logs page keeps one line, a privacy fact).
 
+Every page sits in the same frame (#556): `main > *` sets the content width
+and the side margins, and a page doesn't narrow or centre itself, so its `h1`
+starts where every other page's does. The space under the `h1` is the
+heading's own margin. A page that wants a readable line length caps its cards
+(the Networks page's mode cards are at most 48rem, aligned to the start), not
+the page. `e2e/page-frame.e2e.ts` holds Networks to System's frame on a
+desktop and a phone.
+
 ### Settings sub-pages
 
 Task-oriented, from #125. Each page shows only its own fields, validates as you type and shows what an apply will restart before you save.
