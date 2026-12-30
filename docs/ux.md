@@ -1821,7 +1821,7 @@ the radio).
   at most 8 matches as *Link to …* buttons (name, ID and place in the
   button's name), *Unlink* while linked, and *Find a parrot*, which searches
   the list for parrot reflectors.
-- **Keep after restart (#610, YSF; D-Star follows):** a link made here isn't
+- **Keep after restart (#610, YSF and D-Star):** a link made here isn't
   the link the hotspot starts on. Under the current link, for someone signed
   in, one quiet muted line says where it goes back to, only for an event
   that lands somewhere else: *Returns to US-KCWide on restart.*, *… on
@@ -1846,7 +1846,12 @@ the radio).
   someone signed out sees none of it. A DMR talkgroup switched from here has
   no startup setting, so its slot says *Dropped on restart.* M17 saves every
   link as its startup link already (decision 135): no line, no button.
-  Screenshots: `networks-keep-*`.
+  D-Star's panel has the same line and button at its top, above the search:
+  the default link is `[dstar] startup`, the quiet spell is `reconnect`'s
+  minutes, *Always returns to …* is its `fixed`, and a link still waiting
+  for the reflector's answer counts as no link (the line names the restart
+  only, with no button). No D-Star host file is checked for the default
+  link, so it never takes the warn tone. Screenshots: `networks-keep-*`.
 - **DMR:** one group per slot. A slot with a dynamic talkgroup rule has a
   *Talkgroup* number field with *Switch* (and *Clear* once FerroSpot switched
   it), with the slot's range under it; a pass-all slot is one line. On

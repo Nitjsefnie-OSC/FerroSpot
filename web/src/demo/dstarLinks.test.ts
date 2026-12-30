@@ -29,7 +29,9 @@ describe('demo D-Star link control', () => {
   it('starts linked, with a provider that takes no REF', () => {
     expect(demoDstarLinks(NOW)).toEqual([{ reflector: DEMO_DSTAR_START, protocol: 'dextra', linked: true, outgoing: true }])
     const [provider] = decodeLinks({ providers: [demoDstarProvider(NOW)] })
-    expect(provider).toMatchObject({ mode: 'dstar', callMode: 'D-Star', how: 'live', actions: ['link', 'unlink'], dstar: { prefixes: ['XRF', 'DCS', 'XLX'] } })
+    expect(provider).toMatchObject({ mode: 'dstar', callMode: 'D-Star', how: 'live', actions: ['link', 'unlink', 'keep'], dstar: { prefixes: ['XRF', 'DCS', 'XLX'] } })
+    // The default link is the one it starts on (#610).
+    expect(provider!.returns).toEqual({ startup: DEMO_DSTAR_START, quiet: { minutes: 15, to: 'startup' }, fixed: false })
     expect(demoDstarProvider(NOW).state.links).toEqual(demoDstarLinks(NOW))
   })
 
