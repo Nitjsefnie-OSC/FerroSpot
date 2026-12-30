@@ -1,7 +1,7 @@
 // DMR network login state (#193): what the Networks card and the status bar say.
 import { describe, expect, it } from 'vitest'
 import type { Feed, NetworkLink, Snapshot } from './feed.ts'
-import { dmrNetworkStatus, networkState, powerRows } from './status.ts'
+import { clockRows, defaultLayoutRows, dmrNetworkStatus, networkState, powerRows } from './status.ts'
 
 const SNAP: Snapshot = { connected: true, services: {}, last_heard: [] }
 const feed = (over: Partial<Snapshot>): Feed => ({ stream: 'open', snapshot: { ...SNAP, ...over } })
@@ -55,6 +55,21 @@ describe('dmrNetworkStatus', () => {
   })
 })
 
+describe('clockRows (#442)', () => {
+  const health = (clock_synced?: boolean) =>
+    ({ state: 'ok', data: { status: 'ok', version: '0.1.0', clock_synced } }) as const
+  it('is a warning row only while the clock is not synchronised', () => {
+    expect(clockRows({ state: 'loading' })).toEqual([])
+    expect(clockRows({ state: 'error', message: 'x' })).toEqual([])
+    // Unreadable (left out) and synchronised: no row.
+    expect(clockRows(health())).toEqual([])
+    expect(clockRows(health(true))).toEqual([])
+    const rows = clockRows(health(false))
+    expect(rows).toEqual([['Clock', { tone: 'warn', text: 'Not synchronised yet', detail: expect.any(String) }, 'clock']])
+    expect(rows[0]?.[1].detail).toContain('This goes by itself once it has the time')
+  })
+})
+
 describe('powerRows (#443)', () => {
   const health = (under_voltage?: 'ok' | 'seen') =>
     ({ state: 'ok', data: { status: 'ok', version: '0.1.0', under_voltage } }) as const
@@ -66,5 +81,23 @@ describe('powerRows (#443)', () => {
     const rows = powerRows(health('seen'))
     expect(rows).toEqual([['Power', { tone: 'warn', text: 'Under-voltage seen', detail: expect.any(String) }, 'power']])
     expect(rows[0]?.[1].detail).toContain('power the modem hat from the Pi')
+  })
+})
+
+describe('defaultLayoutRows (#426 part B6b)', () => {
+  const health = (default_layout?: object) => ({ state: 'ok', data: { status: 'ok', version: '0.1.0', default_layout } }) as never
+  const row = (detail: string) => [['Default layout', { tone: 'warn', text: 'Not used', detail }, 'default-layout']]
+  it('is a warning row only while the configured file isn’t used, with the path for the signed in', () => {
+    expect(defaultLayoutRows({ state: 'loading' })).toEqual([])
+    expect(defaultLayoutRows(health())).toEqual([])
+    expect(defaultLayoutRows(health({ problem: 'newer', path: '/config/layout.json' }))).toEqual(
+      row('/config/layout.json: from a newer FerroSpot.'),
+    )
+    const reasons = { not_found: 'file not found', unreadable: "can't be read", not_layout: 'not a FerroSpot layout', damaged: 'damaged' }
+    for (const [problem, reason] of Object.entries(reasons)) {
+      expect(defaultLayoutRows(health({ problem }))).toEqual(row(`The configured default layout: ${reason}.`))
+    }
+    // A reason this build doesn't know says nothing.
+    expect(defaultLayoutRows(health({ problem: 'toString' }))).toEqual([])
   })
 })

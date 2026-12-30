@@ -68,6 +68,14 @@ ferrospot_rss_mib = 40
 # the CI simulator doesn't poll a modem, so this proxy probably under-reads
 # the real idle load. Pi 5: 0.3 % of one core (MMDVM-Host 0.19 %).
 idle_cpu_percent = 1.0
+# CI allowance (#908), not a device budget: percentage points added to
+# idle_cpu_percent only when the CI variable is set, because a shared runner
+# sometimes runs the whole container ~3x slower for a minute (misses of 1.12
+# and 1.46 % on #892/#893; in the 1.46 % run every process read ~3x its usual
+# share, and the usual reading is 0.2-0.5 %). A window over the limit is also
+# measured once more, and the check fails only when both windows are over.
+# Local and device runs use idle_cpu_percent alone.
+ci_idle_cpu_allowance_percent = 0.5
 # CPU with simulated traffic. Includes ferrospot-sim itself, which a real
 # hotspot doesn't run, so it is printed but not enforced.
 steady_cpu_percent = "none"

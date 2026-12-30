@@ -41,12 +41,33 @@ describe('grid layout store (#426)', () => {
       expect(i.x + i.w).toBeLessThanOrEqual(COLUMNS.desktopNarrow)
       expect(i.w).toBeGreaterThanOrEqual(specIn(GRID_SPECS[i.id]!, 8).minW)
     }
-    expect(at(narrow.items, 'networks')).toEqual(card('networks', 0, 16, 2, 8))
+    // Narrower cards wrap their content: Activity and the pair under it
+    // are taller there, and the pair still ends on one line.
+    expect(at(narrow.items, 'activity')).toEqual(card('activity', 4, 0, 4, 19))
+    expect(at(narrow.items, 'networks')).toEqual(card('networks', 4, 19, 2, 9))
+    expect(at(narrow.items, 'modes')).toEqual(card('modes', 6, 19, 2, 9))
+    expect(at(narrow.items, 'services')).toEqual(card('services', 4, 28, 4, 13))
+    expect(at(narrow.items, 'satellites')!.h).toBe(24)
+    // Now doesn't wrap: it keeps its rows.
+    expect(at(narrow.items, 'now')).toEqual(card('now', 0, 0, 4, 13))
+  })
+
+  it('puts Now first and top-left in every default layout (#898)', () => {
+    // The maintainer's rule: Now is always the first card and the top-left
+    // one. Any other card first in a default fails here.
+    const breakpoints = Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]
+    expect(breakpoints.length).toBeGreaterThan(1)
+    for (const bp of breakpoints) {
+      const [first, ...rest] = defaultGrid(GRID_SPECS, bp).items
+      expect(first).toMatchObject({ id: 'now', x: 0, y: 0 })
+      for (const i of rest) expect(i.y > 0 || i.x > 0).toBe(true)
+    }
+    expect(DEFAULT_ITEMS[0]).toMatchObject({ id: 'now', x: 0, y: 0 })
   })
 
   it('places cards that have no default slot in the first free spot', () => {
     const specs = { now: GRID_SPECS.now!, extra: { w: 6, h: 2, minW: 1, minH: 1 } }
-    expect(defaultGrid(specs, 'desktop').items).toEqual([card('extra', 0, 0, 6, 2), card('now', 6, 0, 6, 6)])
+    expect(defaultGrid(specs, 'desktop').items).toEqual([card('now', 0, 0, 6, 13), card('extra', 6, 0, 6, 2)])
   })
 
   it('round-trips a layout through storage', () => {
@@ -140,7 +161,7 @@ describe('grid layout store (#426)', () => {
     expect(out).toEqual(migrateV1(['now', 'activity'], ['radio'], GRID_SPECS, 12))
     expect(out.hidden).toEqual(['radio'])
     expect(at(out.items, 'radio')).toBeUndefined()
-    expect(out.items.slice(0, 2)).toEqual([card('now', 0, 0, 6, 6), card('activity', 6, 0, 6, 16)])
+    expect(out.items.slice(0, 2)).toEqual([card('now', 0, 0, 6, 13), card('activity', 6, 0, 6, 17)])
     expect(out.items).toHaveLength(Object.keys(GRID_SPECS).length - 1)
     expect(compactUp(out.items)).toEqual(out.items)
     expect(parseGrid('{"order":[]}', GRID_SPECS, 12, fallback).hidden).toEqual([])
@@ -153,21 +174,21 @@ describe('grid layout store (#426)', () => {
     expect(hideCard(hidden, 'activity').hidden).toEqual(['activity'])
     const shown = showCard(hidden, 'activity', GRID_SPECS, 12)
     expect(shown.hidden).toEqual([])
-    expect(at(shown.items, 'activity')).toEqual(card('activity', 0, 18, 6, 16))
+    expect(at(shown.items, 'activity')).toEqual(card('activity', 0, 40, 6, 17))
   })
 
   it('draws folded cards at their header and leaves out cards whose mode is off', () => {
     const folded = viewItems(wide.items, { folded: ['activity'], foldedRows: 2 })
     expect(at(folded, 'activity')?.h).toBe(2)
     expect(at(folded, 'networks')?.y).toBe(2) // under it, moved up
-    expect(at(folded, 'radio')?.y).toBe(6) // other columns stay
+    expect(at(folded, 'radio')?.y).toBe(13) // other columns stay
     // Unfolding draws the stored layout again.
     expect(viewItems(wide.items, {})).toEqual(wide.items)
     const off = viewItems(wide.items, { absent: ['satellites'] })
     expect(at(off, 'satellites')).toBeUndefined()
-    expect(at(off, 'services')?.y).toBe(24)
+    expect(at(off, 'services')?.y).toBe(25)
     expect(viewItems(wide.items, { folded: ['now'] }).find((i) => i.id === 'now')?.h).toBe(2)
     // A header taller than the card never makes a folded card grow.
-    expect(at(viewItems(wide.items, { folded: ['now'], foldedRows: 9 }), 'now')?.h).toBe(6)
+    expect(at(viewItems(wide.items, { folded: ['now'], foldedRows: 20 }), 'now')?.h).toBe(13)
   })
 })

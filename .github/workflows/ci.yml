@@ -237,6 +237,13 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -w /repo
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
           git --redact --verbose .
+      # The ferrospot-api-key rule finds a key made at run time, and only a
+      # key (#183, NFR-13).
+      - name: gitleaks rule test
+        env:
+          GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          ENGINE: docker
+        run: scripts/gitleaks-rule-test.sh
 
   # The amd64 image, built once per run and passed on as an artifact (#256):
   # the smoke test, the UX suite and the amd64 size check load it instead of
@@ -330,14 +337,21 @@ jobs:
   # use the image above: performance budgets, smooth updates, page memory,
   # accessibility, keyboard use, key flows and the headless operator journey
   # (scripts/ux-test.sh, budgets in web/e2e/budgets.ts). Pull requests only,
-  # when its inputs change; not part of CI OK yet (#256). ux.yml keeps the
-  # weekly soak.
+  # when its inputs change, and then CI OK needs it (#256). Four shards, each
+  # on its own runner with its own instances and still one test at a time
+  # (#911); scripts/ux-shard.sh says which files run where and why. Shards
+  # keep going when another fails, so one rerun repeats only the failed one.
+  # ux.yml keeps the weekly soak, unsplit.
   ux:
-    name: UX suite (Playwright, simulator)
+    name: UX suite (shard ${{ matrix.shard }} of 4)
     needs: [changes, image]
     if: github.event_name == 'pull_request' && needs.changes.outputs.ux == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -355,6 +369,7 @@ jobs:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
         run: npm ci --no-fund --no-audit
       - name: Shell tests for run-when-configured
+        if: matrix.shard == 1
         run: scripts/run-when-configured-test.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -362,21 +377,80 @@ jobs:
           path: ${{ runner.temp }}
       - name: Load the image built once (job image)
         run: docker load -i "$RUNNER_TEMP/ferrospot-amd64.tar"
-      - name: Run the UX suite
+      # The blob report carries results, traces and screenshots for the
+      # merged report (job ux-report); the list reporter fills the log.
+      - name: Run the UX suite, shard ${{ matrix.shard }}
         env:
           ENGINE: docker
-        run: scripts/ux-test.sh ferrospot:ci
-      - name: Upload the Playwright report
+          SHARD: ${{ matrix.shard }}
+        run: scripts/ux-shard.sh ferrospot:ci "$SHARD" --reporter=list,blob
+      - name: Name the blob report after the shard
         if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -- web/blob-report/*.zip
+          [ -f "$1" ] || exit 0
+          mv "$1" "web/blob-report/shard-$SHARD.zip"
+      - name: Upload the blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: web/blob-report/
+          # A rerun of this shard replaces its earlier report.
+          overwrite: true
+          retention-days: 3
+          if-no-files-found: warn
+
+  # One Playwright report from the four shards, under the artifact name and
+  # paths the single job had (playwright-report: playwright-report/ and
+  # playwright-results.json). It runs when a shard failed too, so the report
+  # shows the failure, and it checks that every test is in exactly one shard.
+  ux-report:
+    name: UX suite (report)
+    needs: [changes, ux]
+    if: ${{ !cancelled() && needs.ux.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.0"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        working-directory: web
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci --no-fund --no-audit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blob-report-*
+          path: web/all-blob-reports
+          merge-multiple: true
+      - name: Merge the shard reports
+        working-directory: web
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_NAME: playwright-results.json
+        run: node node_modules/@playwright/test/cli.js merge-reports --reporter=html,json all-blob-reports
+      - name: Upload the Playwright report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: |
             web/playwright-report/
             web/playwright-results.json
-            web/test-results/
+          overwrite: true
           retention-days: 14
           if-no-files-found: warn
+      # A test file named outside every shard's pattern would never run.
+      - name: Every test is in exactly one shard
+        if: ${{ !cancelled() }}
+        run: scripts/ux-shard.sh --check
 
   # The amd64 part of Resources' size ratchet (decision 22), on the image
   # above; resources.yml measures arm64 and armv7 and the web bundle.
@@ -406,22 +480,33 @@ jobs:
   ci-ok:
     name: CI OK
     # Single required status check for branch protection and the merge queue.
-    # A job skipped by the docs-only fast path counts as passed; skipped for
-    # any other reason, it fails.
+    # scripts/ci-ok.sh holds the rule (tested in scripts/shell-tests.sh): every
+    # job below succeeded, or was skipped for its intended reason (the
+    # docs-only fast path; for the UX suite also unchanged inputs or an event
+    # other than a pull request). Any other skip fails. A job added to `needs`
+    # gets a result line below; a shell test checks that.
     if: always()
-    needs: [changes, rust, cargo-deny, web, diff-coverage, lint-misc, gitleaks, image, image-smoke]
+    needs: [changes, rust, cargo-deny, web, diff-coverage, lint-misc, gitleaks, image, image-smoke, ux, ux-report]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: All jobs passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          EVENT: ${{ github.event_name }}
           CODE: ${{ needs.changes.outputs.code }}
-        run: |
-          echo "results: $RESULTS (code changed: ${CODE:-unknown})"
-          for r in $RESULTS; do
-            case "$r" in
-              success) ;;
-              skipped) [ "$CODE" = false ] || exit 1 ;;
-              *) exit 1 ;;
-            esac
-          done
+          UX: ${{ needs.changes.outputs.ux }}
+        run: >-
+          scripts/ci-ok.sh
+          changes=${{ needs.changes.result }}
+          rust=${{ needs.rust.result }}
+          cargo-deny=${{ needs.cargo-deny.result }}
+          web=${{ needs.web.result }}
+          diff-coverage=${{ needs.diff-coverage.result }}
+          lint-misc=${{ needs.lint-misc.result }}
+          gitleaks=${{ needs.gitleaks.result }}
+          image=${{ needs.image.result }}
+          image-smoke=${{ needs.image-smoke.result }}
+          ux=${{ needs.ux.result }}
+          ux-report=${{ needs.ux-report.result }}

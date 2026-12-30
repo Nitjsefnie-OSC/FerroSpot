@@ -388,6 +388,22 @@ fn listening_on_all_interfaces_warns_and_still_accepts_loopback_on_the_bound_por
     assert!(head.starts_with("http/1.1 200 "), "{head}");
     drop(conn);
 
+    // Decision 127: this machine's own name and `<name>.local` pass the
+    // `Host` check with nothing in FSP_ALLOWED_HOSTS; another name doesn't.
+    let port = addr.port();
+    let own = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if plain_host_name(&own) {
+        for host in [own.clone(), format!("{own}.local")] {
+            assert_eq!(status_for_host(port, &host), 200, "{host}");
+        }
+    }
+    for host in ["not-this-host.local", "rebind.example"] {
+        assert_eq!(status_for_host(port, host), 403, "{host}");
+    }
+
     server.sigterm();
     let status = server.wait_for_exit();
     assert!(
@@ -395,6 +411,40 @@ fn listening_on_all_interfaces_warns_and_still_accepts_loopback_on_the_bound_por
         "exit status {status}; log: {:#?}",
         server.log
     );
+}
+
+/// Whether the server allows `name` as its own: one label of letters, digits
+/// and `-`, and not a number or a container ID (`host/own_name.rs`).
+#[cfg(target_os = "linux")]
+fn plain_host_name(name: &str) -> bool {
+    let hex_id = matches!(name.len(), 12 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
+    !name.is_empty()
+        && name.len() <= 63
+        && name != "localhost"
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.bytes().all(|b| b.is_ascii_digit())
+        && !hex_id
+}
+
+/// The status of `GET /api/v1/health` sent with `Host: <host>:<port>`.
+#[cfg(target_os = "linux")]
+fn status_for_host(port: u16, host: &str) -> u16 {
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    conn.set_read_timeout(Some(TIMEOUT)).unwrap();
+    write!(
+        conn,
+        "GET /api/v1/health HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut received = Vec::new();
+    read_until(&mut conn, &mut received, "\r\n");
+    String::from_utf8_lossy(&received)
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("no status line for {host}"))
 }
 
 /// An existing config whose enabled DMR network has no password, which a

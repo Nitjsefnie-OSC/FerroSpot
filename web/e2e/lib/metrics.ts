@@ -94,6 +94,16 @@ export interface LoadSample {
   total: number
 }
 
+/** The LCP one load recorded, or an error naming `where` when it recorded
+ * none (#571). `recordTimings` leaves out the status bar's entries, but the
+ * browser emits an entry only for a paint larger than every one before it,
+ * the status bar's included: on a page whose largest paint is the status bar
+ * no other entry comes, and an LCP of 0 would pass any budget. */
+export function paintedLcp(lcp: number, where: string): number {
+  if (!(lcp > 0)) throw new Error(`${where}: no largest contentful paint outside the status bar was recorded`)
+  return lcp
+}
+
 /** Loads per route; the timing budgets apply to their median (#253), so one
  * slow runner sample doesn't fail a PR. */
 export const LOAD_SAMPLES = 3
@@ -119,4 +129,74 @@ export function medianLoad(samples: readonly LoadSample[]): LoadSample {
     longest: median(samples.map((s) => s.longest)),
     total: Math.max(...samples.map((s) => s.total)),
   }
+}
+
+/** The time budgets one load is held to. */
+export interface TimeBudgets {
+  lcpMs: number
+  interactiveMs: number
+  longTaskMs: number
+}
+
+/** The load time budgets for this run: the device budgets, or on a CI runner
+ * those plus `allowance` (a share, 0.1 for 10 %), rounded up to whole ms
+ * (decision 142, #908). */
+export function timeBudgets(load: TimeBudgets, onCi: boolean, allowance: number): TimeBudgets {
+  // Rounded to a µs first, so 3500 × 1.1 is 3850, not 3851.
+  const up = (ms: number) => (onCi ? Math.ceil(Math.round(ms * (1 + allowance) * 1000) / 1000) : ms)
+  return { lcpMs: up(load.lcpMs), interactiveMs: up(load.interactiveMs), longTaskMs: up(load.longTaskMs) }
+}
+
+/** Which time budgets `m` misses: `lcp`, `interactive` (also when it never
+ * became interactive) and `longest`. `checks` leaves out the ones a test
+ * doesn't measure. */
+export function timeMisses(
+  m: LoadSample,
+  b: TimeBudgets,
+  checks: readonly ('lcp' | 'interactive' | 'longest')[] = ['lcp', 'interactive', 'longest'],
+): string[] {
+  const missed = {
+    lcp: m.lcp > b.lcpMs,
+    interactive: m.tti === undefined || m.tti > b.interactiveMs,
+    longest: m.longest > b.longTaskMs,
+  }
+  return checks.filter((c) => missed[c])
+}
+
+/** The loads a budget is checked on (#908): `LOAD_SAMPLES` of them, and when
+ * their median misses a time budget, as many again, the budget then checked
+ * on the median of all of them. A real regression misses both times; one slow
+ * stretch of a shared runner doesn't fail the PR. `first` is the first
+ * median, reported next to the final one. */
+export async function sampleWithRetry(
+  sample: (n: number) => Promise<LoadSample>,
+  misses: (m: LoadSample) => readonly string[],
+): Promise<{ first: LoadSample; final: LoadSample; retried: boolean; samples: LoadSample[] }> {
+  const samples: LoadSample[] = []
+  for (let n = 1; n <= LOAD_SAMPLES; n++) samples.push(await sample(n))
+  const first = medianLoad(samples)
+  if (misses(first).length === 0) return { first, final: first, retried: false, samples }
+  for (let n = LOAD_SAMPLES + 1; n <= 2 * LOAD_SAMPLES; n++) samples.push(await sample(n))
+  return { first, final: medianLoad(samples), retried: true, samples }
+}
+
+/** Whether this run is on CI: `CI` set to anything but empty, `0` or
+ * `false` (GitHub sets `true`). */
+export function onCi(value: string | undefined): boolean {
+  return value !== undefined && !['', '0', 'false'].includes(value.trim().toLowerCase())
+}
+
+type Check = 'lcp' | 'interactive' | 'longest'
+
+/** What a retry is reported with (#908): which budgets the first median
+ * missed, and the first median of each measured check, so the log shows both
+ * values without reading every sample. */
+export function retryNote(first: LoadSample, b: TimeBudgets, checks: readonly Check[] = ['lcp', 'interactive', 'longest']): string {
+  const ms = (v: number | undefined) => (v === undefined ? 'never' : `${Math.round(v)} ms`)
+  const value: Record<Check, string> = {
+    lcp: `LCP ${ms(first.lcp)}`,
+    interactive: `interactive ${ms(first.tti)}`,
+    longest: `longest task ${ms(first.longest)}`,
+  }
+  return `missed ${timeMisses(first, b, checks).join(', ')}; first medians: ${checks.map((c) => value[c]).join(', ')}`
 }

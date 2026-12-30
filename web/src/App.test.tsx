@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 import { resetAuth } from './auth/session.ts'
+import { REDIRECTED_KEY } from './setup/redirect.ts'
 import type { Snapshot } from './feed.ts'
 import {
   configStatus,
@@ -70,6 +71,9 @@ beforeEach(() => {
   vi.stubGlobal('EventSource', FakeEventSource)
   // Signed in: the Configuration row is for signed-in users (decision 53).
   resetAuth({ status: 'signed-in', user: { username: 'admin', role: 'admin' }, csrf: 'tok' })
+  // These tests stay on the dashboard of an invalid config: this tab was
+  // sent to setup before (#127, setup/entry.test.tsx).
+  sessionStorage.setItem(REDIRECTED_KEY, '1')
 })
 
 function mockFetch(routes: Record<string, unknown>) {
@@ -98,12 +102,13 @@ describe('App', () => {
     render(<App />)
     FakeEventSource.last?.emit('snapshot', {
       status: SNAPSHOT,
-      health: { status: 'ok', version: '0.2.0', broker_connected: true },
+      health: { status: 'ok', version: '0.2.0-dev.3+gfbe8c29', revision: 'fbe8c29d0a1b', broker_connected: true },
       config: { present: true, valid: true },
     })
     const health = screen.getByTestId('health')
     expect(await within(health).findByText('Online')).toBeInTheDocument()
-    expect(within(health).getByText('Version 0.2.0')).toBeInTheDocument()
+    // The version first, then the short commit (#420).
+    expect(within(health).getByText('FerroSpot 0.2.0-dev.3 (fbe8c29)')).toBeInTheDocument()
     expect(within(screen.getByTestId('config')).getByText('Valid')).toBeInTheDocument()
     const rest = vi
       .mocked(fetch)
@@ -120,7 +125,7 @@ describe('App', () => {
     FakeEventSource.last?.emit('error')
     const health = screen.getByTestId('health')
     expect(await within(health).findByText('Online')).toBeInTheDocument()
-    expect(within(health).getByText('Version 0.1.0')).toBeInTheDocument()
+    expect(within(health).getByText('FerroSpot 0.1.0')).toBeInTheDocument()
     const config = screen.getByTestId('config')
     expect(await within(config).findByText('Valid')).toBeInTheDocument()
     expect(config.querySelector('.badge')).toHaveAttribute('data-tone', 'ok')
@@ -311,6 +316,31 @@ describe('radio and system split', () => {
       expect(within(system).getByRole('button', { name: 'System health details' })).toHaveAttribute('aria-expanded', 'true'),
     )
     expect(within(screen.getByTestId('config')).getByText('Invalid')).toBeInTheDocument()
+  })
+
+  it('shows a Clock row while the clock is not synchronised, and drops it by itself (#442)', async () => {
+    mockFetch({})
+    render(<App />)
+    const snapshot = full(SNAPSHOT)
+    const health = { status: 'ok', version: '0.1.0', broker_connected: true }
+    // Unsynced: the row, as a warning.
+    FakeEventSource.last?.emit('snapshot', { ...snapshot, health: { ...snapshot.health, clock_synced: false } })
+    const row = await screen.findByTestId('clock')
+    expect(within(row).getByText('Not synchronised yet')).toBeInTheDocument()
+    expect(row).toHaveTextContent('networks may refuse it')
+    expect(screen.getByText('Clock')).toBeInTheDocument()
+    expect(screen.getByTestId('system')).toHaveAttribute('data-degraded', 'true')
+    expect(screen.getByText('1 problem')).toBeInTheDocument()
+    // Synced: it clears by itself.
+    act(() => FakeEventSource.last?.emit('health', { ...health, clock_synced: true }))
+    await screen.findByText('All OK')
+    expect(screen.queryByTestId('clock')).toBeNull()
+    // Back, then unreadable (the field left out): no row either.
+    act(() => FakeEventSource.last?.emit('health', { ...health, clock_synced: false }))
+    await screen.findByTestId('clock')
+    act(() => FakeEventSource.last?.emit('health', health))
+    await screen.findByText('All OK')
+    expect(screen.queryByTestId('clock')).toBeNull()
   })
 
   it('shows a Power row with supply advice once the Pi reported under-voltage (#443)', async () => {

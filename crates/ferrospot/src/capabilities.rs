@@ -10,11 +10,16 @@
 //!   firmware says it can do.
 //! - **Protocol 1** firmware sends no bits: MMDVM-Host assumes D-Star, DMR,
 //!   YSF, P25, NXDN and POCSAG. Those answers are marked `assumed`.
-//! - The pinned MMDVM-Host has **no M17** at all (G4KLX removed it in 2025),
-//!   so on an MMDVM modem M17 is missing software, whatever the firmware: it
-//!   runs on the SX1255 radio through m17-gateway (decision 51). The planned
-//!   route to MMDVM boards is m17-gateway with M17 Project firmware (#421);
-//!   it would only change that one answer. P25, NXDN
+//! - **M17 on an MMDVM modem** runs on its own, with m17-gateway owning the
+//!   modem (#838). Protocol 1 firmware (the `MMDVM_HS` hats) has no mode
+//!   bits, and the pinned MMDVM-Host has no M17 (G4KLX removed it in 2025)
+//!   and leaves protocol 2's M17 bit out of `modes`. So the firmware's
+//!   version decides: one that names M17 (`MMDVM_HS_Hat-v1.6.2-m17`) is
+//!   `supported` with `from: "firmware_version"`; any other is `unknown`,
+//!   and turning M17 on needs `unknown_modes=allow`.
+//! - While m17-gateway has the modem, its `Modem` report lists only M17, not
+//!   the firmware's modes: the other modes then follow the protocol alone
+//!   (assumed for protocol 1, unknown for protocol 2). P25, NXDN
 //!   and POCSAG need gateways the image doesn't ship (#13).
 //! - The SX1255 runs M17 only; the null modem (no radio, for testing) answers
 //!   like a protocol 2 modem that does every mode.
@@ -40,10 +45,14 @@ pub const MODES: [&str; 7] = ["D-Star", "DMR", "YSF", "M17", "P25", "NXDN", "POC
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Capability {
     /// It can run. `assumed`: protocol 1 firmware doesn't list its modes,
-    /// so this is MMDVM-Host's assumption, not the modem's word.
+    /// so this is MMDVM-Host's assumption, not the modem's word. `from`:
+    /// where the answer comes from when it isn't a mode list:
+    /// `firmware_version` for M17 named in the firmware's version (#838).
     Supported {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         assumed: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<&'static str>,
     },
     /// The radio can't do it: `radio` is `mmdvm` (with the firmware's
     /// description and protocol, when known) or `sx1255`.
@@ -55,13 +64,30 @@ pub enum Capability {
         protocol: Option<u64>,
     },
     /// FerroSpot can't run it yet: `needs` names what is missing
-    /// (`p25_gateway`, `nxdn_gateway`, `dapnet_gateway`, or `m17_on_mmdvm`:
-    /// a way to run M17 on an MMDVM modem, which the pinned MMDVM-Host
-    /// dropped; the SX1255 runs it today, and #421 plans m17-gateway for
-    /// MMDVM boards).
+    /// (`p25_gateway`, `nxdn_gateway`, `dapnet_gateway`, or `m17_radio`:
+    /// M17 on the null modem, which m17-gateway can't drive).
     UnsupportedBySoftware { needs: &'static str },
     /// The modem hasn't reported its modes yet.
     Unknown,
+}
+
+impl Capability {
+    /// [`Capability::Supported`] from a mode list (or a radio that does
+    /// the mode by design).
+    #[must_use]
+    pub const fn supported(assumed: bool) -> Self {
+        Self::Supported {
+            assumed,
+            from: None,
+        }
+    }
+}
+
+/// Whether a firmware version names M17, as M17-capable `MMDVM_HS` builds do
+/// (`MMDVM_HS_Hat-v1.6.2-m17`, `... (M17)`): protocol 1 firmware has no mode
+/// bits, and the pinned MMDVM-Host drops protocol 2's M17 bit (#838).
+fn names_m17(firmware: &str) -> bool {
+    firmware.to_ascii_lowercase().contains("m17")
 }
 
 /// The radio a capability is worked out for.
@@ -92,24 +118,39 @@ pub fn of(radio: Radio<'_>, mode: &str) -> Capability {
         return Capability::UnsupportedBySoftware { needs };
     }
     match (radio, mode) {
-        (Radio::Sx1255, "M17") => Capability::Supported { assumed: false },
+        (Radio::Sx1255, "M17") => Capability::supported(false),
         (Radio::Sx1255, _) => Capability::UnsupportedByModem {
             radio: "sx1255",
             firmware: None,
             protocol: None,
         },
-        (_, "M17") => Capability::UnsupportedBySoftware {
-            needs: "m17_on_mmdvm",
+        (Radio::Null, "M17") => Capability::UnsupportedBySoftware { needs: "m17_radio" },
+        (Radio::Null, _) => Capability::supported(false),
+        // Neither MMDVM-Host's report nor m17-gateway's carries an M17 bit
+        // (module docs): the firmware's version is the only word on it.
+        (Radio::Mmdvm(report), "M17") => {
+            if report
+                .and_then(|i| i.firmware.as_deref())
+                .is_some_and(names_m17)
+            {
+                Capability::Supported {
+                    assumed: false,
+                    from: Some("firmware_version"),
+                }
+            } else {
+                Capability::Unknown
+            }
+        }
+        (Radio::Mmdvm(Some(info)), _) if info.from_m17_gateway => match info.protocol {
+            Some(1) => Capability::supported(true),
+            _ => Capability::Unknown,
         },
-        (Radio::Null, _) => Capability::Supported { assumed: false },
         (Radio::Mmdvm(report), _) => {
             let Some((info, modes)) = report.and_then(|i| i.modes.as_ref().map(|m| (i, m))) else {
                 return Capability::Unknown;
             };
             if modes.iter().any(|m| m == mode) {
-                Capability::Supported {
-                    assumed: info.protocol == Some(1),
-                }
+                Capability::supported(info.protocol == Some(1))
             } else {
                 Capability::UnsupportedByModem {
                     radio: "mmdvm",
@@ -193,7 +234,8 @@ fn firmware_words(firmware: Option<&str>, protocol: Option<u64>) -> String {
 /// to report).
 ///
 /// What the config's own validation already refuses is left to it: DMR and
-/// YSF on the SX1255, M17 on anything else. The report counts only while
+/// YSF on the SX1255, M17 with other modes on an MMDVM modem (#838). The
+/// report counts only while
 /// `new` keeps the serial port of `applied`: a different port may be another
 /// modem, so a changed radio is unknown, with a warning only.
 #[must_use]
@@ -212,8 +254,12 @@ pub fn check(
         Modem::Null => return verdict,
         Modem::Sx1255(_) => Radio::Sx1255,
     };
-    let validated =
-        |mode: &str| mode == "M17" || (radio == Radio::Sx1255 && matches!(mode, "DMR" | "YSF"));
+    let validated = |mode: &str| radio == Radio::Sx1255 && matches!(mode, "M17" | "DMR" | "YSF");
+    // A reported modem whose firmware version doesn't name M17 (#838).
+    let m17_unnamed = match radio {
+        Radio::Mmdvm(Some(i)) => i.firmware.as_deref(),
+        _ => None,
+    };
     let was_on =
         |path: &str| applied.is_some_and(|a| enabled(a).iter().any(|&(_, on, p)| on && p == path));
     for (mode, on, path) in enabled(new) {
@@ -223,6 +269,7 @@ pub fn check(
         let already = was_on(path);
         let note = |message: String| ValidationError {
             path: path.to_owned(),
+            list_line: None,
             message,
         };
         match of(radio, mode) {
@@ -251,6 +298,22 @@ pub fn check(
                 } else {
                     verdict.errors.push(note(format!(
                         "must be false: {firmware} doesn't support {mode}. Update the modem's firmware to use it"
+                    )));
+                }
+            }
+            Capability::Unknown if !already && mode == "M17" && m17_unnamed.is_some() => {
+                let firmware = m17_unnamed.unwrap_or_default();
+                let message = format!(
+                    "this modem's firmware version ({firmware}) doesn't name M17, and MMDVM-Host \
+                     reports no M17 mode bit"
+                );
+                if allow_unknown {
+                    verdict
+                        .warnings
+                        .push(note(format!("couldn't be checked: {message}")));
+                } else {
+                    verdict.errors.push(note(format!(
+                        "can't be checked: {message}. Allow unchecked modes if the firmware has M17"
                     )));
                 }
             }

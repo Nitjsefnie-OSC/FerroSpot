@@ -79,6 +79,10 @@ pub struct ModemInfo {
     /// The latest overflow report, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overflows: Option<Overflows>,
+    /// The report is m17-gateway's (#838): its `modes` is always just M17,
+    /// not what the firmware can do (`capabilities.rs`).
+    #[serde(skip)]
+    pub from_m17_gateway: bool,
 }
 
 /// How many of the modem's status replies flagged each overflow, out of
@@ -166,6 +170,9 @@ pub struct StationSettings {
     /// The configured serial port.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modem_port: Option<String>,
+    /// The service that owns the radio (#838): `m17-gateway` while M17 runs
+    /// (on the SX1255, or alone on an MMDVM modem), else `mmdvm-host`.
+    pub modem_owner: &'static str,
     /// DMR settings, while DMR is enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dmr: Option<DmrSettings>,
@@ -204,10 +211,6 @@ pub struct DmrSettings {
     pub slots: Vec<u8>,
     /// The networks `DMRGateway` logs in to, in routing order.
     pub networks: Vec<DmrMaster>,
-    /// Whether `groups.txt` names these networks' talkgroups (#245,
-    /// `feed/names.rs` `applies`).
-    #[serde(skip)]
-    pub tg_names: bool,
     /// Where an RF private call to the parrot goes, per slot (#446,
     /// [`crate::links::parrot_routes`]): the web says so when nothing comes
     /// back from that network. Empty when no slot's route is known.
@@ -268,7 +271,6 @@ impl StationSettings {
                     id: Some(n.login_id(dmr_id)).filter(|&id| id != dmr_id),
                 })
                 .collect(),
-            tg_names: super::names::applies(config),
             parrot: crate::links::parrot_routes(config)
                 .into_iter()
                 .map(|(slot, network)| ParrotRoute {
@@ -286,6 +288,7 @@ impl StationSettings {
             dmr_id,
             modem: modem.to_owned(),
             modem_port,
+            modem_owner: ferrospot_config::m17::modem_owner(config),
             dmr,
             dstar: config.dstar.enabled.then(|| DstarStation {
                 callsign: config.station.callsign.clone(),
@@ -347,7 +350,8 @@ impl StationConfig {
                     ("YSF".to_owned(), config.ysf.enabled),
                 ]
                 .into();
-                if matches!(config.modem, Modem::Sx1255(_)) {
+                // On an MMDVM modem, once it is on (#838).
+                if matches!(config.modem, Modem::Sx1255(_)) || config.m17.enabled {
                     modes.insert("M17".to_owned(), config.m17.enabled);
                 }
                 if config.dstar.enabled {
@@ -426,7 +430,7 @@ impl Snapshot {
 
     /// Fold the station-state parts of a `Modem` message body (the open
     /// state and problem are folded by the caller).
-    pub(super) fn modem_info(&mut self, body: &Value, ts: &str) -> bool {
+    pub(super) fn modem_info(&mut self, body: &Value, ts: &str, from_m17_gateway: bool) -> bool {
         let before = self.modem.clone();
         if body.get("description").is_some() || body.get("protocol").is_some() {
             // A full report (modem opened, or the reply to `modem`).
@@ -453,6 +457,7 @@ impl Snapshot {
                 address: str_of(body, "address"),
                 unknown_protocol: None,
                 overflows: None,
+                from_m17_gateway,
             });
         }
         if body.get("problem").is_some() {
@@ -728,6 +733,7 @@ mod tests {
                 dmr_id: 3_137_136,
                 modem: "serial".to_owned(),
                 modem_port: Some("/dev/ttyAMA0".to_owned()),
+                modem_owner: "mmdvm-host",
                 dmr: dmr.then(|| DmrSettings {
                     color_code: 1,
                     slots: if duplex { vec![1, 2] } else { vec![2] },
@@ -738,7 +744,6 @@ mod tests {
                         port: 62031,
                         id: Some(313_713_601),
                     }],
-                    tg_names: true,
                     parrot: Vec::new(),
                 }),
                 dstar: None,
@@ -1344,16 +1349,8 @@ enabled = false
         s.radio_name = Some("ferro-pi5".to_owned());
         let mut text = serde_json::to_string_pretty(&s).unwrap();
         text.push('\n');
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web/src/fixtures/station-snapshot.json");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            // coverage: ignore-start runs only with UPDATE_GOLDEN=1, to regenerate the fixture
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, &text).unwrap();
-            // coverage: ignore-end
-        }
-        let want = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, want, "regenerate with UPDATE_GOLDEN=1 cargo test");
+        let path = crate::golden::file("../../web/src/fixtures/station-snapshot.json");
+        crate::golden::check(path, &text);
     }
 
     /// Worst case: every string at its cap, every list at its cap. Sizes
@@ -1375,6 +1372,7 @@ enabled = false
                 modem: "serial".to_owned(),
                 // At the validator's caps: port 256 bytes, name 32, host 253.
                 modem_port: Some(long[..256].to_owned()),
+                modem_owner: "mmdvm-host",
                 dmr: Some(DmrSettings {
                     color_code: 15,
                     slots: vec![1, 2],
@@ -1387,7 +1385,6 @@ enabled = false
                             id: Some(u32::MAX),
                         })
                         .collect(),
-                    tg_names: true,
                     parrot: [1, 2]
                         .map(|slot| ParrotRoute {
                             slot,

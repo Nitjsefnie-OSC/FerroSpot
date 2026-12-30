@@ -3,7 +3,7 @@
 // The theme keeps its own key (`theme.ts`, read before the first paint) and
 // is offered in the same sheet.
 import { useCallback } from 'react'
-import { clock, logClock } from '../format.ts'
+import { clock, logClock, shortTime } from '../format.ts'
 import { STATION_LOOKUP_FALLBACK, type LookupSite } from '../lookup.ts'
 import { createPref, oneOf, parseJsonPref, serializeJsonPref, usePref, type PrefStorage } from './store.ts'
 
@@ -14,7 +14,6 @@ export type ZonePref = 'local' | 'utc'
 export type UnitsPref = 'metric' | 'us' | 'both'
 export type WindowPref = '1h' | '24h' | '7d' | 'all'
 export type RowsPref = 'auto' | 5 | 8 | 12 | 20
-export type SatellitesPref = 'shown' | 'folded' | 'hidden'
 /** Help text: `detailed` opens each *How this works* disclosure, `brief`
  * keeps them closed. Generic; only link control reads it so far
  * (docs/ux.md → Display settings). */
@@ -42,10 +41,6 @@ export interface DisplayPrefs {
   /** Where callsign lookup links go, or off (#297); `station` follows the
    * station default (#304). */
   lookup: LookupPref
-  /** The optional Satellites card (#284), while the hotspot offers it: open,
-   * folded to its pill, or not shown. Until the card catalogue (#296) this
-   * is how a browser opts out of it. */
-  satellites: SatellitesPref
   /** Help text: disclosures closed (`brief`, the default since #509) or
    * open (`detailed`). */
   help: HelpPref
@@ -64,7 +59,6 @@ export const DISPLAY_DEFAULTS: DisplayPrefs = {
   rows: 'auto',
   kerchunkS: KERCHUNK_DEFAULT_S,
   lookup: 'station',
-  satellites: 'shown',
   help: 'brief',
 }
 
@@ -95,7 +89,6 @@ export const LOOKUPS: readonly [LookupSite, string][] = [
 export const lookupSite = (pref: LookupPref, station: LookupSite | undefined): LookupSite =>
   pref === 'station' ? (station ?? STATION_LOOKUP_FALLBACK) : pref
 
-export const SATELLITES: readonly SatellitesPref[] = ['shown', 'folded', 'hidden']
 export const HELPS: readonly HelpPref[] = ['detailed', 'brief']
 
 const first = <V>(list: readonly (readonly [V, ...unknown[]])[]) => list.map(([v]) => v)
@@ -108,7 +101,6 @@ const FIELDS = {
   rows: oneOf(ROWS),
   kerchunkS: oneOf(KERCHUNKS),
   lookup: oneOf(first(LOOKUPS)),
-  satellites: oneOf(SATELLITES),
   help: oneOf(HELPS),
 }
 
@@ -136,6 +128,12 @@ export function useClock(): (iso: string) => string {
   return useCallback((iso: string) => clock(iso, style === '12h', zone === 'utc'), [style, zone])
 }
 
+/** `shortTime()` (hour and minute) in the chosen style and time zone. */
+export function useShortTime(): (t: number) => string {
+  const [{ clock: style, zone }] = useDisplayPrefs()
+  return useCallback((t: number) => shortTime(t, style === '12h', zone === 'utc'), [style, zone])
+}
+
 /** `logClock()` in the chosen style and time zone, and whether that is UTC. */
 export function useLogClock(): [(t: number) => string, boolean] {
   const [{ clock: style, zone }] = useDisplayPrefs()
@@ -150,6 +148,14 @@ export const windowMs = (w: WindowPref): number => WINDOWS.find(([id]) => id ===
 export function cardRows(rows: RowsPref, variant: 'full' | 'compact'): number {
   const auto = variant === 'compact' ? 6 : 8
   return rows === 'auto' ? auto : rows
+}
+
+/** The calls the Activity card lists at its pager `size` (#811), from the
+ * `rows` it lists at Normal: Compact the last 3, whatever the *Rows*
+ * setting; Tall twice as many, at most 20. */
+export function sizedRows(rows: number, size: 'compact' | 'normal' | 'tall'): number {
+  if (size === 'compact') return 3
+  return size === 'tall' ? Math.min(2 * rows, 20) : rows
 }
 
 /** "1.5 s" for a threshold, as the filters word it. */

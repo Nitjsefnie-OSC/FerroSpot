@@ -458,6 +458,11 @@ impl IdentitySource for Counting {
     fn create_admin(&self, username: &str, password: &str) -> Result<Identity, AuthError> {
         self.inner.create_admin(username, password) // coverage: ignore the admin is made directly
     }
+    fn change_password(&self, name: &str, current: &str, new: &str) -> Result<bool, AuthError> {
+        self.hashes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.change_password(name, current, new)
+    }
 }
 
 fn counting_auth() -> (Arc<Auth>, Arc<std::sync::atomic::AtomicUsize>) {
@@ -469,6 +474,15 @@ fn counting_auth() -> (Arc<Auth>, Arc<std::sync::atomic::AtomicUsize>) {
         hashes: Arc::clone(&hashes),
     }));
     (Arc::new(auth), hashes)
+}
+
+/// A source that doesn't say what its users may do leaves their API keys
+/// with nothing (#183): the trait's default is no role.
+#[test]
+fn a_source_without_roles_gives_its_keys_nothing() {
+    let (auth, _) = counting_auth();
+    assert!(auth.identities.has_admin());
+    assert_eq!(auth.identities.role_of("admin"), None);
 }
 
 /// Send `n` sign-ins at once, from the addresses `addr(i)` gives.
@@ -671,6 +685,9 @@ impl IdentitySource for GatedSource {
     fn create_admin(&self, username: &str, password: &str) -> Result<Identity, AuthError> {
         self.0.hash(|a| a.create_admin(username, password))
     }
+    fn change_password(&self, name: &str, current: &str, new: &str) -> Result<bool, AuthError> {
+        self.0.hash(|a| a.change_password(name, current, new))
+    }
 }
 
 /// The test's handle on a [`Gated`]: lets every hash go when dropped, so a
@@ -791,9 +808,11 @@ async fn sign_ins_past_the_hash_queue_are_answered_busy() {
         })
         .collect();
     // One hashes, the rest of the queue waits, and the others are refused
-    // while those are still held.
-    until("the refusals", || {
+    // while those are still held. The admitted sign-in takes its queue place
+    // before the refusals, but may reach the hash after them: wait for both.
+    until("the refusals and the held hash", || {
         tasks.iter().filter(|h| h.is_finished()).count() == n - MAX_HASH_QUEUE
+            && gate.get() == (1, 1, 1)
     })
     .await;
     assert_eq!(gate.get(), (1, 1, 1));
@@ -1116,6 +1135,9 @@ impl IdentitySource for Racing {
     fn create_admin(&self, _: &str, _: &str) -> Result<Identity, AuthError> {
         Err(AuthError::AdminExists)
     }
+    fn change_password(&self, _: &str, _: &str, _: &str) -> Result<bool, AuthError> {
+        Ok(false)
+    }
 }
 
 #[tokio::test]
@@ -1148,6 +1170,8 @@ async fn every_api_route_but_health_and_sign_in_needs_a_session() {
         "/api/v1/services",
         "/api/v1/hostfiles/ysf-reflectors",
         "/api/v1/hostfiles/dmr-talkgroups",
+        "/api/v1/hostfiles/dstar-reflectors",
+        "/api/v1/hostfiles/m17-reflectors",
         "/api/v1/nope",
         "/api",
     ] {
@@ -1271,6 +1295,7 @@ const ANONYMOUS_ALLOWED: &[(&str, &str)] = &[
     ("GET", "/api/v1/services"),
     ("GET", "/api/v1/about"),
     ("GET", "/api/v1/layout/default"),
+    ("GET", "/api/v1/layout/policy"),
     ("GET", "/api/v1/gps"),
     ("GET", "/api/v1/links"),
 ];
@@ -1375,6 +1400,37 @@ fn the_anonymous_rows_of_the_table_are_exactly_the_allowlist() {
         super::policy::access(&axum::http::Method::GET, "/api/v1/nope"),
         Access::SignedIn,
         "no row: sign in (deny by default)"
+    );
+}
+
+#[test]
+fn only_the_station_default_layout_needs_an_admin() {
+    // What one account changes for everyone (#426); each new admin row is
+    // a decision, so it's named here.
+    let admin: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|r| r.access == Access::Admin)
+        .map(|r| (r.method, r.path))
+        .collect();
+    assert_eq!(
+        admin,
+        [
+            ("PUT", "/api/v1/layout/default"),
+            ("DELETE", "/api/v1/layout/default"),
+            // Not a change, but it names a path in the config (#426 B6b).
+            ("GET", "/api/v1/layout/default/source"),
+        ]
+    );
+    for method in [axum::http::Method::PUT, axum::http::Method::DELETE] {
+        assert_eq!(
+            super::policy::access(&method, "/api/v1/layout/default"),
+            Access::Admin
+        );
+    }
+    // Reading it stays open to viewers.
+    assert_eq!(
+        super::policy::access(&axum::http::Method::GET, "/api/v1/layout/default"),
+        Access::Viewer
     );
 }
 
@@ -1543,6 +1599,9 @@ async fn viewers_get_less_than_signed_in_users() {
     let user = send(&app, with_cookie(get("/api/v1/about"), &cookie)).await;
     assert!(viewer.body.get("updates").is_none(), "{}", viewer.body);
     assert_eq!(viewer.body["build"], user.body["build"]);
+    // The version, its commit and channel for scripts, to viewers too (#420).
+    assert_eq!(viewer.body["version"], user.body["build"]["version"]);
+    assert_eq!(viewer.body["channel"], "dev");
     assert!(user.body["updates"].is_object());
 
     // The config's status is for signed-in users.
@@ -1550,6 +1609,52 @@ async fn viewers_get_less_than_signed_in_users() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     let r = send(&app, with_cookie(get("/api/v1/config/status"), &cookie)).await;
     assert_eq!(r.body["valid"], true, "{}", r.body);
+}
+
+/// The HAT's ID EEPROM (#751): everyone gets the board, only signed-in
+/// users its UUID, in the status and in the stream's snapshot.
+#[tokio::test]
+async fn the_hat_uuid_is_for_signed_in_users() {
+    let t = with_example("policy-hat");
+    let auth = auth();
+    auth.ensure_setup_code();
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let state = State::with_shutdown(
+        t.paths.clone(),
+        Arc::new(Recorder::default()),
+        rx,
+        Arc::clone(&auth),
+    );
+    state.feed.set_hat(Some(crate::hat::Hat {
+        product: Some("SX1255 HAT rev A".into()),
+        product_id: Some("0x1255".into()),
+        product_ver: Some("0x0001".into()),
+        vendor: Some("M17 Foundation".into()),
+        uuid: Some("00000000-0000-4000-8000-000000001255".into()),
+    }));
+    let app = router(state);
+    let cookie = cookie_of(&create_admin(&app, &auth).await);
+
+    let user = send(&app, with_cookie(get("/api/v1/status"), &cookie)).await;
+    assert_eq!(
+        user.body["hat"]["uuid"], "00000000-0000-4000-8000-000000001255",
+        "{}",
+        user.body
+    );
+    let viewer = send(&app, get("/api/v1/status")).await;
+    assert!(viewer.body["hat"].get("uuid").is_none(), "{}", viewer.body);
+    let mut without = user.body["hat"].clone();
+    without.as_object_mut().unwrap().remove("uuid");
+    assert_eq!(viewer.body["hat"], without, "the rest is the same");
+
+    let res = app.clone().oneshot(get("/api/v1/stream")).await.unwrap();
+    let mut body = res.into_body();
+    let snapshot = next_event(&mut body, "snapshot").await;
+    assert_eq!(snapshot["status"]["hat"]["product"], "SX1255 HAT rev A");
+    assert!(
+        snapshot["status"]["hat"].get("uuid").is_none(),
+        "{snapshot}"
+    );
 }
 
 /// The station's lookup default (`[web] lookup`, #304) is in the status
@@ -1657,6 +1762,41 @@ async fn the_typed_stream_tells_viewers_less() {
         .await
         .expect("the stream ends within a heartbeat");
     assert!(end.is_none());
+}
+
+/// The open health route (#420, decision 86): the build's full version and
+/// commit only to a signed-in caller or while the anonymous view is on (the
+/// About page shows the build to viewers then); the network otherwise gets
+/// the bare Cargo.toml version, as before.
+#[tokio::test]
+async fn health_gives_the_full_version_only_to_those_who_see_the_build() {
+    let t = TempLayout::new("policy-health-version");
+    let (app, auth, cookie, _) = app_with_admin(&t).await;
+    let bare = env!("CARGO_PKG_VERSION");
+    let full = format!("{bare}-dev+unknown");
+
+    auth.set_anonymous_view(false);
+    let anonymous = send(&app, get("/api/v1/health")).await;
+    assert_eq!(anonymous.status, StatusCode::OK);
+    assert_eq!(anonymous.body["version"], bare);
+    assert!(
+        anonymous.body.get("revision").is_none(),
+        "{}",
+        anonymous.body
+    );
+    let user = send(&app, with_cookie(get("/api/v1/health"), &cookie)).await;
+    assert_eq!(user.body["version"], full.as_str());
+    assert_eq!(user.body["revision"], Value::Null);
+    // /api/v1/about stays closed to them as before.
+    assert_eq!(
+        send(&app, get("/api/v1/about")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    auth.set_anonymous_view(true);
+    let viewer = send(&app, get("/api/v1/health")).await;
+    assert_eq!(viewer.body["version"], full.as_str());
+    assert!(viewer.body.get("revision").is_some(), "{}", viewer.body);
 }
 
 #[tokio::test]
@@ -1923,4 +2063,26 @@ async fn health_tells_under_voltage_to_who_sees_the_dashboard() {
     auth.set_anonymous_view(true);
     let viewer = send(&app, health("192.168.1.9:4000", None)).await;
     assert_eq!(viewer.body["under_voltage"], "seen");
+    assert!(viewer.body.get("clock_synced").is_none(), "{}", viewer.body);
+
+    // `clock_synced` (#442) goes to the same callers, with or without it.
+    feed.hub().set_clock(crate::clock::Clock::Unsynced);
+    let viewer = send(&app, health("192.168.1.9:4000", None)).await;
+    assert_eq!(viewer.body["clock_synced"], false);
+    assert_eq!(viewer.body["under_voltage"], "seen");
+    auth.set_anonymous_view(false);
+    let remote = send(&app, health("192.168.1.9:4000", None)).await;
+    assert!(remote.body.get("clock_synced").is_none(), "{}", remote.body);
+    assert!(
+        remote.body.get("under_voltage").is_none(),
+        "{}",
+        remote.body
+    );
+    feed.hub().set_power(crate::power::Power::Unknown);
+    feed.hub().set_clock(crate::clock::Clock::Synced);
+    let user = send(&app, health("192.168.1.9:4000", Some(&cookie))).await;
+    assert_eq!(user.body["clock_synced"], true);
+    assert!(user.body.get("under_voltage").is_none(), "{}", user.body);
 }
+
+mod password;

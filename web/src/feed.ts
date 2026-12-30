@@ -122,6 +122,26 @@ export interface DstarLink {
   outgoing: boolean
 }
 
+/** `DStarGateway`'s last link attempt, from its log (#634). */
+export interface DstarAttempt {
+  /** As D-Star radios write it, e.g. `REF030 C`. */
+  reflector: string
+  /** `linking`, `linked`, `refused` or `unreachable`. */
+  result: string
+  /** When, milliseconds since the epoch. */
+  at_ms: number
+}
+
+/** What `DStarGateway` logged about REF (`DPlus`) and links (#634). */
+export interface DstarGateway {
+  /** REF hosts it has; absent while unknown (`DPlus` off, or still
+   * waiting for the login server). */
+  ref_hosts?: number
+  /** The last `DPlus` reply: `OKRW`, or `OKRO` (read-only). */
+  dplus_reply?: string
+  last_attempt?: DstarAttempt
+}
+
 /** Radio settings from the applied config. */
 export interface Radio {
   rx_frequency_hz: number
@@ -147,11 +167,14 @@ export interface Capability {
   status: string
   /** Protocol 1 firmware lists no modes: MMDVM-Host's assumption. */
   assumed?: boolean
+  /** Where a `supported` that isn't from a mode list comes from:
+   * `firmware_version` for M17 named in the firmware's version (#838). */
+  from?: string
   /** `unsupported_by_modem`: `mmdvm` (with firmware and protocol when known) or `sx1255`. */
   radio?: string
   firmware?: string
   protocol?: number
-  /** `unsupported_by_software`: what is missing, e.g. `p25_gateway` or `m17_on_mmdvm`. */
+  /** `unsupported_by_software`: what is missing, e.g. `p25_gateway` or `m17_radio`. */
   needs?: string
 }
 
@@ -229,6 +252,9 @@ export interface StationSettings {
   /** The configured modem: `serial` or `null`. */
   modem: string
   modem_port?: string
+  /** The service that owns the radio (#838): `m17-gateway` while M17 runs,
+   * else `mmdvm-host`. Absent from an older server. */
+  modem_owner?: string
   dmr?: DmrSettings
   /** D-Star's callsign and module while D-Star is on (#633): RPT1 is the
    * callsign padded to 7, then the module. */
@@ -263,6 +289,8 @@ export interface Snapshot {
   m17_gateway?: M17GatewayLink
   /** `DStarGateway`'s links while D-Star is on (decision 79). */
   dstar_links?: DstarLink[]
+  /** What `DStarGateway` logged (#634); absent with D-Star off. */
+  dstar_gateway?: DstarGateway
   /** The Now card's D-Star notice (#633); absent while there is none. */
   dstar_ignored?: DstarIgnored
   radio?: Radio
@@ -292,6 +320,8 @@ export interface Heartbeat {
   server_ms: number
   /** FerroSpot version on the hotspot. */
   version: string
+  /** The commit it was built from, when the build said (#420). */
+  revision?: string
 }
 
 /** The server's per-minute counter (`history.minutes` of a snapshot, #146):

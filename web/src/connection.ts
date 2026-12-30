@@ -23,6 +23,14 @@ import { openStatusStream, retryDelay, type StreamControl } from './stream.ts'
 /** How long contact must be lost before the banner shows, so a blip on the
  * Wi-Fi doesn't flash it. */
 export const GRACE_MS = 2_000
+/** How long a page coming back (a background tab shown again, a page from
+ * the back/forward cache, a wake from sleep) waits for its first event
+ * before the banner may show (#917): reopening the stream and the first
+ * snapshot often take longer than `GRACE_MS`. */
+export const RESUME_GRACE_MS = 10_000
+/** A watchdog timer this much later than asked means the page was frozen or
+ * the device slept: a wake-up, not silence on the stream. */
+const LATE_MS = 5_000
 /** The page that shows the whole history (routes.ts). */
 const ACTIVITY_PATH = '/activity'
 
@@ -51,6 +59,8 @@ export interface Link {
   skewMs?: number
   /** FerroSpot version on the hotspot, from the heartbeat. */
   version?: string
+  /** Its commit, from the heartbeat (#420). */
+  revision?: string
   /** No event for `STALE_INTERVALS` intervals: values may be out of date. */
   stale: boolean
   /** No event for `OFFLINE_MS`: the stream is being reopened, contact is lost
@@ -94,6 +104,11 @@ let reopening = false
 /** The feed failed and has not opened since. A reconnect attempt
  * (`connecting`) does not clear it: only `open` or a frame does. */
 let feedDown = false
+/** The page is hidden: nobody sees a banner, so none starts (#917). */
+let hidden = false
+/** The page came back and no event has arrived since: the banner waits
+ * for this to end (#917). */
+let resumeTimer: ReturnType<typeof setTimeout> | undefined
 
 function set(next: Partial<State>) {
   store.set({ ...store.get(), ...next })
@@ -107,11 +122,20 @@ const setLink = (next: Partial<Link>) => set({ link: { ...store.get().link, ...n
 function armWatchdog() {
   clearTimeout(staleTimer)
   clearTimeout(offlineTimer)
-  staleTimer = setTimeout(
-    () => setLink({ stale: true }),
-    STALE_INTERVALS * store.get().link.intervalMs,
-  )
+  const armed = Date.now()
+  /** Fired long after it was due: the page slept, so treat it as a wake. */
+  const woke = (due: number) => {
+    if (Date.now() - armed <= due + LATE_MS) return false
+    resume()
+    return true
+  }
+  const staleMs = STALE_INTERVALS * store.get().link.intervalMs
+  staleTimer = setTimeout(() => {
+    // A page waking up isn't stale until its resume grace runs out.
+    if (!woke(staleMs) && resumeTimer === undefined) setLink({ stale: true })
+  }, staleMs)
   offlineTimer = setTimeout(() => {
+    if (woke(OFFLINE_MS)) return
     setLink({ stale: true, silent: true })
     // EventSource doesn't notice a server that stopped sending: reopen it.
     stream?.stall()
@@ -134,19 +158,76 @@ function touched(link: Link, beat?: Heartbeat | null): Link {
       next.intervalMs = Math.min(MAX_INTERVAL_MS, Math.max(1_000, beat.interval_ms))
       next.skewMs = beat.server_ms - now
       next.version = beat.version
+      next.revision = beat.revision
     }
   }
   return next
 }
 
+/** An event arrived on the stream: a page that came back is awake. */
+function heard() {
+  clearTimeout(resumeTimer)
+  resumeTimer = undefined
+}
+
+/** The page came back (#917): a planned reopen, not lost contact. Unless the
+ * stream is plainly alive, start the watchdog afresh, reopen the stream now,
+ * and hold the banner and the Stale state for `RESUME_GRACE_MS`. */
+function resume() {
+  if (stream === undefined) return
+  const { feed, link } = store.get()
+  const quiet = Date.now() - (link.lastEvent ?? 0) >= STALE_INTERVALS * link.intervalMs
+  // A resume already waiting keeps its reopen and its grace: a page-cache
+  // restore fires visibilitychange and pageshow, a wake the late timer too.
+  if (resumeTimer !== undefined || (feed.stream === 'open' && !link.silent && !quiet)) {
+    // An API outage that began while hidden starts its grace now.
+    update()
+    return
+  }
+  clearTimeout(staleTimer)
+  clearTimeout(offlineTimer)
+  clearTimeout(graceTimer)
+  staleTimer = offlineTimer = graceTimer = undefined
+  resumeTimer = setTimeout(() => {
+    resumeTimer = undefined
+    // Nothing came: as today after 30 s of silence, but the grace is spent,
+    // and the `open` that ends this outage is a reconnect again.
+    reopening = false
+    setLink({ stale: true, silent: true })
+    stream?.stall()
+    if (!hidden) set({ lost: true })
+    update()
+  }, RESUME_GRACE_MS)
+  setLink({ stale: false, silent: false })
+  // The `open` that follows isn't a reconnect.
+  reopening = link.since !== undefined
+  stream.reopen()
+  update()
+}
+
+const onVisibility = () => {
+  hidden = document.visibilityState === 'hidden'
+  if (hidden) {
+    // A banner already showing stays; one not yet shown waits.
+    clearTimeout(graceTimer)
+    graceTimer = undefined
+  } else {
+    resume()
+  }
+}
+
+const onPageShow = (ev: PageTransitionEvent) => {
+  if (ev.persisted) resume()
+}
+
 /** Show the banner once contact has been lost for `GRACE_MS`; hide it as
- * soon as contact is back. */
+ * soon as contact is back. Not while hidden or waking (#917). */
 function update() {
   if (!contactLost()) {
     clearTimeout(graceTimer)
     graceTimer = undefined
     if (store.get().lost) set({ lost: false })
-  } else if (!store.get().lost && graceTimer === undefined) {
+  } else if (!store.get().lost && graceTimer === undefined && !hidden && resumeTimer === undefined) {
     // update() runs on every change and clears this when contact is back.
     graceTimer = setTimeout(() => {
       graceTimer = undefined
@@ -198,6 +279,9 @@ function start() {
   // A late reply from before the last stop may have left this false.
   reportContact(true)
   stopContact = subscribeContact(update)
+  hidden = document.visibilityState === 'hidden'
+  document.addEventListener('visibilitychange', onVisibility)
+  window.addEventListener('pageshow', onPageShow)
   // A page opened on the Activity page asks for the history at once.
   fullHistory ||= currentPath().startsWith(ACTIVITY_PATH)
   setStreamUp(streamUp)
@@ -211,6 +295,7 @@ function start() {
       const prev = store.get().feed
       const next = shareSnapshot(prev.snapshot, snapshot)
       setStationLookup(next.station?.lookup)
+      heard()
       const link = touched(store.get().link)
       // A frame equal to the last one, on an open feed, changes the feed
       // nothing (only the link's last-event time).
@@ -243,6 +328,7 @@ function start() {
     heartbeat: (beat) => {
       feedDown = false
       reportContact(true)
+      heard()
       set({ link: touched(store.get().link, beat ?? null) })
       armWatchdog()
       update()
@@ -283,7 +369,11 @@ function stop() {
   clearTimeout(probeTimer)
   clearTimeout(staleTimer)
   clearTimeout(offlineTimer)
-  graceTimer = probeTimer = staleTimer = offlineTimer = undefined
+  clearTimeout(resumeTimer)
+  graceTimer = probeTimer = staleTimer = offlineTimer = resumeTimer = undefined
+  document.removeEventListener('visibilitychange', onVisibility)
+  window.removeEventListener('pageshow', onPageShow)
+  hidden = false
   probing = false
   probeAttempt = 0
   feedDown = false
@@ -291,6 +381,15 @@ function stop() {
   setStreamUp(() => false)
   // Nobody is subscribed now, so nobody needs telling.
   store.set(INITIAL)
+}
+
+/** This browser has a new session (a password change, #701), and the server
+ * ends the old one's stream: open it again now on the new session, as a
+ * planned reopen, so no lost-contact banner shows meanwhile. */
+export function reopenStream(): void {
+  if (stream === undefined) return
+  reopening = store.get().feed.stream === 'open'
+  stream.reopen()
 }
 
 /** The Activity page needs the whole last hour of calls: reopen the stream

@@ -27,6 +27,20 @@ function cached<T extends Intl.DateTimeFormat | Intl.NumberFormat | Intl.ListFor
   return f
 }
 
+/** `when` (ms since epoch) as hour and minute, `14:05`, or `2:05 PM` with
+ * `hour12`, in this device's time zone or with `utc` in UTC: the display
+ * settings' clock and time zone, like `clock()` (#742). When something will
+ * happen next. */
+export function shortTime(when: number, hour12 = false, utc = false): string {
+  const options: Intl.DateTimeFormatOptions = {
+    hour: hour12 ? 'numeric' : '2-digit',
+    minute: '2-digit',
+    hour12,
+    ...(utc && { timeZone: 'UTC' }),
+  }
+  return cached(`short-time${hour12}${utc}`, (l) => new Intl.DateTimeFormat(l, options)).format(when)
+}
+
 /** Local wall-clock time in the active locale (docs/i18n.md), `HH:MM:SS`,
  * or `h:MM:SS AM` with `hour12` (the display settings' 12-hour clock, #178).
  * `utc`: in UTC instead of this device's time zone (the display settings'
@@ -48,6 +62,19 @@ function clockFormat(hour12: boolean, utc: boolean, ms: boolean): Intl.DateTimeF
   return cached(`clock${hour12}${utc}${ms}`, (l) => new Intl.DateTimeFormat(l, options))
 }
 
+/** When something started, to the minute (#100): `14:02` today, else with
+ * the day, `21 Dec, 14:02` (in the locale's order). `ms` and `now` are
+ * milliseconds since the epoch; `hour12` and `utc` as in `clock()`. */
+export function sinceWhen(ms: number, now: number, hour12 = false, utc = false): string {
+  if (!Number.isFinite(ms)) return '—'
+  const zone = utc ? { timeZone: 'UTC' } : {}
+  const time: Intl.DateTimeFormatOptions = { hour: hour12 ? 'numeric' : '2-digit', minute: '2-digit', hour12, ...zone }
+  const day = cached(`day${utc}`, (l) => new Intl.DateTimeFormat(l, { year: 'numeric', month: 'numeric', day: 'numeric', ...zone }))
+  const today = day.format(ms) === day.format(now)
+  const options = today ? time : { ...time, day: 'numeric' as const, month: 'short' as const }
+  return cached(`since${today}${hour12}${utc}`, (l) => new Intl.DateTimeFormat(l, options)).format(ms)
+}
+
 /** A log line's time (#28): `16:40:00.123`, as `clock()` with milliseconds;
  * `t` is milliseconds since the epoch. */
 export function logClock(t: number, hour12 = false, utc = false): string {
@@ -61,6 +88,12 @@ export const fixed = (n: number, digits: number) =>
 /** `3 DMR, 1 YSF`: a list of short items in the active locale. */
 export const list = (items: string[]) =>
   cached('list', (l) => new Intl.ListFormat(l, { type: 'unit', style: 'short' })).format(items)
+
+/** `DMR, YSF and D-Star`: a list in a sentence, in the active locale. The
+ * English catalogue is written in British English, so plain `en` joins as
+ * `en-GB` does (no comma before *and*). */
+export const listAnd = (items: string[]) =>
+  cached('listAnd', (l) => new Intl.ListFormat(/^en\b/.test(l) ? 'en-GB' : l, { type: 'conjunction' })).format(items)
 
 /** Steps that make the live feed's formatters (the 24- and 12-hour clocks,
  * one-decimal seconds, short lists) for the active locale ahead of first

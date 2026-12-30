@@ -161,6 +161,11 @@ AddDevice=/dev/snd:/dev/snd
 CONF
 ```
 
+Optional, not yet tried on a Pi: a `Volume=/proc/device-tree:/run/device-tree:ro`
+line in that drop-in lets FerroSpot read the shield's ID EEPROM, so the Radio
+card can name the board. What it exposes and how to back it out:
+[host-prep](host-prep.md#m17-project-sx1255-shield), step 6.
+
 Then start FerroSpot (step 4.4) and create the admin account
 ([step 5](quick-start.md#5-first-start-and-login)).
 
@@ -217,13 +222,21 @@ reflector = "M17-M17"
 module = "C"
 ```
 
+A name that isn't in the list is refused when you save (#742): m17-gateway
+can't start with it. If a list update later drops the reflector you're set
+to, the status page warns about it and M17 stays off (log line `reflector
+<name> isn't in the M17 reflector list ...`). The hotspot checks the list
+again every minute and starts M17 as soon as the name is back, or when you
+choose another reflector.
+
 ### Testing with echo
 
 Once transmitting is cleared (above), echo checks the radio, the frequency
 and the hotspot in both directions without a reflector:
 
 1. On the radio, set the destination to **`ECHO`**: the four letters, no
-   `#` and no module.
+   module. On OpenRTX, set the destination to `ECHO` or `/ECHO` (the
+   screen shows `M17 #ECHO`), then press the green button.
 2. Key up, talk for a few seconds, release. The hotspot records the call
    and plays it back on its transmit frequency. Nothing of it goes to the
    reflector.
@@ -235,9 +248,9 @@ these addresses:
 
 | On the radio | Why |
 |---|---|
-| `ECHO`, `INFO` | The plain form. OpenRTX radios treat it as special, and the M17 specification listed it for echo and info from 2022 until September 2024 |
-| `/ECHO`, `/INFO` | m17-gateway's own names |
-| `#ECHO`, `#INFO` | Also accepted, as m17-gateway and OpenRTX each encode them (they differ). Prefer the plain form: it works the same on OpenRTX radios and others |
+| `ECHO`, `INFO` | The plain form, and what OpenRTX sends for a screen showing `M17 #ECHO` (its `#` is only a display prefix). The M17 specification listed it for echo and info from 2022 until September 2024 |
+| `/ECHO`, `/INFO` | m17-gateway's own names (OpenRTX shows `M17 #/ECHO`) |
+| `#ECHO`, `#INFO` | Also accepted, as m17-gateway encodes them, for clients that can send a real `#`. Prefer the plain form: it works the same on every radio |
 
 Anything else, `ECHO A` or `PARROT` for example, is an ordinary destination
 and goes to the reflector. If nothing comes back, m17-gateway's debug log

@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use crate::app::State;
+use crate::clock::Clock;
 use crate::feed::{Call, Snapshot};
 use crate::power::Power;
 
@@ -222,6 +223,11 @@ struct Inner {
     connected: bool,
     /// Under-voltage on a Raspberry Pi (#443).
     power: Power,
+    /// Whether the host's clock is synchronised (#442).
+    clock: Clock,
+    /// A configured default layout file that isn't used (#426 part B6b):
+    /// `{"problem", "path"}`.
+    default_layout: Option<Value>,
     /// The radio's id (#181), on each `call` event and the history.
     radio_id: Option<String>,
 }
@@ -255,16 +261,25 @@ fn unix_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// The `health` data for a feed connection state and the supply (#443:
-/// `under_voltage`, `ok` or `seen`, absent where it can't be read).
-fn health(connected: bool, power: Power) -> Value {
+/// The `health` data for a feed connection state, the supply (#443:
+/// `under_voltage`, `ok` or `seen`) and the clock (#442: `clock_synced`),
+/// each absent where it can't be read, and a default layout file that
+/// isn't used (#426 part B6b).
+fn health(connected: bool, power: Power, clock: Clock, default_layout: Option<&Value>) -> Value {
     let mut v = json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::current().version,
+        "revision": crate::about::current().commit,
         "broker_connected": connected,
     });
     if let Some(p) = power.wire() {
         v["under_voltage"] = json!(p);
+    }
+    if let Some(synced) = clock.wire() {
+        v["clock_synced"] = json!(synced);
+    }
+    if let Some(d) = default_layout {
+        v["default_layout"] = d.clone();
     }
     v
 }
@@ -294,6 +309,7 @@ fn link_state(s: &Snapshot) -> Value {
         "dmr_selected_tg": s.dmr_selected_tg,
         "dmr_selected_tg_names": s.dmr_selected_tg_names,
         "dstar_links": s.dstar_links,
+        "dstar_gateway": s.dstar_gateway,
     })
 }
 
@@ -374,7 +390,12 @@ impl Hub {
         }
         inner.connected = after.connected;
         if before.connected != after.connected {
-            let data = health(after.connected, inner.power);
+            let data = health(
+                after.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -389,7 +410,29 @@ impl Hub {
         let mut inner = self.lock();
         if inner.power != power {
             inner.power = power;
-            let data = health(inner.connected, power);
+            let data = health(
+                inner.connected,
+                power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
+            inner.push(&self.tx, Kind::Health, &data);
+        }
+    }
+
+    /// The configured default layout file's problem and path (#426 part
+    /// B6b), `None` while it is used or unset; a `health` event when it
+    /// changed.
+    pub fn set_default_layout(&self, default_layout: Option<Value>) {
+        let mut inner = self.lock();
+        if inner.default_layout != default_layout {
+            inner.default_layout = default_layout;
+            let data = health(
+                inner.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -397,6 +440,27 @@ impl Hub {
     /// The supply's state, as last set.
     pub fn power(&self) -> Power {
         self.lock().power
+    }
+
+    /// Whether the host's clock is synchronised (#442); a `health` event
+    /// when it changed.
+    pub fn set_clock(&self, clock: Clock) {
+        let mut inner = self.lock();
+        if inner.clock != clock {
+            inner.clock = clock;
+            let data = health(
+                inner.connected,
+                inner.power,
+                clock,
+                inner.default_layout.as_ref(),
+            );
+            inner.push(&self.tx, Kind::Health, &data);
+        }
+    }
+
+    /// The clock's state, as last set.
+    pub fn clock(&self) -> Clock {
+        self.lock().clock
     }
 
     /// An RSSI or BER sample from MMDVM-Host. `active` is the call in
@@ -493,7 +557,12 @@ impl Hub {
         let mut data = json!({
             "status": snapshot,
             "history": history,
-            "health": health(snapshot.connected, inner.power),
+            "health": health(
+                snapshot.connected,
+                inner.power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            ),
             "config": inner.config,
             "services": inner.services,
             "gps": inner.gps,
@@ -574,11 +643,14 @@ async fn check(state: Weak<State>) {
         }
         let hub = st.feed.hub();
         if hub.tx.receiver_count() > 0 {
-            // The config file: re-read only when its size or time changed.
+            // The config file: re-read only when its size or time changed,
+            // or when the gateway's REF host count turns zero or back
+            // (its warning, #634).
             let meta = tokio::fs::metadata(&st.config_path)
                 .await
                 .ok()
                 .map(|m| (m.len(), m.modified().ok()));
+            let meta = (meta, st.feed.dstar_no_ref_hosts());
             if config_file.as_ref() != Some(&meta) {
                 refresh_config(&st).await;
                 config_file = Some(meta);
@@ -612,6 +684,18 @@ fn services_payload(state: &State, run: &Value) -> Value {
     })
 }
 
+/// One service in `services.run`.
+#[derive(serde::Serialize)]
+struct RunEntry<'a> {
+    name: &'a str,
+    state: &'a crate::supervise::RunState,
+    since: Option<u64>,
+    /// Why it's paused (#742), only the fields that apply, as in
+    /// `/api/v1/services`.
+    #[serde(flatten)]
+    pause: &'a crate::supervise::Pause,
+}
+
 /// The services' run state, without the seconds in that state (they change
 /// every second; the page counts them itself from `since`), and the
 /// restarts waiting for idle, so a change in either is a new event.
@@ -622,10 +706,11 @@ async fn services_now(state: &Arc<State>) -> Value {
         .services
         .iter()
         .map(|s| {
-            json!({
-                "name": s.name,
-                "state": s.state,
-                "since": s.for_secs.map(|f| now.saturating_sub(f) / 10 * 10),
+            json!(RunEntry {
+                name: s.name,
+                state: &s.state,
+                since: s.for_secs.map(|f| now.saturating_sub(f) / 10 * 10),
+                pause: &s.pause,
             })
         })
         .collect();

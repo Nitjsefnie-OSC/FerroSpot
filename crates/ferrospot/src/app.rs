@@ -22,9 +22,11 @@ use crate::feed::{BrokerTarget, Feed};
 use crate::host::Authority;
 
 mod preview;
+pub(crate) use preview::preview_body;
 mod reflectors;
 pub(crate) mod restart;
 mod talkgroups;
+mod targets;
 
 /// Maximum concurrent SSE status subscribers.
 pub const MAX_SSE_SUBSCRIBERS: usize = 32;
@@ -80,6 +82,8 @@ pub struct State {
     pub dmr_ids: watch::Sender<Option<crate::dmrid::Source>>,
     /// Where the talkgroup names come from (#219); updated after each apply.
     pub talkgroups: watch::Sender<Option<crate::talkgroups::Source>>,
+    /// Where the reflector lists come from (#741); updated after each apply.
+    pub reflectors: watch::Sender<Option<crate::reflectors::Source>>,
     /// Signals long-lived SSE streams to terminate on graceful shutdown.
     pub shutdown: watch::Receiver<bool>,
     /// Keeps the default shutdown channel open when constructed via [`State::new`].
@@ -114,11 +118,16 @@ pub struct State {
     pub cw_id: watch::Sender<Option<crate::cw_id::Settings>>,
     /// The APRS-IS client's settings (#236); `None` while `[aprs]` is off.
     pub aprs: watch::Sender<Option<crate::aprs_is::Settings>>,
+    /// The `BrandMeister` API key check (#508); its settings are updated
+    /// after each apply.
+    pub bm_key: crate::bm_api::KeyCheck,
     /// The latest from gpsd.
     pub gps: Arc<crate::gps::Tracker>,
     /// How long Settings → GPS's connection test waits
     /// ([`crate::gps::http::TEST_WAIT`]; shorter in tests).
     pub gps_test_wait: std::time::Duration,
+    /// The M17 link test's wait and rate limit (#786).
+    pub m17_tests: crate::links::m17_probe::Tests,
     /// `[metrics]` of the applied config (#299).
     pub metrics: crate::metrics::Settings,
     /// The dashboard layouts on disk (#296).
@@ -149,20 +158,21 @@ impl State {
         let broker = watch::Sender::new(apply::broker_target(&paths));
         let dmr_ids = watch::Sender::new(apply::dmr_id_source(&paths));
         let talkgroups = watch::Sender::new(apply::talkgroup_source(&paths));
+        let reflectors = watch::Sender::new(apply::reflector_source(&paths));
         let https = watch::Sender::new(crate::tls::settings_on_disk(&paths.config));
         let gps_source = watch::Sender::new(apply::gps_source(&paths));
         let cw_id = watch::Sender::new(apply::cw_id_settings(&paths));
         let aprs = watch::Sender::new(apply::aprs_settings(&paths));
+        let bm_key = crate::bm_api::KeyCheck::new(apply::bm_key_settings(&paths));
         let feed = Arc::new(Feed::default());
         let gps = Arc::new(crate::gps::Tracker::new(Arc::clone(&feed)));
-        feed.set_names(Some(Arc::new(crate::feed::HostNames::new(
-            &paths.hostfiles_dir,
-        ))));
         feed.set_config(apply::station_config(&paths).as_ref());
         feed.set_host(crate::feed::host_name());
         feed.set_radio_id(&crate::radio::load(&paths.radio_id));
         let paths_config = paths.config.clone();
         let layouts = crate::layout::Store::new(paths.layouts_dir.clone());
+        layouts.configure(&apply::dashboard_settings(&paths));
+        feed.hub().set_default_layout(layouts.file().health());
         auth.set_anonymous_view(apply::anonymous_view(&paths));
         crate::metrics::mark_start();
         let metrics = crate::metrics::Settings::default();
@@ -182,6 +192,7 @@ impl State {
             broker,
             dmr_ids,
             talkgroups,
+            reflectors,
             shutdown,
             #[cfg(test)]
             shutdown_guard: None,
@@ -191,7 +202,7 @@ impl State {
             stream_check: crate::stream::CHECK_INTERVAL,
             https,
             about: Arc::new(crate::about::Checker::new(
-                crate::about::Build::from_env(),
+                crate::about::current().clone(),
                 paths_config,
             )),
             idle: apply::idle::Policy::default(),
@@ -200,8 +211,10 @@ impl State {
             gps_source,
             cw_id,
             aprs,
+            bm_key,
             gps,
             gps_test_wait: crate::gps::http::TEST_WAIT,
+            m17_tests: crate::links::m17_probe::Tests::default(),
             metrics,
             layouts,
             metrics_sample: crate::metrics::SAMPLE_INTERVAL,
@@ -247,6 +260,8 @@ pub fn router_with(state: State, extra: Router) -> Router {
         .api_route("/api/v1/config/status", get(config_status))
         .api_route(reflectors::PATH, get(reflectors::handler))
         .api_route(talkgroups::PATH, get(talkgroups::handler))
+        .api_route(targets::DSTAR_PATH, get(targets::dstar_handler))
+        .api_route(targets::M17_PATH, get(targets::m17_handler))
         .api_route("/api/v1/services", get(crate::supervise::get))
         .api_route(restart::PATH, post(restart::handler).delete(restart::stop))
         .api_route(crate::gps::http::PATH, get(crate::gps::http::get))
@@ -306,7 +321,14 @@ async fn security_headers(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     let cache = if path == "/api/v1/status/stream" || path == crate::stream::PATH {
         CachePolicy::Stream
-    } else if path == reflectors::PATH || path == talkgroups::PATH {
+    } else if [
+        reflectors::PATH,
+        talkgroups::PATH,
+        targets::DSTAR_PATH,
+        targets::M17_PATH,
+    ]
+    .contains(&path)
+    {
         CachePolicy::Revalidate
     } else if path == "/api/v1" || path.starts_with("/api/v1/") {
         CachePolicy::NoStore
@@ -494,18 +516,30 @@ async fn require_toml_content_type(req: Request, next: Next) -> Response {
 /// hotspot itself (loopback), or to anyone while the dashboard is open to
 /// anonymous viewers, who see the calls anyway (decision 53).
 ///
+/// The build's full version and its commit (#420, decision 86) go to the
+/// same callers and to a signed-in one; anyone else on the network gets the
+/// bare `Cargo.toml` version, as before, so this open route tells a scanner
+/// no more than it did.
+///
 /// `under_voltage` (#443, as in the stream's `health`): to the same callers
 /// and to a signed-in user, whose System health card falls back to this
-/// answer while the live stream is down.
+/// answer while the live stream is down. `clock_synced` (#442) goes to the
+/// same callers.
 async fn health(
     AxState(state): AxState<Arc<State>>,
     client: crate::auth::http::Client,
     headers: axum::http::HeaderMap,
 ) -> Json<serde_json::Value> {
+    let trusted = client.addr.is_some_and(|a| a.is_loopback()) || state.auth.anonymous_reads();
     let mut answer = json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") });
-    let local_or_open =
-        client.addr.is_some_and(|a| a.is_loopback()) || state.auth.anonymous_reads();
-    if local_or_open {
+    let signed_in = crate::auth::http::current_session(&state.auth, &headers).is_some();
+    let shown = trusted || signed_in;
+    if shown {
+        let build = crate::about::current();
+        answer["version"] = json!(build.version);
+        answer["revision"] = json!(build.commit);
+    }
+    if trusted {
         answer["busy"] = json!(state.feed.busy_modes(state.idle.hang));
         // For the container's health check (#190): `null` until MMDVM-Host
         // reports the modem, and only with a serial modem configured and the
@@ -529,10 +563,24 @@ async fn health(
         }
     }
     let power = state.feed.hub().power().wire();
-    if let Some(p) = power
-        && (local_or_open || crate::auth::http::current_session(&state.auth, &headers).is_some())
+    let clock = state.feed.hub().clock().wire();
+    if (power.is_some() || clock.is_some()) && shown {
+        if let Some(p) = power {
+            answer["under_voltage"] = json!(p);
+        }
+        if let Some(synced) = clock {
+            answer["clock_synced"] = json!(synced);
+        }
+    }
+    // A configured default layout that isn't used (#426 part B6b): System
+    // health's warning row; the path for a signed-in session only.
+    if let Some(mut bad) = state.layouts.file().health()
+        && shown
     {
-        answer["under_voltage"] = json!(p);
+        if !signed_in {
+            crate::auth::viewer::redact_default_layout(&mut bad);
+        }
+        answer["default_layout"] = bad;
     }
     Json(answer)
 }
@@ -585,6 +633,8 @@ async fn config_validate(
         return (StatusCode::BAD_REQUEST, "body must be UTF-8 TOML").into_response();
     }
     let allow_unknown = crate::capabilities::allows_unknown(query.as_deref());
+    let body = confirmed_fix(query.as_deref(), body);
+    let sent = body.clone();
     let result = tokio::task::spawn_blocking(move || {
         let text = std::str::from_utf8(&body).unwrap_or_default();
         let stored = std::fs::read(&state.config_path).ok();
@@ -592,8 +642,8 @@ async fn config_validate(
             .map_err(|e| e.diagnostics(text))?;
         let config = ferrospot_config::load_toml(text).map_err(|e| e.diagnostics(text))?;
         // A startup that matches no reflector is an error here, as for an
-        // apply (#192).
-        let mut startup = apply::check_ysf_startup(&config, &state.paths);
+        // apply (#192), and so is an M17 reflector that isn't listed (#742).
+        let mut startup = apply::check_startup_links(&config, &state.paths);
         if let Some(e) = startup.error.take() {
             return Err(ferrospot_config::LoadError::Invalid(vec![e]).diagnostics(text));
         }
@@ -617,11 +667,13 @@ async fn config_validate(
             "warnings": warnings,
         }))
         .into_response(),
-        Ok(Err(d)) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({ "valid": false, "errors": d.errors, "more": d.more })),
-        )
-            .into_response(),
+        Ok(Err(d)) => {
+            let refused = (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({ "valid": false, "errors": d.errors, "more": d.more })),
+            );
+            with_fix_proposal(refused.into_response(), &sent).await
+        }
         Err(e) => {
             tracing::error!(error = %e, "validate task failed");
             (
@@ -691,6 +743,7 @@ async fn config_put(
             .into_response();
     };
     let allow_unknown = crate::capabilities::allows_unknown(query.as_deref());
+    let body = confirmed_fix(query.as_deref(), body);
     let st = Arc::clone(&state);
     let checked = body.clone();
     let modes = tokio::task::spawn_blocking(move || {
@@ -712,24 +765,55 @@ async fn config_put(
         )
             .into_response();
     }
-    let response = apply_body(&state, body, when_idle).await;
+    let response = apply_body(&state, body.clone(), when_idle).await;
     if modes.warnings.is_empty() || !response.status().is_success() {
-        return response;
+        return with_fix_proposal(response, &body).await;
     }
-    with_warnings(response, &modes.warnings).await
+    with_field(response, "warnings", json!(modes.warnings)).await
 }
 
-/// An applied answer with the mode check's `warnings` (#419) added.
-async fn with_warnings(
-    response: Response,
-    warnings: &[ferrospot_config::ValidationError],
-) -> Response {
+/// `body` with the DMR ID fix made when the query has `fix=dmr_id`: the
+/// user confirmed the fix a refused answer offered (#490, decision 97).
+/// Unchanged when there is none to make.
+pub(crate) fn confirmed_fix(query: Option<&str>, body: Bytes) -> Bytes {
+    if !query
+        .unwrap_or_default()
+        .split('&')
+        .any(|p| p == "fix=dmr_id")
+    {
+        return body;
+    }
+    std::str::from_utf8(&body)
+        .ok()
+        .and_then(ferrospot_config::dmr_id::with_fix)
+        .map_or(body, Bytes::from)
+}
+
+/// A refused answer (422) for `body` with the DMR ID fix proposed for it as
+/// `fix`, when there is one (#490): sent again with `?fix=dmr_id`, it is
+/// applied with the fix. Any other answer is returned as it is.
+pub(crate) async fn with_fix_proposal(response: Response, body: &[u8]) -> Response {
+    if response.status() != StatusCode::UNPROCESSABLE_ENTITY {
+        return response;
+    }
+    let fix = std::str::from_utf8(body)
+        .ok()
+        .and_then(ferrospot_config::dmr_id::proposal);
+    match fix {
+        Some(fix) => with_field(response, "fix", json!(fix)).await,
+        None => response,
+    }
+}
+
+/// A JSON answer with `key` set to `value`: the mode check's `warnings`
+/// (#419), a proposed `fix` (#490).
+async fn with_field(response: Response, key: &str, value: serde_json::Value) -> Response {
     let (mut parts, body) = response.into_parts();
     let bytes = axum::body::to_bytes(body, usize::MAX)
         .await
         .unwrap_or_default();
     let mut answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-    answer["warnings"] = json!(warnings);
+    answer[key] = value;
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(answer.to_string()))
 }
@@ -863,11 +947,21 @@ pub(crate) fn config_put_response(
             state.metrics.set(&apply::metrics_settings(&state.paths));
             state.proxy.set(&apply::web_settings(&state.paths));
             state
+                .layouts
+                .configure(&apply::dashboard_settings(&state.paths));
+            state
+                .feed
+                .hub()
+                .set_default_layout(state.layouts.file().health());
+            state
                 .dmr_ids
                 .send_if_modified(|s| replace_if_changed(s, apply::dmr_id_source(&state.paths)));
             state
                 .talkgroups
                 .send_if_modified(|s| replace_if_changed(s, apply::talkgroup_source(&state.paths)));
+            state
+                .reflectors
+                .send_if_modified(|s| replace_if_changed(s, apply::reflector_source(&state.paths)));
             state
                 .gps_source
                 .send_if_modified(|s| replace_if_changed(s, apply::gps_source(&state.paths)));
@@ -877,6 +971,10 @@ pub(crate) fn config_put_response(
             state
                 .aprs
                 .send_if_modified(|s| replace_if_changed(s, apply::aprs_settings(&state.paths)));
+            state
+                .bm_key
+                .settings
+                .send_if_modified(|s| replace_if_changed(s, apply::bm_key_settings(&state.paths)));
             state.https.send_if_modified(|h| {
                 replace_if_changed(h, crate::tls::settings_on_disk(&state.paths.config))
             });
@@ -969,7 +1067,8 @@ pub(crate) fn heartbeat_data(interval: std::time::Duration) -> String {
     json!({
         "interval_ms": u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
         "server_ms": server_ms,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::current().version,
+        "revision": crate::about::current().commit,
     })
     .to_string()
 }
@@ -1103,17 +1202,24 @@ pub(crate) async fn config_status(AxState(state): AxState<Arc<State>>) -> Json<s
         Err(_) => json!({ "present": false, "valid": false }),
         Ok(text) => {
             let paths = state.paths.clone();
-            let report = state.feed.snapshot().modem;
+            let snapshot = state.feed.snapshot();
+            let (report, dstar_gateway) = (snapshot.modem, snapshot.dstar_gateway);
             let checked = tokio::task::spawn_blocking(move || {
                 // The file on disk keeps loading with a startup that matches
-                // no reflector (NFR-12), so that is a warning here (#192),
-                // and so is a mode its modem can't run (#419).
+                // no reflector (NFR-12), so that is a warning here (#192), as
+                // is an M17 reflector that isn't listed (#742), a mode its
+                // modem can't run (#419), and REF on with no REF host loaded
+                // (#634).
                 let warnings = |config: ferrospot_config::Config| {
-                    let startup = apply::check_ysf_startup(&config, &paths);
+                    let startup = apply::check_startup_links(&config, &paths);
                     let mut warnings = apply::warnings(&config, startup);
                     let modes =
                         crate::capabilities::check(&config, Some(&config), report.as_ref(), true);
                     warnings.extend(modes.warnings);
+                    warnings.extend(crate::dstar::ref_hosts_warning(
+                        &config,
+                        dstar_gateway.as_ref(),
+                    ));
                     warnings
                 };
                 ferrospot_config::load_toml(&text)
@@ -1243,7 +1349,7 @@ fn static_cache_control(served: &str) -> &'static str {
 
 /// Whether the request's `Accept-Encoding` allows gzip: `gzip`, or else `*`,
 /// listed without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     let mut gzip = None;
     let mut any = None;
     let items = headers
@@ -1434,6 +1540,46 @@ mod tests {
         );
     }
 
+    /// The dashboard sends the tab to the setup only when the setup can open
+    /// the file (#127, `web/src/setup/entry.tsx`): it tells from the status's
+    /// `error` starting `config is not valid TOML:`. That prefix is exactly
+    /// when `GET /config` answers 409, whatever the mistake's kind.
+    #[tokio::test]
+    async fn status_says_not_valid_toml_exactly_when_get_is_409() {
+        let cases = [
+            (
+                "[station]\ncallsign = \"N0CALL\"\n\n[modem\nkind = \"null\"\n",
+                true,
+            ),
+            (&*format!("{EXAMPLE}\n[nope]\n"), true),
+            (
+                &*EXAMPLE.replace("dmr_id = 1234567", "dmr_id = \"1234567\""),
+                true,
+            ),
+            (&*EXAMPLE.replace("N0CALL", "nocall"), false),
+        ];
+        for (text, broken) in cases {
+            let t = TempLayout::new("status409");
+            std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+            std::fs::write(&t.paths.config, text).unwrap();
+            let get = Request::get("/api/v1/config").body(Body::empty()).unwrap();
+            let (status, _) = call(app_in(&t), get).await;
+            let req = Request::get("/api/v1/config/status")
+                .body(Body::empty())
+                .unwrap();
+            let (_, body) = call(app_in(&t), req).await;
+            assert_eq!(body["valid"], false, "{text}");
+            let prefixed = body["error"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("config is not valid TOML:"));
+            assert_eq!(
+                (prefixed, status == StatusCode::CONFLICT),
+                (broken, broken),
+                "{text}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn put_rejects_invalid_without_writing() {
         let t = TempLayout::new("putbad");
@@ -1519,7 +1665,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("not a heartbeat: {text}"));
             let beat: serde_json::Value = serde_json::from_str(data.trim_end()).unwrap();
             assert_eq!(beat["interval_ms"], 50);
-            assert_eq!(beat["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(beat["version"], crate::about::current().version);
             let server_ms = u128::from(beat["server_ms"].as_u64().unwrap());
             assert!(server_ms + 1000 >= before, "{server_ms} vs {before}");
         }
@@ -1627,6 +1773,29 @@ mod tests {
         let target = rx.borrow_and_update().clone().expect("apply set a target");
         assert_eq!(target.host, "127.0.0.1");
         assert_eq!(target.credentials.unwrap().1, "internal-pw");
+    }
+
+    /// The reflector lists' updater follows the config (#741): on by
+    /// default, also for a config without the table, and off when an apply
+    /// says so.
+    #[tokio::test]
+    async fn apply_tells_the_reflector_updater_its_source() {
+        let t = TempLayout::new("reflector-source");
+        let state = State::new(t.paths.clone(), Arc::new(Recorder::default()));
+        let mut rx = state.reflectors.subscribe();
+        assert!(rx.borrow().is_none(), "no config yet: nothing to download");
+        let app = router(state);
+        let (status, _) = call(app.clone(), put_toml(EXAMPLE)).await;
+        assert_eq!(status, StatusCode::OK);
+        let source = rx.borrow_and_update().clone().expect("apply set a source");
+        assert!(source.enabled);
+        assert_eq!(source.url, "https://hostfiles.nz0p.com/reflectors.json");
+
+        let off = format!("{EXAMPLE}\n[hostfiles.reflectors]\nenabled = false\n");
+        let (status, _) = call(app, put_toml(off)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(rx.has_changed().unwrap());
+        assert!(!rx.borrow().as_ref().unwrap().enabled);
     }
 
     #[tokio::test]

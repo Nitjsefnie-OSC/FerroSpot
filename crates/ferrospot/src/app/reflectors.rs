@@ -38,7 +38,7 @@ use super::State;
 pub(super) const PATH: &str = "/api/v1/hostfiles/ysf-reflectors";
 
 /// The snapshot's generation time, beside the host files (`seed-hostfiles`).
-const GENERATED_AT_FILE: &str = "GENERATED_AT";
+pub(super) const GENERATED_AT_FILE: &str = "GENERATED_AT";
 
 /// A file's modification time and size, `None` when it can't be read.
 pub(super) type Stamp = Option<(SystemTime, u64)>;
@@ -51,6 +51,7 @@ pub(super) fn stamp(path: &Path) -> Stamp {
 /// What the cached body was built from.
 #[derive(Clone, PartialEq, Eq)]
 struct Key {
+    ysf: PathBuf,
     dir: PathBuf,
     fcs: PathBuf,
     stamps: [Stamp; 3],
@@ -62,16 +63,17 @@ pub(super) struct Body {
     etag: String,
 }
 
-/// The list for `hostfiles_dir` and `fcs_rooms`, from the cache while no
-/// file has changed.
-fn body(hostfiles_dir: &Path, fcs_rooms: &Path) -> Arc<Body> {
+/// The list for the YSF host file `ysf` (the merged one with your own
+/// reflectors, #740), `hostfiles_dir` and `fcs_rooms`, from the cache while
+/// no file has changed.
+fn body(ysf: &Path, hostfiles_dir: &Path, fcs_rooms: &Path) -> Arc<Body> {
     static CACHE: Mutex<Option<(Key, Arc<Body>)>> = Mutex::new(None);
-    let ysf = hostfiles_dir.join(hosts::YSF_HOSTS_FILE);
     let generated = hostfiles_dir.join(GENERATED_AT_FILE);
     let key = Key {
+        ysf: ysf.to_owned(),
         dir: hostfiles_dir.to_owned(),
         fcs: fcs_rooms.to_owned(),
-        stamps: [stamp(&ysf), stamp(&generated), stamp(fcs_rooms)],
+        stamps: [stamp(ysf), stamp(&generated), stamp(fcs_rooms)],
     };
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((k, body)) = cache.as_ref()
@@ -79,14 +81,15 @@ fn body(hostfiles_dir: &Path, fcs_rooms: &Path) -> Arc<Body> {
     {
         return Arc::clone(body);
     }
-    let body = Arc::new(build(hostfiles_dir, fcs_rooms, &key.stamps));
+    let body = Arc::new(build(&key));
     *cache = Some((key, Arc::clone(&body)));
     body
 }
 
-fn build(hostfiles_dir: &Path, fcs_rooms: &Path, stamps: &[Stamp; 3]) -> Body {
-    let [ysf_stamp, _, _] = stamps;
-    let parsed = crate::apply::ysf_hosts(hostfiles_dir);
+fn build(key: &Key) -> Body {
+    let (hostfiles_dir, fcs_rooms) = (&key.dir, &key.fcs);
+    let [ysf_stamp, _, _] = &key.stamps;
+    let parsed = crate::apply::ysf_hosts(&key.ysf);
     let ysf = match (&parsed, ysf_stamp) {
         (Some(h), _) => {
             let entries: Vec<Value> = h
@@ -138,20 +141,10 @@ impl Body {
 /// `GENERATED_AT` as written by the host-file publisher: one RFC 3339 UTC
 /// time. Anything else (or none) is left out, and the page falls back to the
 /// file's modification time.
-fn generated_at(hostfiles_dir: &Path) -> Option<String> {
+pub(super) fn generated_at(hostfiles_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(hostfiles_dir.join(GENERATED_AT_FILE)).ok()?;
     let text = text.trim();
-    let b = text.as_bytes();
-    let shape = b.len() >= 20
-        && b.len() <= 40
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[10] == b'T'
-        && b[13] == b':'
-        && b[16] == b':'
-        && text.ends_with('Z')
-        && b.iter().all(|c| c.is_ascii_digit() || b"-T:.Z".contains(c));
-    shape.then(|| text.to_owned())
+    crate::reflectors::render::is_utc_time(text).then(|| text.to_owned())
 }
 
 /// Whether `If-None-Match` names `etag` (or is `*`).
@@ -166,9 +159,10 @@ fn not_modified(headers: &HeaderMap, etag: &str) -> bool {
 }
 
 pub(super) async fn handler(AxState(state): AxState<Arc<State>>, headers: HeaderMap) -> Response {
+    let ysf = crate::own_ysf::hosts_file(&state.paths);
     let dir = state.paths.hostfiles_dir.clone();
     let fcs = state.paths.fcs_rooms.clone();
-    let Ok(body) = tokio::task::spawn_blocking(move || body(&dir, &fcs)).await else {
+    let Ok(body) = tokio::task::spawn_blocking(move || body(&ysf, &dir, &fcs)).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response(); // coverage: ignore only a panic in the parser gets here
     };
     respond(&body, &headers)

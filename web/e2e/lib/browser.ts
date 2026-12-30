@@ -47,8 +47,16 @@ export async function recordTimings(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as { __ux: { lcp: number; longTasks: LongTask[] } }
     w.__ux = { lcp: 0, longTasks: [] }
+    // Not the status bar's live line (#571): it is drawn again whenever a
+    // simulated call starts or ends, seconds after the load, and on a page
+    // with little text it would otherwise be the largest paint. A load
+    // left at 0 fails (paintedLcp in metrics.ts): the status bar's entries
+    // still raise the bar a later paint has to beat to get an entry.
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) w.__ux.lcp = e.startTime
+      for (const e of list.getEntries()) {
+        const el = (e as PerformanceEntry & { element?: Element | null }).element
+        if (!el?.closest('.status-bar')) w.__ux.lcp = e.startTime
+      }
     }).observe({ type: 'largest-contentful-paint', buffered: true })
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) {
@@ -151,6 +159,15 @@ export async function waitForRouteData(page: Page, route: Route) {
   else if (route.path === '/activity') await waitForActivity(page, 3)
   else if (route.path === '/system/logs') await waitForLogs(page, 1)
   else if (route.path.startsWith('/about')) await waitForLoaded(page)
+  // The simple view's hero, past its connecting line (#36).
+  else if (route.path === '/simple') await expect(page.locator('[data-testid="simple-now"]:not([data-state="loading"])')).toBeVisible()
+}
+
+/** Keep a signed-in tab on the dashboard of an instance with no config or
+ * a broken one: the dashboard sends each tab to the setup once (#127,
+ * setup.e2e.ts), and this marks the trip as made. Call before `goto`. */
+export async function stayOnDashboard(page: Page) {
+  await page.addInitScript(() => sessionStorage.setItem('ferrospot.setup.redirected', '1'))
 }
 
 /** Record a number on the test so it shows in the HTML and JSON reports. */

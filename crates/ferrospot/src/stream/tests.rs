@@ -97,65 +97,68 @@ fn feed_changes_become_typed_events() {
     assert_eq!(drain(&mut rx).len(), 0);
 }
 
-/// #245: the names ride on the `call` and `link` events, and are left out
-/// where nothing is known.
+/// #245: the `link` event names the selected talkgroup by a call's rule
+/// (`talkgroups/names.rs`), and says so again whenever the naming changes.
 #[test]
-fn call_and_link_events_carry_the_names() {
-    use crate::feed::names::tests::{Fake, station};
-    const NAMED: &[u8] = br#"{"DMR":{"timestamp":"2026-12-19T10:00:00.000Z","source":"network","action":"start","slot":2,"src_id":1234567,"dst_id":3100,"group":"yes","src_info":"N0CALL"}}"#;
+fn link_events_name_the_selected_talkgroup_and_follow_the_naming() {
+    use crate::talkgroups::names::{Names, Naming, Slot};
+    let naming = || {
+        Some(Arc::new(Naming {
+            slots: vec![Slot {
+                slot: 2,
+                except: vec![9],
+            }],
+            names: Names::new(vec![
+                (9, "Local".to_owned()),
+                (91, "World-wide".to_owned()),
+                (3100, "USA Nationwide".to_owned()),
+            ]),
+        }))
+    };
+    let names = |e: &(Kind, Value)| {
+        assert_eq!(e.0, Kind::Link, "{e:?}");
+        e.1["dmr_selected_tg_names"].clone()
+    };
     let feed = Feed::default();
-    feed.set_names(Some(Arc::new(Fake::new())));
-    feed.set_config(Some(&station(&[(
-        "3104.master.brandmeister.network",
-        true,
-    )])));
     let mut rx = feed.hub().subscribe();
-    feed.apply("mmdvm-host", NAMED, "now");
+    feed.set_talkgroups(naming());
+    assert_eq!(drain(&mut rx).len(), 0, "nothing selected: nothing to say");
+
     feed.set_dmr_selected(2, Some(3100));
     feed.set_dmr_selected(2, Some(3100));
-    feed.set_dmr_selected(1, Some(4321));
+    feed.set_dmr_selected(1, Some(91)); // slot 1 isn't named
+    feed.set_dmr_selected(2, Some(9)); // stands for another talkgroup
+    feed.set_dmr_selected(2, Some(3100));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events[0].1["dmr_selected_tg"], json!({"2": 3100}));
+    assert_eq!(names(&events[0]), json!({"2": "USA Nationwide"}));
+    assert_eq!(names(&events[1]), json!({"2": "USA Nationwide"}));
+    assert_eq!(names(&events[2]), json!({}));
+    assert_eq!(names(&events[3]), json!({"2": "USA Nationwide"}));
+
+    // A config apply (or a list) that takes the names away: `{}` at once,
+    // and the selection stays. Then they come back.
+    feed.set_talkgroups(None);
+    feed.set_talkgroups(None);
+    feed.set_talkgroups(naming());
+    feed.set_talkgroups(naming());
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(names(&events[0]), json!({}));
+    assert_eq!(events[0].1["dmr_selected_tg"], json!({"1": 91, "2": 3100}));
+    assert_eq!(names(&events[1]), json!({"2": "USA Nationwide"}));
+    let status = serde_json::to_value(feed.snapshot()).unwrap();
+    assert_eq!(
+        status["dmr_selected_tg_names"],
+        json!({"2": "USA Nationwide"})
+    );
+
     feed.set_dmr_selected(2, None);
     let events = drain(&mut rx);
-    let kinds: Vec<_> = events.iter().map(|(k, _)| *k).collect();
-    assert_eq!(
-        kinds,
-        [Kind::Call, Kind::Link, Kind::Link, Kind::Link],
-        "{events:?}"
-    );
-    assert_eq!(events[0].1["call"]["to"], "TG 3100");
-    assert_eq!(events[0].1["call"]["to_name"], "USA Nationwide");
-    assert_eq!(events[1].1["dmr_selected_tg"], json!({"2": 3100}));
-    assert_eq!(
-        events[1].1["dmr_selected_tg_names"],
-        json!({"2": "USA Nationwide"})
-    );
-    // A talkgroup without a name is selected all the same.
-    assert_eq!(
-        events[2].1["dmr_selected_tg"],
-        json!({"1": 4321, "2": 3100})
-    );
-    assert_eq!(
-        events[2].1["dmr_selected_tg_names"],
-        json!({"2": "USA Nationwide"})
-    );
-    assert_eq!(events[3].1["dmr_selected_tg"], json!({"1": 4321}));
-    assert_eq!(events[3].1["dmr_selected_tg_names"], json!({}));
-    // The status and the history carry them too.
+    assert_eq!(names(&events[0]), json!({}));
     let status = serde_json::to_value(feed.snapshot()).unwrap();
-    assert_eq!(status["last_heard"][0]["to_name"], "USA Nationwide");
     assert!(status.get("dmr_selected_tg_names").is_none(), "{status}");
-    let (_, snapshot) = feed.snapshot_event(Topics::parse(Some("calls,history")).unwrap());
-    let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
-    assert_eq!(snapshot["history"]["calls"][0]["to_name"], "USA Nationwide");
-
-    // Without names nothing is added to a call.
-    let plain = Feed::default();
-    let mut rx = plain.hub().subscribe();
-    plain.apply("mmdvm-host", NAMED, "now");
-    plain.set_dmr_selected(2, Some(3100));
-    let events = drain(&mut rx);
-    assert!(events[0].1["call"].get("to_name").is_none(), "{events:?}");
-    assert_eq!(events[1].1["dmr_selected_tg_names"], json!({}));
 }
 
 /// m17-gateway's messages (#275), as v0.11.7 publishes them
@@ -244,8 +247,8 @@ fn calls_that_appear_ended_or_change_later_are_sent_too() {
         rssi_dbm: None,
         state: "end".into(),
         late_entry: false,
-        position: None,
         to_name: None,
+        position: None,
     };
     after.last_heard.push_front(call.clone());
     hub.changed(&before, &after);
@@ -274,7 +277,12 @@ fn broker_connection_is_a_health_event() {
     assert_eq!(events[0].0, Kind::Health);
     assert_eq!(
         events[0].1,
-        json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION"), "broker_connected": true })
+        json!({
+            "status": "ok",
+            "version": format!("{}-dev+unknown", env!("CARGO_PKG_VERSION")),
+            "revision": null,
+            "broker_connected": true,
+        })
     );
 }
 
@@ -315,6 +323,67 @@ fn under_voltage_is_a_health_event() {
     );
     let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
     assert_eq!(data["health"]["under_voltage"], "seen");
+    assert!(data["health"].get("default_layout").is_none());
+
+    // A default layout file that isn't used (#426 part B6b): one event when
+    // it changes, kept in later ones and in the snapshot, gone once fixed.
+    let bad = json!({ "problem": "damaged", "path": "/config/layout.json" });
+    hub.set_default_layout(Some(bad.clone()));
+    hub.set_default_layout(Some(bad.clone()));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].1["default_layout"], bad);
+    assert_eq!(events[0].1["under_voltage"], "seen");
+    let (_, data) = hub.snapshot(
+        &Snapshot::default(),
+        Topics::parse(None).expect("default topics"),
+    );
+    let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
+    assert_eq!(data["health"]["default_layout"], bad);
+    hub.set_default_layout(None);
+    assert!(drain(&mut rx)[0].1.get("default_layout").is_none());
+}
+
+/// The clock's state (#442) is a `health` event of its own, only when it
+/// changes, next to the supply's and the broker's.
+#[test]
+fn clock_sync_is_a_health_event() {
+    use crate::clock::Clock;
+    use crate::power::Power;
+    let hub = Hub::default();
+    let mut rx = hub.subscribe();
+    hub.set_clock(Clock::Unknown);
+    assert!(drain(&mut rx).is_empty(), "unknown is the start");
+    hub.set_clock(Clock::Unsynced);
+    hub.set_clock(Clock::Unsynced);
+    hub.set_power(Power::Ok);
+    hub.set_clock(Clock::Synced);
+    hub.set_clock(Clock::Unknown);
+    let events = drain(&mut rx);
+    let health: Vec<&Value> = events.iter().map(|(_, v)| v).collect();
+    assert_eq!(health.len(), 4, "{health:?}");
+    assert_eq!(health[0]["clock_synced"], false);
+    assert!(health[0].get("under_voltage").is_none());
+    // A supply change keeps it.
+    assert_eq!(health[1]["clock_synced"], false);
+    assert_eq!(health[1]["under_voltage"], "ok");
+    assert_eq!(health[2]["clock_synced"], true);
+    assert!(health[3].get("clock_synced").is_none(), "{}", health[3]);
+    assert_eq!(health[3]["under_voltage"], "ok");
+    assert_eq!(hub.clock(), Clock::Unknown);
+    // A broker change and the snapshot carry it.
+    hub.set_clock(Clock::Unsynced);
+    let connected = Snapshot {
+        connected: true,
+        ..Snapshot::default()
+    };
+    hub.changed(&Snapshot::default(), &connected);
+    let events = drain(&mut rx);
+    assert_eq!(events[1].1["clock_synced"], false);
+    assert_eq!(events[1].1["broker_connected"], true);
+    let (_, data) = hub.snapshot(&connected, Topics::parse(None).expect("default topics"));
+    let data: Value = serde_json::from_str(&data).expect("snapshot is JSON");
+    assert_eq!(data["health"]["clock_synced"], false);
 }
 
 #[test]
@@ -487,8 +556,8 @@ fn long_call(i: usize) -> crate::feed::Call {
         rssi_dbm: Some(-50),
         state: "end".into(),
         late_entry: false,
-        position: None,
         to_name: None,
+        position: None,
     }
 }
 
@@ -640,6 +709,50 @@ async fn open(app: &Router, req: Request<Body>) -> Body {
         "no-cache, no-transform"
     );
     res.into_body()
+}
+
+/// A service that backs off or waits for its reflector says so in the
+/// stream's `services.run`, with only the fields that apply (#742).
+#[tokio::test]
+async fn the_stream_says_why_a_service_is_paused() {
+    use crate::system::tests::{status, write_status};
+    let t = TempLayout::new("stream-pause");
+    let scan = t.root.join("service");
+    std::fs::create_dir_all(&t.paths.rendered_dir).unwrap();
+    for (svc, ini) in [
+        ("m17-gateway", "m17-gateway.ini"),
+        ("ysfgateway", "YSFGateway.ini"),
+    ] {
+        write_status(&scan, svc, &status(100, 0));
+        std::fs::write(t.paths.rendered_dir.join(ini), "").unwrap();
+    }
+    // Far in the future, so the back-off hasn't ended when the stream reads it.
+    let next_try = 4_000_000_000_u64;
+    std::fs::write(
+        scan.join("ysfgateway/backoff"),
+        format!("5 64 {next_try}\n"),
+    )
+    .unwrap();
+    std::fs::write(scan.join("m17-gateway/reflector-wait"), "M17-SEC\n").unwrap();
+    let mut st = state(&t);
+    st.services = Arc::new(crate::apply::S6::new(scan));
+    let app = router(st);
+    let mut body = open(&app, get(PATH)).await;
+    let f = next(&mut body).await.unwrap();
+    let run = f.data["services"]["run"].as_array().unwrap();
+    let entry = |name: &str| run.iter().find(|s| s["name"] == name).unwrap().clone();
+    let ysf = entry("ysfgateway");
+    assert_eq!(ysf["state"], "backing_off", "{ysf}");
+    assert_eq!(ysf["next_try"], next_try);
+    assert_eq!(ysf["delay_secs"], 64);
+    assert!(ysf.get("reflector").is_none(), "{ysf}");
+    let m17 = entry("m17-gateway");
+    assert_eq!(m17["state"], "waiting_for_reflector", "{m17}");
+    assert_eq!(m17["reflector"], "M17-SEC");
+    assert!(
+        m17.get("next_try").is_none() && m17.get("delay_secs").is_none(),
+        "{m17}"
+    );
 }
 
 #[tokio::test]
@@ -917,6 +1030,46 @@ async fn applies_and_config_changes_are_events() {
     std::fs::write(&t.paths.config, "not = [valid").unwrap();
     let f = until(&mut body, "config").await;
     assert_eq!(f.data["valid"], false);
+}
+
+/// The REF host warning (#634) comes from the gateway, not the file, so the
+/// config status goes out again when the count turns zero and back.
+#[tokio::test]
+async fn the_ref_host_warning_follows_the_gateway() {
+    use crate::dstar::gatewaylog::GatewayStatus;
+    let t = TempLayout::new("stream-ref-hosts");
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    let toml = format!("{EXAMPLE}\n[dstar]\nenabled = true\ndplus = true\n");
+    std::fs::write(&t.paths.config, toml).unwrap();
+    let st = state(&t);
+    let feed = Arc::clone(&st.feed);
+    let app = router(st);
+    let mut body = open(&app, get("/api/v1/stream?topics=config")).await;
+    next(&mut body).await.unwrap();
+    // Still valid: a warning, not a refusal.
+    let has_warning = |data: &serde_json::Value| {
+        data["valid"] == true
+            && data["warnings"].as_array().is_some_and(|w| {
+                w.iter().any(|w| {
+                    w["path"] == "dstar.dplus" && w["message"] == crate::dstar::REF_HOSTS_WARNING
+                })
+            })
+    };
+    let hosts = |n| {
+        Some(GatewayStatus {
+            ref_hosts: Some(n),
+            ..Default::default()
+        })
+    };
+    feed.set_dstar_gateway(hosts(0));
+    loop {
+        if has_warning(&until(&mut body, "config").await.data) {
+            break;
+        }
+    }
+    feed.set_dstar_gateway(hosts(2));
+    let f = until(&mut body, "config").await;
+    assert!(!has_warning(&f.data), "{:?}", f.data);
 }
 
 #[test]

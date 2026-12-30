@@ -117,3 +117,15 @@
   align-items: center;
   gap: var(--space-1) var(--space-2);
 }
+
+/* A section that failed to load: the reason, then Try again (#552). */
+.system-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.system-error .form-error {
+  margin: 0;
+}

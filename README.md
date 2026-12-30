@@ -135,7 +135,8 @@ ferrospot-sim check capture.jsonl \
 
 Captures are JSON Lines, one event per line: `{"t":1.25,"kind":"mqtt","topic":"mmdvm-host/json","payload":{...}}`,
 or for the fake modem's serial link `{"t":1.3,"kind":"serial","dir":"to_modem","frame":"e00301"}`
-(one whole MMDVM frame as hex; `replay` and `check` leave serial records out).
+(one whole MMDVM frame as hex; `ferrospot-sim modem --record serial.jsonl` writes them, `modem --replay serial.jsonl` answers
+from them, and `replay` and `check` leave them out).
 Recordings from real hardware use the same format and double as test fixtures.
 
 ## First start and login
@@ -169,9 +170,10 @@ anonymous_view = false
 The read-only view leaves out device paths and master addresses; which API
 route needs what is one table in [`docs/auth.md`](docs/auth.md#anonymous-read-only-view).
 
-To reach the UI from the LAN, set `FSP_LISTEN=0.0.0.0:8080` and
-`FSP_ALLOWED_HOSTS` to the hotspot's address and name, the ones you type in
-the browser. Any other gets a page that names it and the line to add; how to
+To reach the UI from the LAN, set `FSP_LISTEN=0.0.0.0:8080`. The hotspot's
+own host name and `<name>.local` work without a setting; put any other
+address or name you type in the browser, such as the IP address, in
+`FSP_ALLOWED_HOSTS`. Any other gets a page that names it and the line to add; how to
 find the Pi's address is in the
 [quick start, 5.1](docs/quick-start.md#51-find-the-hotspot-on-your-network). Until the admin account exists,
 that also needs `FSP_ALLOW_UNAUTHENTICATED_NETWORK=1`; remove it afterwards

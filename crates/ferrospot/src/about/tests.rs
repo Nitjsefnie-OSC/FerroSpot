@@ -114,7 +114,11 @@ fn build_facts_come_from_the_image_and_bad_values_are_left_out() {
         ("FSP_BUILD_YSFCLIENTS", "unknown"),
         ("FSP_BUILD_DSTARGATEWAY", SHA),
     ]);
-    assert_eq!(b.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        b.version,
+        format!("{}-dev+unknown", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(b.channel, Channel::Dev);
     assert_eq!(b.commit.as_deref(), Some("0123abc"));
     assert_eq!(b.git_ref.as_deref(), Some("v1.2.0"));
     assert_eq!(b.image_tag.as_deref(), Some("1.2.0"));
@@ -147,7 +151,73 @@ fn build_facts_come_from_the_image_and_bad_values_are_left_out() {
     // Without a commit there is nothing to compare.
     assert_eq!(build(&[("FSP_BUILD_REF", "main")]).branch(), None);
     // The real environment of a test run: no `FSP_BUILD_*`.
-    assert_eq!(Build::from_env().version, env!("CARGO_PKG_VERSION"));
+    let local = format!("{}-dev+unknown", env!("CARGO_PKG_VERSION"));
+    assert_eq!(Build::from_env().version, local);
+    assert_eq!(current().version, local);
+}
+
+#[test]
+fn the_version_comes_from_the_build_and_names_its_channel() {
+    let v = env!("CARGO_PKG_VERSION");
+    let with = |s: &str| build(&[("FSP_BUILD_VERSION", s)]);
+    // A release, a candidate and a main build, as upstream-refs.sh makes them.
+    let release = with(v);
+    assert_eq!(
+        (release.version.as_str(), release.channel),
+        (v, Channel::Release)
+    );
+    let rc = with(&format!("{v}-rc.2"));
+    assert_eq!(rc.version, format!("{v}-rc.2"));
+    assert_eq!(rc.channel, Channel::Rc);
+    let dev = with(&format!(" {v}-dev.42+gfbe8c29\n"));
+    assert_eq!(dev.version, format!("{v}-dev.42+gfbe8c29"));
+    assert_eq!(dev.channel, Channel::Dev);
+    // Build metadata alone doesn't make a pre-release.
+    assert_eq!(with(&format!("{v}+gfbe8c29")).channel, Channel::Release);
+    // Anything else is the crate version as an unnamed development build: a
+    // different version, not SemVer, strange characters, too long, unset.
+    let local = format!("{v}-dev+unknown");
+    for bad in [
+        "99.0.0".to_owned(),
+        "unknown".to_owned(),
+        format!("v{v}"),
+        format!("{v}-dev.1 x"),
+        format!("{v}-dev.1\nX=1"),
+        format!("{v}-{}", "a".repeat(64)),
+    ] {
+        let b = with(&bad);
+        assert_eq!(b.version, local, "{bad:?}");
+        assert_eq!(b.channel, Channel::Dev, "{bad:?}");
+    }
+    assert_eq!(build(&[]).version, local);
+    assert_eq!(
+        serde_json::to_value(Channel::Release).unwrap(),
+        json!("release")
+    );
+}
+
+/// One version source (#420): the web package says the workspace version.
+#[test]
+fn the_web_package_carries_the_workspace_version() {
+    let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web");
+    let read = |f: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(format!("{web}/{f}")).unwrap()).unwrap()
+    };
+    let lock = read("package-lock.json");
+    for (file, v) in [
+        ("package.json", &read("package.json")["version"]),
+        ("package-lock.json", &lock["version"]),
+        (
+            "package-lock.json packages[\"\"]",
+            &lock["packages"][""]["version"],
+        ),
+    ] {
+        assert_eq!(
+            v,
+            env!("CARGO_PKG_VERSION"),
+            "web/{file} must carry the version of the workspace Cargo.toml"
+        );
+    }
 }
 
 #[test]
@@ -159,6 +229,10 @@ fn versions_compare_by_number_and_a_release_beats_its_prerelease() {
     assert!(!is_newer("v0.1.0", "0.2.0"));
     assert!(!is_newer("1.0.0-rc.1", "1.0.0"));
     assert!(!is_newer("1.0.0+build.5", "1.0.0"));
+    // Development builds (decision 86): one from before the release is
+    // older, one from after it (before the version bump on main) is newer.
+    assert!(is_newer("v0.1.0", "0.1.0-dev.42+gfbe8c29"));
+    assert!(!is_newer("v0.1.0", "0.1.1-dev.3+gfbe8c29"));
     assert!(!is_newer("nightly", "0.1.0"));
     assert!(!is_newer("v1.2", "0.1.0"));
     assert!(!is_newer("v1.2.3.4", "0.1.0"));
@@ -210,7 +284,7 @@ async fn a_newer_release_is_an_update_with_its_notes() {
     );
     assert!(
         head.contains(&format!(
-            "user-agent: ferrospot/{} (+https://github.com/gx1400/ferrospot)\r\n",
+            "user-agent: ferrospot/{}-dev+unknown (+https://github.com/gx1400/ferrospot)\r\n",
             env!("CARGO_PKG_VERSION")
         )),
         "{head}"
@@ -374,6 +448,13 @@ async fn the_endpoints_show_the_build_run_the_check_and_serve_the_notices() {
 
     let (code, about) = call(&app, "GET", PATH).await;
     assert_eq!(code, StatusCode::OK);
+    // The version, its commit and channel, at the top for scripts (#420).
+    let local = format!("{}-dev+unknown", env!("CARGO_PKG_VERSION"));
+    assert_eq!(about["version"], local.as_str());
+    assert_eq!(about["revision"], SHA);
+    assert_eq!(about["channel"], "dev");
+    assert_eq!(about["build"]["version"], local.as_str());
+    assert_eq!(about["build"]["channel"], "dev");
     assert_eq!(about["build"]["commit"], SHA);
     assert_eq!(about["build"]["ref"], "main");
     assert_eq!(about["build"]["image_tag"], "main");
@@ -396,6 +477,60 @@ async fn the_endpoints_show_the_build_run_the_check_and_serve_the_notices() {
     let (code, body) = call(&app, "GET", NOTICES_PATH).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(body, json!({"licenses": []}));
+}
+
+/// `GET` of the notices with `accept` as Accept-Encoding: the status, the
+/// Content-Encoding and Vary headers, and the body as sent.
+async fn get_notices(
+    app: &Router,
+    accept: Option<&str>,
+) -> (StatusCode, Option<String>, Option<String>, Vec<u8>) {
+    let mut req = Request::builder().method("GET").uri(NOTICES_PATH);
+    if let Some(a) = accept {
+        req = req.header(header::ACCEPT_ENCODING, a);
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let head = |n| res.headers().get(n).map(|v| v.to_str().unwrap().to_owned());
+    let (encoding, vary) = (head(header::CONTENT_ENCODING), head(header::VARY));
+    let status = res.status();
+    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, encoding, vary, body)
+}
+
+#[tokio::test]
+async fn the_notices_go_out_as_their_gzip_copy_when_the_browser_takes_gzip() {
+    let dir = tempdir::Dir::new("notices-gz");
+    let mut c = checker(&dir, main_build(), "http://127.0.0.1:9/api", false);
+    c.notices = dir.path().join("rust.json");
+    let app: Router = routes(Arc::new(c));
+    let plain = br#"{"licenses":[]}"#;
+    std::fs::write(dir.path().join("rust.json"), plain).unwrap();
+
+    // No copy yet: the file itself, whatever the browser takes.
+    let (code, encoding, _, body) = get_notices(&app, Some("gzip, br")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(encoding, None);
+    assert_eq!(body, plain);
+
+    // With the copy (the image build's): the copy, said so, for gzip only.
+    let gz = b"\x1f\x8bstands in for the gzip copy";
+    std::fs::write(dir.path().join("rust.json.gz"), gz).unwrap();
+    let (code, encoding, vary, body) = get_notices(&app, Some("gzip, deflate, br")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(encoding.as_deref(), Some("gzip"));
+    assert_eq!(vary.as_deref(), Some("accept-encoding"));
+    assert_eq!(body, gz);
+    for accept in [None, Some("br"), Some("gzip;q=0")] {
+        let (code, encoding, vary, body) = get_notices(&app, accept).await;
+        assert_eq!(code, StatusCode::OK, "{accept:?}");
+        assert_eq!(encoding, None, "{accept:?}");
+        assert_eq!(vary.as_deref(), Some("accept-encoding"), "{accept:?}");
+        assert_eq!(body, plain, "{accept:?}");
+    }
 }
 
 #[test]

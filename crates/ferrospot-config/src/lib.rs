@@ -10,6 +10,8 @@ pub mod diff;
 pub mod dmr_id;
 pub mod dmr_presets;
 pub mod dstar_hosts;
+#[cfg(test)]
+pub(crate) mod golden;
 pub mod gps;
 pub mod hosts;
 pub mod import;
@@ -18,9 +20,12 @@ pub mod layout;
 pub mod m17;
 pub mod model;
 pub mod options;
+pub mod outbound;
+pub mod own_hosts;
 pub mod proxy;
 pub mod render;
 pub mod secrets;
+pub mod source_policy;
 pub mod source_url;
 pub mod targets;
 pub mod validate;
@@ -174,6 +179,20 @@ pub fn assigned_ports(text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// `text` with `[<section>] startup` set to `target`, for `ysf` and `dstar`:
+/// what link control's "keep after restart" applies (#610). Every other value
+/// stays as it is; comments are dropped, as with `PUT /api/v1/config`. `None`
+/// when `text` isn't TOML or has a `<section>` that isn't a table.
+#[must_use]
+pub fn with_startup(text: &str, section: &str, target: &str) -> Option<String> {
+    let mut doc: toml::Table = text.parse().ok()?;
+    doc.entry(section)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()?
+        .insert("startup".into(), target.into());
+    toml::to_string(&doc).ok()
+}
+
 /// `text` with `[auth] anonymous_view` set to `on` (Settings → Security,
 /// decision 53). The line is changed or added in place, so comments and the
 /// rest of the file stay as they are; a layout that edit can't handle
@@ -287,32 +306,22 @@ mod tests {
 
     /// The schema the web editor generates its forms from (#40), as the
     /// server sends it, shared with the web tests and the demo build.
-    /// Regenerate with `UPDATE_GOLDEN=1 cargo test`, then review the diff.
+    /// A golden file ([`crate::golden`]).
     #[test]
     fn json_schema_matches_the_web_fixture() {
         let mut text = serde_json::to_string_pretty(&json_schema()).unwrap();
         text.push('\n');
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web/src/fixtures/config-schema.json");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, &text).unwrap(); // coverage: ignore runs only with UPDATE_GOLDEN=1
-        }
-        let want = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, want, "regenerate with UPDATE_GOLDEN=1 cargo test");
+        let path = crate::golden::file("../../web/src/fixtures/config-schema.json");
+        crate::golden::check(path, &text);
     }
 
     /// `GET /api/v1/config` of the full fixture, which the web editor's TOML
-    /// reader and writer are tested against (#40). Regenerate as above.
+    /// reader and writer are tested against (#40). A golden file as above.
     #[test]
     fn redacted_toml_matches_the_web_fixture() {
         let text = secrets::redacted_toml(include_str!("../tests/fixtures/full.toml")).unwrap();
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../web/src/fixtures/config-redacted.toml");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&path, &text).unwrap(); // coverage: ignore runs only with UPDATE_GOLDEN=1
-        }
-        let want = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, want, "regenerate with UPDATE_GOLDEN=1 cargo test");
+        let path = crate::golden::file("../../web/src/fixtures/config-redacted.toml");
+        crate::golden::check(path, &text);
     }
 
     /// `[web] lookup` (#304): QRZ.com unless set, so a config from before
@@ -439,6 +448,30 @@ mod tests {
         assert!(config.auth.anonymous_view, "the model's default agrees");
         let off = load_toml(&format!("{base}\n[auth]\nanonymous_view = false\n")).unwrap();
         assert!(!off.auth.anonymous_view);
+    }
+
+    /// "Keep after restart" changes one key and nothing else (#610).
+    #[test]
+    fn the_startup_is_set_and_nothing_else() {
+        let table = |text: &str| text.parse::<toml::Table>().unwrap();
+        let kept = with_startup(
+            "[ysf]\nenabled = true\nstartup = \"FCS00120\"\nrevert = true\n",
+            "ysf",
+            "US-KCWide",
+        )
+        .unwrap();
+        assert_eq!(
+            table(&kept),
+            table("[ysf]\nenabled = true\nstartup = \"US-KCWide\"\nrevert = true\n")
+        );
+        // A section that isn't there yet is added.
+        let added = with_startup("[station]\ncallsign = \"N0CALL\"\n", "dstar", "XRF757 C");
+        assert_eq!(
+            table(&added.unwrap()),
+            table("[station]\ncallsign = \"N0CALL\"\n[dstar]\nstartup = \"XRF757 C\"\n")
+        );
+        assert_eq!(with_startup("ysf = 1\n", "ysf", "US-KCWide"), None);
+        assert_eq!(with_startup("not toml", "ysf", "US-KCWide"), None);
     }
 
     #[test]

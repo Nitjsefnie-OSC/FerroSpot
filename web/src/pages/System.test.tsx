@@ -40,6 +40,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   clearQueries()
@@ -84,7 +85,7 @@ describe('System page', () => {
   it('shows the versions from the About API', async () => {
     render(<System />)
     const versions = card('Versions')
-    expect(await within(versions).findByText('0.1.0 (0123456)')).toBeInTheDocument()
+    expect(await within(versions).findByText('0.1.0-dev.42 (0123456)')).toBeInTheDocument()
     expect(versions).toHaveTextContent('main · arm64')
     expect(versions).toHaveTextContent('2026')
     expect(versions).toHaveTextContent('MMDVM-Host0123456')
@@ -102,6 +103,8 @@ describe('System page', () => {
   })
 
   it('shows each host file with its source, entries, age and state', async () => {
+    // One clock for the page and the report, so "3 h" can't come out a second short (#836).
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 27, 12, 0, 0, 500), toFake: ['Date'] })
     render(<System />)
     const files = card('Host files')
     const ids = await within(files).findByTestId('system-hostfile-dmr_ids')
@@ -187,5 +190,27 @@ describe('System page', () => {
     const alert = await within(card('Services')).findByRole('alert')
     expect(alert).toHaveTextContent('The hotspot ran into a problem answering.')
     expect(within(card('Resources')).getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('asks again with Try again after a section failed, and shows the answer (#552)', async () => {
+    let calls = 0
+    routes['/api/v1/system'] = () => (++calls === 1 ? reply({ error: 'internal' }, 500) : reply(demoSystem(Date.now())))
+    let abouts = 0
+    routes['/api/v1/about'] = () => (++abouts === 1 ? reply({ error: 'internal' }, 500) : reply({ build: BUILD }))
+    render(<System />)
+    const services = await within(card('Services')).findByRole('alert')
+    // Every section of the report has its own way to ask again.
+    for (const name of ['Services', 'Host files', 'Resources']) {
+      expect(within(card(name)).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    }
+    fireEvent.click(within(services).getByRole('button', { name: 'Try again' }))
+    expect(await within(card('Services')).findByText('MMDVM-Host')).toBeInTheDocument()
+    expect(within(card('Services')).queryByRole('alert')).toBeNull()
+    expect(calls).toBe(2)
+
+    const versions = await within(card('Versions')).findByRole('alert')
+    fireEvent.click(within(versions).getByRole('button', { name: 'Try again' }))
+    expect(await within(card('Versions')).findByText('0.1.0-dev.42 (0123456)')).toBeInTheDocument()
+    expect(abouts).toBe(2)
   })
 })

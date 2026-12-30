@@ -67,14 +67,14 @@ in this repo (#305) are checked against it.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `ferrospot_build_info` | gauge | `version`, `revision`, `arch` | Always 1; the build |
+| `ferrospot_build_info` | gauge | `version`, `revision`, `arch` | Always 1; the build. `version` is the one the API reports (`0.1.0-dev.42+gfbe8c29`, decision 86) |
 | `process_cpu_seconds_total` | counter | | CPU time of the ferrospot server (user + system) |
 | `process_resident_memory_bytes` | gauge | | Its resident memory (`VmRSS`) |
 | `process_open_fds` | gauge | | Its open file descriptors |
 | `process_start_time_seconds` | gauge | | When it started (Unix time) |
 | `ferrospot_uptime_seconds` | gauge | | How long it has been running |
 | `ferrospot_service_up` | gauge | `service` | 1 while the s6 service's process runs (`mosquitto`, `mmdvm-host`, `dmrgateway`, `ysfgateway`, `mmdvm-display`) |
-| `ferrospot_service_state` | gauge | `service`, `state` | 1 for the current state, as the Services card shows it: `running`, `starting`, `waiting_for_config`, `off`, `waiting_for_network`, `restarting`, `stopping`, `stopped`, `unknown` |
+| `ferrospot_service_state` | gauge | `service`, `state` | 1 for the current state, as the Services card shows it: `running`, `starting`, `waiting_for_config`, `off`, `waiting_for_network`, `backing_off`, `waiting_for_reflector`, `restarting`, `stopping`, `stopped`, `unknown` |
 | `ferrospot_service_state_seconds` | gauge | `service` | Seconds since it last went up or down |
 | `ferrospot_service_restarts_total` | counter | `service` | New processes seen, looked at every 5 s from the first scrape on (a crash loop faster than that counts less) |
 | `ferrospot_service_last_exit_code` | gauge | `service` | Exit code of the last exit; 128 + N when signal N ended it (143 = SIGTERM) |

@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State as AxState;
+use axum::extract::{RawQuery, State as AxState};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -24,21 +24,35 @@ use crate::apply::preview::{self, Preview, PreviewError};
 
 pub(super) const PATH: &str = "/api/v1/config/preview";
 
-pub(super) async fn config_preview(AxState(state): AxState<Arc<State>>, body: Bytes) -> Response {
+pub(super) async fn config_preview(
+    AxState(state): AxState<Arc<State>>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Response {
     if std::str::from_utf8(&body).is_err() {
         return (StatusCode::BAD_REQUEST, "body must be UTF-8 TOML").into_response();
     }
+    // `?fix=dmr_id` previews the DMR ID fix a refused answer offered (#490).
+    let body = super::confirmed_fix(query.as_deref(), body);
+    preview_body(&state, body).await
+}
+
+/// The preview's answer for the candidate config `body`: also what link
+/// control's `"preview": true` answers for the config it would apply (#610).
+pub(crate) async fn preview_body(state: &Arc<State>, body: Bytes) -> Response {
+    let sent = body.clone();
     // Read the files as no apply is half-way through writing them.
     let _guard = state.apply_lock.lock().await;
-    let st = Arc::clone(&state);
+    let st = Arc::clone(state);
     let result = tokio::task::spawn_blocking(move || {
         let text = std::str::from_utf8(&body).unwrap_or_default();
         preview::preview(text, &st.paths)
     })
     .await;
-    respond(result, |restarts| {
+    let response = respond(result, |restarts| {
         crate::apply::idle::affected(state.feed.busy_modes(state.idle.hang), restarts)
-    })
+    });
+    super::with_fix_proposal(response, &sent).await
 }
 
 /// The answer for a finished preview task; a panic in it (`Err`) is a 500.

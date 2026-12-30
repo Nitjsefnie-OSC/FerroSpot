@@ -3,15 +3,23 @@
 // and Modes follow UI criteria 12 and 13 exactly.
 import { describe, expect, it } from 'vitest'
 import { t } from '../i18n/index.ts'
+import { HOSTFILE_ROWS } from './hostfiles/rows.ts'
 import { PAGES, pageSpec, type FieldSpec, type Key, type PageSpec, type SectionSpec } from './pages.ts'
 
-/** Pages not converted yet: #571 (Network logins, MQTT, Host files)
- * empties this list. */
-const NOT_CONVERTED: readonly string[] = ['networks', 'mqtt', 'hostfiles']
+/** Lines and tips the page lists don't name: a network's password, by
+ * network (`helpFor`, `tipFor`), and Security's own form. */
+const OTHER_KEYS = [
+  'settings.networks.passwordHelpBm',
+  'settings.networks.passwordHelpTgif',
+  'settings.networks.passwordTipBm',
+  'settings.networks.passwordTipTgif',
+  'settings.security.anonymousHelp',
+  'settings.security.anonymousTip',
+] as const
 
-/** Every help line over 100 and tip over 240 characters; the help lines of
- * pages in `skip` are not checked yet, their tips are. */
-function tooLong(pages: readonly PageSpec[], skip: readonly string[], say: (k: Key) => string = t): string[] {
+/** Every help line over 100 and tip over 240 characters, on every page:
+ * since #571 no page is left out. */
+function tooLong(pages: readonly PageSpec[], say: (k: Key) => string = t): string[] {
   const long: string[] = []
   for (const page of pages) {
     for (const s of page.sections) {
@@ -19,7 +27,7 @@ function tooLong(pages: readonly PageSpec[], skip: readonly string[], say: (k: K
       if (tip && say(tip).length > 240) long.push(`${page.page} section ${tip}`)
       for (const f of 'list' in s ? s.list.fields : s.fields) {
         if (f.tip && say(f.tip).length > 240) long.push(`${page.page} ${f.path} tip`)
-        if (!skip.includes(page.page) && f.help && say(f.help).length > 100) long.push(`${page.page} ${f.path} help`)
+        if (f.help && say(f.help).length > 100) long.push(`${page.page} ${f.path} help`)
       }
     }
   }
@@ -27,17 +35,12 @@ function tooLong(pages: readonly PageSpec[], skip: readonly string[], say: (k: K
 }
 
 describe('help text', () => {
-  it('lists only real pages as not converted, and never a converted one', () => {
-    const pages = PAGES.map((p) => p.page)
-    for (const p of NOT_CONVERTED) expect(pages).toContain(p)
-    for (const p of ['station', 'modes', 'radio', 'screen', 'gps']) expect(NOT_CONVERTED).not.toContain(p)
+  it('keeps static lines to 100 characters and tips to 240, on every page', () => {
+    expect(tooLong(PAGES)).toEqual([])
+    for (const k of OTHER_KEYS) expect(t(k).length, k).toBeLessThanOrEqual(/Tip/.test(k) ? 240 : 100)
   })
 
-  it('keeps static lines to 100 characters and tips to 240', () => {
-    expect(tooLong(PAGES, NOT_CONVERTED)).toEqual([])
-  })
-
-  it('reports a help line over 100 and a tip over 240, and skips only the help of a listed page', () => {
+  it('reports a help line over 100 and a tip over 240', () => {
     // A made-up key says as many characters as its number.
     const k = (n: number) => String(n) as Key
     const say = (key: Key) => 'x'.repeat(Number(key))
@@ -48,9 +51,8 @@ describe('help text', () => {
         { list: { path: 'l', title: k(1), fields: [{ path: 'b', label: k(1), help: k(help) }] } } as PageSpec['sections'][number],
       ],
     })
-    expect(tooLong([page('ok', 100, 240)], [], say)).toEqual([])
-    expect(tooLong([page('over', 101, 241)], [], say)).toEqual(['over section 241', 'over a tip', 'over a help', 'over b help'])
-    expect(tooLong([page('skipped', 101, 241)], ['skipped'], say)).toEqual(['skipped section 241', 'skipped a tip'])
+    expect(tooLong([page('ok', 100, 240)], say)).toEqual([])
+    expect(tooLong([page('over', 101, 241)], say)).toEqual(['over section 241', 'over a tip', 'over a help', 'over b help'])
   })
 })
 
@@ -143,8 +145,13 @@ describe('Radio (UI criteria 1 to 5, #570)', () => {
     }
   })
 
-  it('keeps the port help', () => {
-    expect(shown('radio', 'modem.port').help).toBe('For example /dev/ttyAMA0 for a hat, or /dev/serial/by-id/… for USB.')
+  it('names the GPIO hat port first and the stable USB name, with the UART note behind (i) (#738)', () => {
+    const port = shown('radio', 'modem.port')
+    expect(port.help).toBe('Usually /dev/ttyAMA0 for a GPIO hat, or /dev/serial/by-id/… for USB.')
+    expect(port.help).not.toMatch(/ttyUSB/)
+    expect(port.tip).toBe(
+      '/dev/serial0 is another name for /dev/ttyAMA0. On a Pi 3, Pi 4 or Zero 2 W, the hat answers only once Bluetooth is moved off that port: see Host preparation.',
+    )
   })
 
   it('has the duplex, region and band-check words of the criteria', () => {
@@ -181,8 +188,100 @@ describe('GPS (UI criterion 7, #570)', () => {
     expect(shown('gps', 'gps.device')).toMatchObject({ help: 'Only when gpsd serves several receivers. Empty uses any.', tip: null })
     expect(shown('gps', 'gps.sky_card')).toMatchObject({
       help: null,
-      tip: 'A sky plot of the satellites in view, the fix and the clock offset. Each browser can still fold or hide it in its display settings.',
+      tip: 'A sky plot of the satellites in view, the fix and the clock offset. Each browser can still move, fold or hide it on its dashboard, with Edit layout.',
     })
     expect(shown('gps', 'gps.location_precision').help).toBe('Signed-in users always see it exactly.')
+  })
+})
+
+describe('Host files → Talkgroup names (#615)', () => {
+  it('has exactly the line and tip of the criteria, within 100 and 240 characters', () => {
+    const tg = shown('hostfiles', 'hostfiles.talkgroups.enabled')
+    expect(tg).toEqual({
+      label: 'Download talkgroup names',
+      help: 'Shows talkgroups by name. From BrandMeister weekly, if DMR uses BrandMeister or a layout-3 Nextion.',
+      tip:
+        "Shown next to the talkgroup number where the number is BrandMeister's own; " +
+        'other networks keep the number alone. When off, the file already on the hotspot is still used.',
+    })
+    expect(tg.help!.length).toBeLessThanOrEqual(100)
+    expect(tg.tip!.length).toBeLessThanOrEqual(240)
+    // Unchanged: the heading (the list's row since #740) and the URL field (criterion 5).
+    expect(t(HOSTFILE_ROWS.find((r) => r.id === 'talkgroups')!.name)).toBe('Talkgroup names')
+    expect(shown('hostfiles', 'hostfiles.talkgroups.url')).toEqual({
+      label: 'Download the talkgroup names from',
+      help: null,
+      tip: null,
+    })
+  })
+})
+
+describe('Network logins (#571, UI criteria 1 to 5)', () => {
+  it('has exactly the lines and tips of the criteria', () => {
+    const [dmr, ysf] = pageSpec('networks')!.sections
+    expect('list' in dmr! && t(dmr.list.intro!)).toBe('In routing order: traffic goes to the first network that takes it.')
+    expect(shown('networks', 'name')).toEqual({ label: 'Name', help: null, tip: null })
+    expect(shown('networks', 'address')).toEqual({ label: 'Server', help: null, tip: "The master server, from your network's self-care page." })
+    expect(shown('networks', 'options')).toEqual({
+      label: 'Options',
+      help: null,
+      tip: 'For example static talkgroups, TS2=91. A password in it shows as [hidden] and is kept.',
+    })
+    expect(t('settings.networks.passwordHelpBm')).toBe('Your Hotspot Security password from BrandMeister SelfCare, not your SelfCare login.')
+    expect(t('settings.networks.passwordHelpTgif')).toBe('The Hotspot Security Key from your TGIF account, not your account password.')
+    expect(t('settings.networks.passwordHelp')).toBe("The hotspot password from your network's self-care page.")
+    expect('list' in dmr! && t(dmr.list.entryNote!.text)).toBe("This network's rewrite rules are kept as they are.")
+    expect('fields' in ysf! && t(ysf.fields[0]!.help!)).toBe("Search by name, ID or place, or type one that isn't listed.")
+  })
+})
+
+describe('MQTT (#571, UI criterion 6)', () => {
+  it('has exactly the lines and tips of the criteria', () => {
+    expect(shown('mqtt', 'mqtt.mode')).toMatchObject({
+      help: null,
+      tip: "The hotspot's programs report to it, and the dashboard reads it. The built-in one needs no setup.",
+    })
+    expect(shown('mqtt', 'mqtt.topic_prefix')).toMatchObject({ help: null, tip: null })
+    expect(fieldsOf('mqtt').find((f) => f.path === 'mqtt.topic_prefix')!.emptyDefault).toBe('settings.mqtt.topicPrefixNone')
+    expect(shown('mqtt', 'mqtt.ca_file').help).toBe("A path inside the container. Empty uses the system's list.")
+    expect(shown('mqtt', 'mqtt.tls').help).toBe('The radio programs always connect without encryption, so keep the server on a trusted network.')
+  })
+})
+
+describe('Host files (#571, UI criterion 7)', () => {
+  it('has the short source line with the rest behind (i), and the default as an empty source says it', () => {
+    expect(shown('hostfiles', 'hostfiles.dmr_ids.enabled')).toEqual({
+      label: 'Download the DMR ID database',
+      help: 'From RadioID.net, once a day.',
+      tip: 'Callsign, name and location of DMR callers. When off, a copy already downloaded is still used.',
+    })
+    for (const path of ['hostfiles.dmr_ids.url', 'hostfiles.talkgroups.url']) {
+      expect(fieldsOf('hostfiles').find((f) => f.path === path)!.emptyDefault).toBe(true)
+    }
+  })
+})
+
+describe('Network logins → BrandMeister API key (#508, criteria 2, 9 and 10)', () => {
+  it('has exactly the label, line and tip of the criteria, within 100 and 240 characters', () => {
+    const key = shown('networks', 'api_key')
+    expect(key).toEqual({
+      label: 'BrandMeister API key',
+      help: 'Optional. From SelfCare → Profile Settings → API Keys. It opens your whole BrandMeister account.',
+      tip:
+        "FerroSpot sends the key only to BrandMeister's API, over HTTPS, and never shows it again. " +
+        'To stop a key working, revoke it in SelfCare.',
+    })
+    expect(key.help!.length).toBeLessThanOrEqual(100)
+    expect(key.tip!.length).toBeLessThanOrEqual(240)
+  })
+})
+
+describe('Account → New password (#701, criterion 9)', () => {
+  it('has the rules behind its (i), within 240 characters', () => {
+    const tip = t('settings.account.newTip')
+    expect(tip).toBe(
+      "At least 12 characters. Up to 256 bytes, which is fewer characters in some scripts. No tabs or line breaks. A password manager's long random password is best.",
+    )
+    expect(tip.length).toBeLessThanOrEqual(240)
   })
 })
