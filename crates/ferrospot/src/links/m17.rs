@@ -4,12 +4,16 @@
 //!   (FerroSpot's patch 0002) answers on the socket the rendered INI names,
 //!   a change goes to it ([`control`]): no restart, the modem stays open,
 //!   and m17-gateway itself holds the change until no call is on air. Once
-//!   it has taken the change, it is saved as the startup link too (`[m17]
-//!   reflector` and `module`, [`crate::apply::apply_m17_live_link`]) without
-//!   restarting m17-gateway, so it is kept when the hotspot restarts.
+//!   it reports the link established (an unlink: no link), the change is
+//!   saved as the startup link too (`[m17] reflector` and `module`,
+//!   [`crate::apply::apply_m17_live_link`], #930) without restarting
+//!   m17-gateway, so it is kept when the hotspot restarts. A refused or
+//!   unanswered link saves nothing ([`super::settle`]).
 //! - **Restart** ([`How::Restart`], the fallback): linking sets `[m17]
 //!   reflector` and `module` in the config and m17-gateway restarts with it
-//!   once no call is on air (the restart gate, #179).
+//!   once no call is on air (the restart gate, #179). When that link is
+//!   refused or never established, the earlier startup link is put back,
+//!   without another restart (#930).
 //!
 //! The target is `<reflector> <module>` as m17-gateway's `/INFO` says it,
 //! e.g. `M17-M17 C`: a reflector from `M17Hosts.txt` and a module `A`-`Z`.
@@ -26,7 +30,8 @@ use ferrospot_config::own_hosts::{m17_hosts, parse_m17};
 use ferrospot_config::targets;
 use serde_json::{Value, json};
 
-use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Then};
+use super::settle::Wanted;
+use super::{Action, Capabilities, Context, How, LinkRequest, Plan, Provider, Refusal, Save, Then};
 use crate::feed::Snapshot;
 
 pub(super) mod control;
@@ -126,6 +131,10 @@ impl Provider for M17 {
             let keep: super::Keep = std::sync::Arc::new(move |text: &str| {
                 m17::with_link(text, saved.as_ref().map(|(r, m)| (r.as_str(), m.as_str())))
             });
+            let keep = Save {
+                keep,
+                wanted: Wanted(link.clone()),
+            };
             let what = link.as_ref().map_or_else(
                 || "unlink, live when idle".to_owned(),
                 |(r, m)| format!("link to {r} {m}, live when idle"),
@@ -148,8 +157,32 @@ impl Provider for M17 {
                 keep: Some(keep),
             });
         }
-        Ok(Plan::Config { toml })
+        Ok(Plan::Config {
+            toml,
+            restore: link.and_then(|to| restore(ctx.config, to)),
+        })
     }
+}
+
+/// On the restart path (#930): the startup link before linking to `to`, to
+/// put back if `to` isn't established. Only while the config still links to
+/// `to`: settings saved since stay as they are.
+fn restore(config: &Config, to: (String, String)) -> Option<Save> {
+    let before = config.m17.reflector.clone().zip(config.m17.module.clone());
+    if before.as_ref() == Some(&to) {
+        return None;
+    }
+    let target = to.clone();
+    let keep: super::Keep = std::sync::Arc::new(move |text: &str| {
+        let now = ferrospot_config::load_toml(text).ok()?.m17;
+        (now.reflector.as_ref() == Some(&target.0) && now.module.as_ref() == Some(&target.1))
+            .then(|| m17::with_link(text, before.as_ref().map(|(r, m)| (r.as_str(), m.as_str()))))
+            .flatten()
+    });
+    Some(Save {
+        keep,
+        wanted: Wanted(Some(to)),
+    })
 }
 
 /// The downloaded `M17Hosts.txt`, once the hotspot has it.

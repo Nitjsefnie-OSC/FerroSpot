@@ -335,7 +335,9 @@ export async function postLink(mode: string, request: LinkRequest, signal?: Abor
   // A restart-based change answers as `PUT /api/v1/config` does.
   const report = isObj(data) && isObj(data.report) ? data.report : undefined
   if (Array.isArray(report?.restart_errors) && report.restart_errors.length > 0) return { ok: true, sent, restartFailed: true }
-  // A live change's save (`links.rs`, `keep_link`); no field: nothing to save.
+  // A live change saved with its answer (`kept`). M17 answers `"pending"`
+  // instead and saves once m17-gateway reports the change made (#930), so
+  // a failed save is only logged there; no field: nothing to save.
   if (isObj(data) && data.kept === false) return { ok: true, sent, notKept: true }
   return { ok: true, sent }
 }

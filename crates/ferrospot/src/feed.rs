@@ -986,6 +986,15 @@ impl Feed {
         });
     }
 
+    /// m17-gateway's latest link message (#930), without copying the rest of
+    /// the snapshot.
+    pub fn m17_link(&self) -> Option<M17GatewayLink> {
+        self.snapshot
+            .lock()
+            .ok()
+            .and_then(|s| s.m17_gateway.clone())
+    }
+
     /// How a typed stream starts after `last_id` (see `stream.rs`).
     pub fn start_stream(
         &self,

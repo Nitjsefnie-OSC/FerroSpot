@@ -49,8 +49,9 @@ struct Bed {
     key_reports: watch::Receiver<Option<crate::bm_api::Report>>,
     /// The router's services: which ones it restarted.
     services: Arc<Recorder>,
-    /// Held, so waits for idle in the router don't end as a shutdown.
-    _shutdown: watch::Sender<bool>,
+    /// Held, so waits for idle in the router don't end as a shutdown;
+    /// `true` shuts the router's waits down.
+    shutdown: watch::Sender<bool>,
     /// The router's limit on waits for idle.
     idle_waits: Arc<tokio::sync::Semaphore>,
 }
@@ -98,6 +99,8 @@ impl Bed {
             rx,
             Arc::clone(&auth),
         );
+        // An unlink stands this long before it is saved (#930).
+        state.m17_saves.settle = std::time::Duration::from_millis(50);
         tweak(&mut state);
         let idle_waits = Arc::clone(&state.idle_waits);
         let feed = Arc::clone(&state.feed);
@@ -146,7 +149,7 @@ impl Bed {
             csrf: body["csrf_token"].as_str().unwrap().to_owned(),
             key_reports,
             services,
-            _shutdown: shutdown,
+            shutdown,
             idle_waits,
         }
     }
@@ -682,6 +685,7 @@ impl Provider for Restarting {
     fn plan(&self, ctx: &Context<'_>, _: &LinkRequest) -> Result<Plan, Refusal> {
         Ok(Plan::Config {
             toml: ctx.config_text.replace("color_code = 1", "color_code = 2"),
+            restore: None,
         })
     }
 }
@@ -1706,10 +1710,51 @@ fn m17_startup(bed: &Bed) -> (Option<String>, Option<String>, String) {
     (config.m17.reflector, config.m17.module, reflector)
 }
 
+/// m17-gateway reports `action` with `reason` for `target`
+/// (`<reflector> <module>`) on its feed (#275).
+fn m17_said(bed: &Bed, ts: &str, action: &str, reason: &str, target: &str) {
+    let (reflector, module) = target.split_once(' ').unwrap();
+    let msg = json!({"link": {"timestamp": ts, "action": action, "reason": reason,
+        "reflector": reflector, "module": module, "protocol": "m17"}});
+    bed.feed
+        .apply("m17-gateway", &serde_json::to_vec(&msg).unwrap(), ts);
+}
+
+/// Wait (at most 5 s) for the background save (#930) to make `want` the
+/// startup link: `[m17]` and the rendered INI.
+async fn m17_saved(bed: &Bed, want: Option<(&str, &str)>) {
+    let ini = want.map_or_else(
+        || "Name= Module=".to_owned(),
+        |(r, m)| format!("Name={r} Module={m}"),
+    );
+    let want = (
+        want.map(|(r, _)| r.to_owned()),
+        want.map(|(_, m)| m.to_owned()),
+        ini,
+    );
+    for _ in 0..500 {
+        if m17_startup(bed) == want {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(m17_startup(bed), want, "not saved");
+}
+
+/// The config file, byte for byte.
+fn m17_config(bed: &Bed) -> String {
+    std::fs::read_to_string(&bed.t.paths.config).unwrap()
+}
+
+/// Long enough for a background save that would happen to have happened.
+async fn m17_a_moment() {
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+}
+
 /// While the control service answers (#819), M17 is live: a change goes to
-/// it, held by m17-gateway until the channel is clear, and is saved as the
-/// startup link too, so it is kept after a restart, without restarting
-/// m17-gateway.
+/// it, held by m17-gateway until the channel is clear, and once m17-gateway
+/// reports it made (#930) it is saved as the startup link too, so it is
+/// kept after a restart, without restarting m17-gateway.
 #[tokio::test]
 async fn m17_links_and_unlinks_live_through_the_control_service() {
     let linked = sx1255_linked();
@@ -1738,17 +1783,16 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["how"], "live");
-    assert_eq!(body["kept"], true, "{body}");
-    // Saved as the startup link, in the config and the rendered INI, and
-    // m17-gateway (which already has it) isn't restarted.
-    assert_eq!(
-        m17_startup(&bed),
-        (
-            Some("M17-XOR".into()),
-            Some("A".into()),
-            "Name=M17-XOR Module=A".into()
-        )
-    );
+    assert_eq!(body["kept"], "pending", "{body}");
+    // Taken, switching, still linking: nothing saved yet.
+    m17_said(&bed, "t1a", "unlinked", "remote", "M17-M17 C");
+    m17_said(&bed, "t1b", "linking", "remote", "M17-XOR A");
+    m17_a_moment().await;
+    assert_eq!(m17_config(&bed), linked);
+    // Established: saved as the startup link, in the config and the
+    // rendered INI, and m17-gateway (which already has it) isn't restarted.
+    m17_said(&bed, "t1c", "linking", "established", "M17-XOR A");
+    m17_saved(&bed, Some(("M17-XOR", "A"))).await;
     assert!(
         bed.services.restarted.lock().unwrap().is_empty(),
         "{:?}",
@@ -1763,15 +1807,8 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
 
     // A refused link reports the link that was up as the way back (#847);
     // after an unlink the user asked for, there is none.
-    let said = |ts: &str, action: &str, reason: &str, reflector: &str| {
-        let msg = json!({"link": {"timestamp": ts, "action": action, "reason": reason,
-            "reflector": reflector, "module": "C", "protocol": "m17"}});
-        bed.feed
-            .apply("m17-gateway", &serde_json::to_vec(&msg).unwrap(), ts);
-    };
     let gateway = |list: &Value| provider(list, "m17")["state"]["gateway"].clone();
-    said("t2", "linking", "established", "M17-XOR");
-    said("t3", "failed", "rejected", "M17-M17");
+    m17_said(&bed, "t3", "failed", "rejected", "M17-M17 C");
     let refused = gateway(&bed.list().await);
     assert_eq!(
         (refused["action"].clone(), refused["reflector"].clone()),
@@ -1779,14 +1816,15 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
     );
     assert_eq!(
         refused["previous"],
-        json!({ "reflector": "M17-XOR", "module": "C" })
+        json!({ "reflector": "M17-XOR", "module": "A" })
     );
 
+    // Nothing is linked any more, so the unlink is saved at once.
     let (status, body) = bed.post("m17", json!({"action": "unlink"})).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], true, "{body}");
-    assert_eq!(m17_startup(&bed), (None, None, "Name= Module=".into()));
-    said("t4", "failed", "rejected", "M17-XOR");
+    assert_eq!(body["kept"], "pending", "{body}");
+    m17_saved(&bed, None).await;
+    m17_said(&bed, "t4", "failed", "rejected", "M17-XOR C");
     let after = gateway(&bed.list().await);
     assert_eq!(after["since"], "t4");
     assert!(after.get("previous").is_none(), "{after}");
@@ -1824,8 +1862,8 @@ async fn m17_live_link_restarts_when_more_than_the_link_differs() {
         .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
         .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], true, "{body}");
-    assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
+    m17_said(&bed, "t1", "linking", "established", "M17-XOR A");
+    m17_saved(&bed, Some(("M17-XOR", "A"))).await;
     assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
 }
 
@@ -1863,12 +1901,9 @@ async fn m17_drift_bed(tag: &str, bound: std::time::Duration) -> (Bed, m17::cont
 async fn m17_live_link_save_waits_for_the_call_before_restarting() {
     let (bed, fake) =
         m17_drift_bed("links-m17-live-busy", std::time::Duration::from_secs(30)).await;
-    let mut post =
-        std::pin::pin!(bed.post("m17", json!({"action": "link", "target": "M17-XOR A"})));
-    tokio::select! {
-        r = &mut post => panic!("answered while the call was on air: {r:?}"),
-        () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
-    }
+    m17_live_link(&bed, "M17-XOR A").await;
+    m17_said(&bed, "t1b", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
     assert_eq!(fake.got.lock().unwrap().len(), 1);
     assert!(bed.services.restarted.lock().unwrap().is_empty());
     assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
@@ -1881,11 +1916,17 @@ async fn m17_live_link_save_waits_for_the_call_before_restarting() {
     );
 
     m17_call(&bed, "end", "t2");
-    let (status, body) = post.await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], true, "{body}");
-    assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
+    m17_saved(&bed, Some(("M17-XOR", "A"))).await;
     assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+}
+
+/// Link `target` live: the answer leaves the save pending (#930).
+async fn m17_live_link(bed: &Bed, target: &str) {
+    let (status, body) = bed
+        .post("m17", json!({"action": "link", "target": target}))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["kept"], "pending", "{body}");
 }
 
 /// Still on air when the wait gives up: the live change stands, but it
@@ -1894,14 +1935,12 @@ async fn m17_live_link_save_waits_for_the_call_before_restarting() {
 async fn m17_live_link_still_busy_is_not_saved() {
     let (bed, fake) = m17_drift_bed(
         "links-m17-live-busy2",
-        std::time::Duration::from_millis(200),
+        std::time::Duration::from_millis(100),
     )
     .await;
-    let (status, body) = bed
-        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
-        .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], false, "{body}");
+    m17_live_link(&bed, "M17-XOR A").await;
+    m17_said(&bed, "t1b", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
     assert_eq!(fake.got.lock().unwrap().len(), 1);
     assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
     assert!(bed.services.restarted.lock().unwrap().is_empty());
@@ -1915,11 +1954,9 @@ async fn m17_live_link_save_with_the_waits_full_is_not_saved() {
         m17_drift_bed("links-m17-live-full", std::time::Duration::from_secs(30)).await;
     let all = u32::try_from(bed.idle_waits.available_permits()).unwrap();
     let _held = bed.idle_waits.try_acquire_many(all).unwrap();
-    let (status, body) = bed
-        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
-        .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], false, "{body}");
+    m17_live_link(&bed, "M17-XOR A").await;
+    m17_said(&bed, "t1b", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
     assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
     assert!(bed.services.restarted.lock().unwrap().is_empty());
 }
@@ -1930,37 +1967,31 @@ async fn m17_live_link_save_with_the_waits_full_is_not_saved() {
 async fn m17_live_link_save_keeps_a_config_saved_meanwhile() {
     let (bed, _fake) =
         m17_drift_bed("links-m17-live-reread", std::time::Duration::from_secs(30)).await;
-    let mut post =
-        std::pin::pin!(bed.post("m17", json!({"action": "link", "target": "M17-XOR A"})));
-    tokio::select! {
-        r = &mut post => panic!("answered while the call was on air: {r:?}"),
-        () = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
-    }
+    m17_live_link(&bed, "M17-XOR A").await;
+    m17_said(&bed, "t1b", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
     let text = std::fs::read_to_string(&bed.t.paths.config).unwrap();
     std::fs::write(&bed.t.paths.config, format!("# saved meanwhile\n{text}")).unwrap();
     m17_call(&bed, "end", "t2");
-    let (_, body) = post.await;
-    assert_eq!(body["kept"], true, "{body}");
+    m17_saved(&bed, Some(("M17-XOR", "A"))).await;
     let text = std::fs::read_to_string(&bed.t.paths.config).unwrap();
     assert!(text.starts_with("# saved meanwhile\n"), "{text}");
     assert_eq!(m17_startup(&bed).0.as_deref(), Some("M17-XOR"));
 }
 
-/// A live change whose save fails still stands: the answer says it wasn't
-/// kept, and nothing is written or restarted.
+/// A live change whose save fails still stands: nothing is written or
+/// restarted.
 #[tokio::test]
-async fn a_failed_save_of_the_live_link_is_reported_not_refused() {
+async fn a_failed_save_of_the_live_link_changes_nothing() {
     let bed = Bed::new("links-m17-live-nosave", &sx1255_linked()).await;
     std::fs::write(bed.t.paths.hostfiles_dir.join("M17Hosts.txt"), M17_HOSTS).unwrap();
     let socket = m17_control_ini(&bed);
     // m17-gateway's broker password is gone, so rendering refuses.
     std::fs::remove_file(bed.t.paths.mqtt_m17_pass()).unwrap();
     let fake = m17::control::fake::serve(&socket, 202, "{}");
-    let (status, body) = bed
-        .post("m17", json!({"action": "link", "target": "M17-XOR A"}))
-        .await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    assert_eq!(body["kept"], false, "{body}");
+    m17_live_link(&bed, "M17-XOR A").await;
+    m17_said(&bed, "t1", "linking", "established", "M17-XOR A");
+    m17_a_moment().await;
     assert_eq!(fake.got.lock().unwrap().len(), 1);
     assert_eq!(
         m17_startup(&bed),
@@ -1972,6 +2003,8 @@ async fn a_failed_save_of_the_live_link_is_reported_not_refused() {
     );
     assert!(bed.services.restarted.lock().unwrap().is_empty());
 }
+
+mod m17_saves;
 
 /// m17-gateway's own refusal (its list changed since FerroSpot read it) is
 /// the user's to fix, and changes nothing.

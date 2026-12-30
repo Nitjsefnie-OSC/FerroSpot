@@ -103,7 +103,10 @@ impl Provider for Ysf {
                 let startup = resolve(ctx, target)?.1;
                 let toml = ferrospot_config::with_startup(ctx.config_text, "ysf", &startup)
                     .ok_or_else(Refusal::settings_file)?;
-                return Ok(Plan::Config { toml });
+                return Ok(Plan::Config {
+                    toml,
+                    restore: None,
+                });
             }
         };
         Ok(Plan::Command {
