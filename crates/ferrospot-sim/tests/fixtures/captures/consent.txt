@@ -1,0 +1,3 @@
+# Callsigns a committed capture may keep as they are (`ferrospot-sim scrub --keep`, SR-20).
+# Add one only for an operator who agreed in writing on #147, one per line, with the
+# link to that comment after a `#`. Every other callsign in a capture is a pseudonym.

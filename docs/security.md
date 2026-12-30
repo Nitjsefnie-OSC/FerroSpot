@@ -1,7 +1,7 @@
 # Security model
 
 What FerroSpot protects, from whom, and the security requirements (SR-1 to
-SR-19) that issues, PRs and reviews cite. `SECURITY.md` has the user-facing
+SR-20) that issues, PRs and reviews cite. `SECURITY.md` has the user-facing
 rules and how to report a vulnerability; [authentication](auth.md) and
 [reverse proxies](reverse-proxy.md) have the details of logins and proxies.
 NFR-15 points here.
@@ -83,6 +83,7 @@ that closes it.
 | SR-17 | Viewers get the owner's position only as precisely as `[gps] location_precision` allows (default the 6-character locator), and showing it exactly is the owner's explicit choice; signed-in users get all of it. Metrics and logs carry no callers' callsigns or IDs beyond what the dashboard shows. | decisions 61, 67 | Met |
 | SR-18 | One-time codes (the setup code, later recovery and screen pairing) never reach a log or stream that someone with fewer rights can read. | decision 37 | Met for the setup code. Acceptance line of #204 and #244 |
 | SR-19 | A screen key does what the Screen preset lists and nothing else: it never creates accounts or keys, never reads or changes a secret, never changes a setting (RF settings included), never downloads or restores a backup, never flashes firmware and never holds a ⚠ scope. It is issued when an admin approves a pairing, it always expires (a renewal can't change its scopes or source limit), it can be revoked at once, and what it does is audited under the screen's name. A key paired from the same box (the pairing request came from loopback) only works from loopback source addresses by default; for a remote screen, a source address limit is offered when the admin approves it. | decision 33, FerroScreen #4 | Open: #244 (needs #183) |
+| SR-20 | A capture from real hardware is committed only after `ferrospot-sim scrub`, and the guard test enforces it: every callsign in a committed capture is a pseudonym, public reference data or on the consent list next to the fixtures, every station DMR ID is in `99999xx`, and every address is a documentation one. The scrub's mapping and the raw capture are never committed, attached or pasted. | FR-17, #147, #721 | Met for MQTT captures ([methodology](methodology.md#scrubbing-a-capture)); serial captures and audio come from consenting operators only until #25 designs a scrub for them |
 
 ## The image signing key
 
