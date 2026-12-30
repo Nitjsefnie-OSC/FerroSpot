@@ -409,7 +409,12 @@ impl Hub {
         let mut inner = self.lock();
         if inner.power != power {
             inner.power = power;
-            let data = health(inner.connected, power, inner.clock, inner.default_layout.as_ref());
+            let data = health(
+                inner.connected,
+                power,
+                inner.clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
@@ -442,7 +447,12 @@ impl Hub {
         let mut inner = self.lock();
         if inner.clock != clock {
             inner.clock = clock;
-            let data = health(inner.connected, inner.power, clock, inner.default_layout.as_ref());
+            let data = health(
+                inner.connected,
+                inner.power,
+                clock,
+                inner.default_layout.as_ref(),
+            );
             inner.push(&self.tx, Kind::Health, &data);
         }
     }
