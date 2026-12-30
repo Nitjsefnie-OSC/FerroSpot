@@ -11,7 +11,7 @@
 | [Internationalization](i18n.md) | Translatable text, message codes in the API, locale formatting, right-to-left, translation workflow (decision 57, NFR-14) |
 | [One radio or many](fleet.md) | Where FerroSpot runs (SBC, VM, Docker, Kubernetes), hubs and nodes, and the fleet UI (decision 32) |
 | [Authentication](auth.md) | Logins, the setup code, API keys and scopes for radios and hubs, hub links, audit (decision 33) |
-| [Security model](security.md) | What is protected and from whom, the security requirements SR-1 to SR-19, how findings are tracked and what each review checks (NFR-15) |
+| [Security model](security.md) | What is protected and from whom, the security requirements SR-1 to SR-20, how findings are tracked and what each review checks (NFR-15) |
 | [Decisions](decisions.md) | Design decisions and their reasons |
 | [Methodology](methodology.md) | Issue tracking, branches and reviews, quality gates, testing strategy, UI screenshots |
 | [Style guide](style-guide.md) | Coding, scripting, container, CI, commit, and documentation conventions |
@@ -28,6 +28,7 @@
 | [URF reflectors in the M17 list](research/urf-m17-host-files.md) | Which URF (urfd) reflectors serve M17, their name, port and modules, dedupe with mrefd, urfd-ng, other modes and how other projects build M17 lists (#845) |
 | [Hotspot usability research, 2026](research/hotspot-usability-2026.md) | What operators struggle with in Pi-Star, WPSD and similar hotspots, and what it means for FerroSpot's layout, setup and workflows (#418) |
 | [Rig test: CW ID timer](rig-tests/cw-id-timer.md) | The over-the-air check of the CW ID timer on the test beds (decision 92, #382) |
+| [Rig test: the v0.1 soak](rig-tests/v0.1-soak.md) | The 72 h soak of a v0.1 candidate: rigs, records, pass/fail lines, the upgrade check and the rollback (#147) |
 | [Agent practices](agent-practices.md) | Optional advice for running AI agents here: splitting work, watchdogs, reviews |
 
 UI screenshots for review: [`img/screenshots/`](../img/screenshots/).

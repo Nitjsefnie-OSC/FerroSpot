@@ -12,7 +12,9 @@
 // - `DEMO_DSTAR_SILENT`, a listed reflector that never answers;
 // - REF refused, because the demo has DPlus off;
 // - `?demo-dstar=on-air`: a D-Star call is on air, so a change asks first;
-// - `?demo-dstar=no-list`: the reflector list hasn't been downloaded.
+// - `?demo-dstar=no-list`: the reflector list hasn't been downloaded;
+// - a default link of XRF757 C with a 15 min reconnect, which *Keep after
+//   restart* (#610) changes.
 import type { DstarLink } from '../feed.ts'
 
 /** How long a reflector takes to answer the simulated gateway. */
@@ -49,11 +51,28 @@ interface Change {
 }
 let change: Change | undefined
 
-/** Back to the demo's own link (tests). */
+/** How many minutes without traffic before the simulated gateway goes back
+ * to its default link (`[dstar] reconnect`). */
+export const DEMO_DSTAR_RECONNECT_MIN = 15
+/** The default link (`[dstar] startup`): the demo starts on it, and
+ * *Keep after restart* (#610) changes it. */
+let startup = DEMO_DSTAR_START
+
+/** Back to the demo's own link and default link (tests). */
 export function resetDemoDstarLinks(): void {
   change = undefined
   variant = undefined
+  startup = DEMO_DSTAR_START
 }
+
+/** Where the link returns (`returns` of `links/dstar.rs`): no D-Star host
+ * file is checked for the default link, so `found` is null. */
+export const demoDstarReturns = () => ({
+  startup,
+  found: null,
+  quiet: { minutes: DEMO_DSTAR_RECONNECT_MIN, to: 'startup' },
+  fixed: false,
+})
 
 /** The protocol DStarGateway links a name over. */
 const protocol = (target: string) => (target.startsWith('XRF') ? 'dextra' : target.startsWith('REF') ? 'dplus' : 'dcs')
@@ -73,7 +92,7 @@ export function demoDstarProvider(now: number) {
     call_mode: 'D-Star',
     capabilities: {
       how: 'live',
-      actions: ['link', 'unlink'],
+      actions: ['link', 'unlink', 'keep'],
       targets: {
         kind: 'dstar-reflectors',
         format: 'three letters, three letters or digits, a space and the module: XRF757 C',
@@ -82,6 +101,7 @@ export function demoDstarProvider(now: number) {
       parrot: { how: 'urcall', urcall: '       E' },
     },
     state: { links: demoDstarLinks(now) },
+    returns: demoDstarReturns(),
   }
 }
 
@@ -112,6 +132,21 @@ function named(target: string): string | Response {
     )
   }
   return t
+}
+
+/** `{"action": "keep"}` (#610): the preview's answer with `preview`,
+ * otherwise `dstar.startup` set to `target`; the hotspot's refusal for a
+ * target it wouldn't link either. */
+export function demoDstarKeep(target: unknown, preview: boolean): Response {
+  const name = named(typeof target === 'string' ? target : '')
+  if (name instanceof Response) return name
+  const restarts = ['dstargateway']
+  if (preview) {
+    const changed = { path: 'dstar.startup', kind: 'changed', old: startup, new: name, secret: false }
+    return json({ valid: true, current: 'valid', changes: [changed], more: 0, busy: [], restarts })
+  }
+  startup = name
+  return json({ applied: true, report: { config_changed: true, changed: ['DStarGateway.ini'], restarted: restarts, restart_errors: [] }, waited: false })
 }
 
 interface Body {

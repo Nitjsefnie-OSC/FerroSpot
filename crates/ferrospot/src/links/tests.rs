@@ -1761,10 +1761,35 @@ async fn m17_links_and_unlinks_live_through_the_control_service() {
     assert!(again.changed.is_empty(), "{:?}", again.changed);
     assert_eq!(m17_startup(&bed).2, "Name=M17-XOR Module=A");
 
+    // A refused link reports the link that was up as the way back (#847);
+    // after an unlink the user asked for, there is none.
+    let said = |ts: &str, action: &str, reason: &str, reflector: &str| {
+        let msg = json!({"link": {"timestamp": ts, "action": action, "reason": reason,
+            "reflector": reflector, "module": "C", "protocol": "m17"}});
+        bed.feed
+            .apply("m17-gateway", &serde_json::to_vec(&msg).unwrap(), ts);
+    };
+    let gateway = |list: &Value| provider(list, "m17")["state"]["gateway"].clone();
+    said("t2", "linking", "established", "M17-XOR");
+    said("t3", "failed", "rejected", "M17-M17");
+    let refused = gateway(&bed.list().await);
+    assert_eq!(
+        (refused["action"].clone(), refused["reflector"].clone()),
+        (json!("failed"), json!("M17-M17"))
+    );
+    assert_eq!(
+        refused["previous"],
+        json!({ "reflector": "M17-XOR", "module": "C" })
+    );
+
     let (status, body) = bed.post("m17", json!({"action": "unlink"})).await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["kept"], true, "{body}");
     assert_eq!(m17_startup(&bed), (None, None, "Name= Module=".into()));
+    said("t4", "failed", "rejected", "M17-XOR");
+    let after = gateway(&bed.list().await);
+    assert_eq!(after["since"], "t4");
+    assert!(after.get("previous").is_none(), "{after}");
     assert!(bed.services.restarted.lock().unwrap().is_empty());
     let got = fake.got.lock().unwrap().clone();
     assert_eq!(got.len(), 2, "{got:?}");

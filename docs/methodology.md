@@ -159,27 +159,79 @@ About page and the status sheets all show the same string. A test fails when
 `Cargo.toml`. No release is tagged yet: the first, `v0.1.0`, comes when the
 milestone *v0.1: on the air* closes.
 
-**Release checklist** (the maintainer or the delegate; the release workflow
-that publishes the image and notes is part B of #420):
+**What a tag does** (decision 143). Pushing a `v*` tag runs the image
+workflow (`image.yml`) on that commit, the same jobs as a `main` build:
+scan, push by digest, scan each platform, sign, pull under the shipped
+policy, attest, and only then tag. The tag build reuses `main`'s cached
+layers and rebuilds the version layer, so nothing is compiled twice as
+long as the tagged commit is still `main`'s newest build; later it compiles
+again from the same sources, which takes much longer and changes nothing
+else. Two things differ from a `main` build:
+
+- **The image tags** come from `scripts/release.mjs tags`: `:X.Y.Z-rc.N`
+  for a candidate; `:X.Y.Z` for a release, plus `:X.Y` and `:latest` while
+  no newer release tag exists. `:main` and `:sha-<commit>` are not touched.
+- **The *GitHub release* job** runs after the image is tagged. It writes the
+  notes with `scripts/release.mjs notes`: the pull requests merged since
+  the previous tag, by title, under *Action needed* (the pull request added
+  to `docs/upgrade-notes.md`, or its title is marked `!` or `BREAKING`),
+  *Features and changes*, *Fixes* and a folded *Tests, CI and docs*. A
+  candidate is published at once as a pre-release. A release is created as
+  a **draft**, for step 6 below. A release that already exists is left as
+  it is.
+
+Every other run of the workflow, pull requests included, prints *what a
+candidate tagged here would publish* in the *Prepare build inputs* job's
+summary: the tag list and the notes, from the same script. Read it before
+tagging. `node scripts/release.mjs dry-run` prints the same from a full
+clone. So a pull request says in its title what an operator would want to
+read in the notes, and puts anything an existing install must act on in
+`docs/upgrade-notes.md`; no pull request edits `CHANGELOG.md`.
+
+**Release checklist** (the maintainer; only an admin can create a `v*` tag):
 
 1. The milestone is closed, or what's left is moved, and `main` is green
    (every workflow, not only CI).
 2. `Cargo.toml`'s `[workspace.package] version` is the version to release,
    and `web/package.json` and `web/package-lock.json` say the same (the sync
    test checks it). If not, fix it in a PR first.
-3. For a candidate, tag `vX.Y.Z-rc.N` on the commit and let the test beds or
-   the soak run on that image; fix and tag `rc.N+1` until it holds.
-4. Tag the release on the same commit as the last candidate, signed and
-   annotated: `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag.
-   The build stops if the tag doesn't match `Cargo.toml`.
-5. Check that the image reports it: `GET /api/v1/about` gives
-   `"version": "X.Y.Z"` and `"channel": "release"`; the About page says
-   *FerroSpot X.Y.Z (sha)*.
-6. Write the release notes: features, fixes and *action needed* (each MINOR
-   with its upgrade note and config migration).
+3. For a candidate, tag `vX.Y.Z-rc.N` on the commit, signed and annotated
+   (`git tag -s vX.Y.Z-rc.N -m "FerroSpot X.Y.Z-rc.N"`), and push the tag.
+   When the workflow is green, run `scripts/upgrade-check.sh <the test
+   beds' image> ghcr.io/gx1400/ferrospot:X.Y.Z-rc.N` (NFR-12: `/config` and
+   `/data` kept with no manual step), then put the test beds or the soak on
+   `:X.Y.Z-rc.N` (for v0.1: [the soak](rig-tests/v0.1-soak.md)); fix on
+   `main` and tag `rc.N+1` until it holds.
+4. Tag the release on the same commit as the last candidate:
+   `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag. The build
+   stops if the tag doesn't match `Cargo.toml`.
+5. When the workflow is green, check that the image reports it: `GET
+   /api/v1/about` on `:X.Y.Z` gives `"version": "X.Y.Z"` and `"channel":
+   "release"`; the About page says *FerroSpot X.Y.Z (sha)*. The image tags
+   are live from this point; the release isn't announced yet.
+6. Open the draft under *Releases*. Edit the notes: move anything in the
+   wrong group, write *Action needed* in full sentences (each MINOR with its
+   upgrade note and config migration), and cut what no operator needs. Then
+   publish it. From then on GitHub shows it as the latest release, and the
+   About page's update check offers it. A fix on an older line (one that
+   didn't get `:latest`) is created with `--latest=false`; untick *Set as
+   latest release* when you publish it, so the latest release doesn't move
+   backwards.
 7. In the next PR to `main`, raise `Cargo.toml` and `web/package.json` to the
    next version (the next PATCH or MINOR), so `main` builds read
-   `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released.
+   `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released,
+   and copy the published notes into `CHANGELOG.md` under
+   `## [X.Y.Z] - YYYY-MM-DD` (`gh release view vX.Y.Z --json body --jq
+   .body`), above the earlier entries.
+
+If the workflow fails on a tag, fix the cause on `main` and tag the next
+candidate; a `v*` tag is never moved or deleted. That holds for everyone;
+the *Protect version tags* ruleset enforces it for everyone except the admin
+role, which can bypass it, so an admin keeps to it by hand. Not tried yet:
+no tag has been pushed, so the publish and release jobs on a tag have only
+run as far as the dry run and the scripts' tests. On any other run the dry
+run is information only: if it fails, the job warns and `main` still
+publishes (`scripts/release-step.sh`).
 
 ## Quality gates (before every push)
 
@@ -458,8 +510,41 @@ conflict between two PRs that each passed alone is caught before it lands.
 | Image | Starts, API answers, UI served, services run as non-root, clean stop | `scripts/smoke-test.sh` |
 | Resources | Memory, idle CPU, SD-card writes, a load phase, image and bundle size, headless image (NFR-1) | `scripts/resource-check.sh`, `scripts/size-check.sh`, `scripts/headless-check.sh`; tests in `scripts/resource-tests.sh` |
 | UX (end to end) | Load budgets on a low-end phone, smooth updates, page memory, accessibility, keyboard, key flows, headless operator journey, the app under `/ferrospot` behind Caddy (#205) | `web/e2e`, `scripts/ux-test.sh` |
-| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; real-hardware captures as fixtures and audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs` |
+| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; scrubbed real-hardware MQTT captures as fixtures, with the scrub and its guard ([below](#scrubbing-a-capture)); audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs`, `tests/captures.rs`, `tests/scrub.rs` |
 | Hardware | Manual runs on the target board; results recorded in the issue. Untested hardware is labelled "untested". | — |
+
+### Scrubbing a capture
+
+A capture recorded on a rig carries other operators' callsigns, DMR IDs,
+names and positions, and our own addresses and device details. It becomes a
+fixture in three steps (SR-20):
+
+1. **Record** it on the rig. The raw file stays on your machine: never
+   commit, attach or paste it, nor the mapping below.
+2. **Scrub** it: `ferrospot-sim scrub <capture>... --out <dir> --own <your
+   call>`. Every callsign becomes a pseudonym `X<digit><letters>` of the same
+   length (ITU issues no single-letter `X` prefix), ours the first one
+   (`X1AA` for a 4-character call) with DMR ID `9999900`, the others
+   `9999901` and up, in the order they first appear across all the files of
+   the run. Suffixes become `R`s, talker aliases the station's pseudonym;
+   names, positions, MACs, host names, SSIDs, USB serial paths and secrets
+   are blanked, and addresses become RFC 5737 / RFC 3849 ones. Talkgroups,
+   service IDs (9990, 4000), reflectors, modes, counts and timestamps stay.
+   M17 records: an `M17GNSS` position keeps its fields with the latitude,
+   longitude and altitude zeroed, and an `M17Packet`'s SMS `text` and its
+   `data` are blanked to `X`s and `0`s of the same length. A callsign or
+   ID in a place the scrub doesn't know fails the run with its record
+   number, and nothing is written. `--print-map` shows the mapping on
+   stderr for checking. Only `mqtt` records are scrubbed; serial records are
+   copied with a warning, so serial captures and audio come only from
+   consenting operators.
+3. **Commit** the output under `crates/ferrospot-sim/tests/fixtures/captures/`
+   and add it to `CAPTURES` in `tests/captures.rs`, whose guard fails on any
+   other callsign or station ID (in JSON values; keys such as `M17GNSS`
+   aren't stations) or address (found the way the scrub finds them, with a
+   port or glued to a word). `--keep <CALL>` keeps a callsign as it is
+   only for an operator who agreed in writing on #147; add it to
+   `consent.txt` there, with the link to that comment.
 
 ## Resource budgets and the headless image
 

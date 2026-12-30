@@ -29,6 +29,8 @@ import CalibrationLink, { Verdict } from './CalibrationLink.tsx'
 import DstarControl from './DstarControl.tsx'
 import './links.css'
 import M17Control from './M17Control.tsx'
+import Returns from './Returns.tsx'
+import { isDefault } from './returns.ts'
 import { refreshLinks, useProvider } from './store.ts'
 
 /** Most matches listed under the search field: typing more narrows them. */
@@ -208,6 +210,9 @@ function YsfControl({ provider, signedIn, inTile }: { provider: Provider; signed
   const action = useLinkAction('ysf', feed)
   const id = useId()
   const [query, setQuery] = useState('')
+  // *Keep after restart* is saving (#610): the link buttons wait for it.
+  const [saving, setSaving] = useState(false)
+  const busy = action.busy || saving
   const { list, error } = useReflectorList(signedIn)
   const linked = feed?.ysf_link
   const matches = useMemo(
@@ -235,7 +240,9 @@ function YsfControl({ provider, signedIn, inTile }: { provider: Provider; signed
     <>
       {!inTile && (
         <p className="link-now" data-testid="link-now-ysf">
-          {linked ? t('links.ysf.current', { reflector: linked }) : t('links.ysf.none')}
+          {!linked
+            ? t('links.ysf.none')
+            : t(signedIn && isDefault(provider.returns, linked) ? 'links.current.isDefault' : 'links.ysf.current', { reflector: linked })}
         </p>
       )}
       {provider.how === 'unavailable' ? (
@@ -244,6 +251,14 @@ function YsfControl({ provider, signedIn, inTile }: { provider: Provider; signed
         <SignInToChange mode="ysf" />
       ) : (
         <>
+          <Returns
+            mode="ysf"
+            returns={provider.returns}
+            linked={linked}
+            canKeep={provider.actions.includes('keep')}
+            busy={action.busy}
+            onSaving={setSaving}
+          />
           <div className="link-find">
             <label htmlFor={id}>{t('links.ysf.find')}</label>
             <input
@@ -276,7 +291,7 @@ function YsfControl({ provider, signedIn, inTile }: { provider: Provider; signed
             <ul className="link-results" aria-label={t('links.ysf.results')}>
               {results.map((e) => (
                 <li key={`${e.group}-${e.value}`}>
-                  <button type="button" className="button link-result" disabled={action.busy} onClick={() => link(e)}>
+                  <button type="button" className="button link-result" disabled={busy} onClick={() => link(e)}>
                     <span className="link-verb">{t('links.ysf.linkTo')}</span>{' '}
                     <span className="link-name" translate="no">
                       {e.value}
@@ -289,7 +304,7 @@ function YsfControl({ provider, signedIn, inTile }: { provider: Provider; signed
           )}
           <div className="link-actions">
             {linked && (
-              <button type="button" className="button" disabled={action.busy} onClick={unlink}>
+              <button type="button" className="button" disabled={busy} onClick={unlink}>
                 {t('links.ysf.unlink')}
               </button>
             )}
@@ -387,6 +402,8 @@ function DmrSlot({
       <p className="link-now">
         {selected !== undefined ? t('links.dmr.selected', { tg: selected }) : t('links.dmr.noneSelected')}
       </p>
+      {/* `TGDynRewrite` has no startup talkgroup: nothing to keep (#610). */}
+      {signedIn && selected !== undefined && <p className="detail">{t('links.dmr.droppedOnRestart')}</p>}
       {/* A viewer sees what's set, not the form (#509): the DMR card's
           sign-in line stands in for it. */}
       {signedIn && (

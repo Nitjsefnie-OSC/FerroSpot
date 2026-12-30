@@ -4,7 +4,9 @@ name: Image
 # build provenance attestation and signing run only from main and v* tags
 # (never PRs or workflow_dispatch on feature branches). Publishing pushes by
 # digest, scans that exact digest for every platform, signs it (decision 126),
-# and only then tags it.
+# and only then tags it. A v* tag is a release or a candidate (decisions 86
+# and 143): it gets the version tags scripts/release.mjs names, and the
+# release job creates its GitHub release with generated notes.
 on:
   push:
     branches: [main]
@@ -26,6 +28,7 @@ on:
       - scripts/test-image-scripts.sh
       - scripts/testdata/image/**
       - scripts/test-image-signing.sh
+      - scripts/release.mjs
       - deploy/signing/**
       - .github/workflows/image.yml
   schedule:
@@ -85,6 +88,7 @@ jobs:
       attestations: read
     outputs:
       build_args: ${{ steps.refs.outputs.build_args }}
+      release_tags: ${{ steps.release.outputs.tags }}
       g4klx_from: ${{ steps.g4klx.outputs.from }}
       hostfiles_bundled: ${{ steps.hostfiles.outputs.bundled }}
       hostfiles_sha: ${{ steps.hostfiles.outputs.sha }}
@@ -110,6 +114,16 @@ jobs:
           G4KLX_FROM: ${{ steps.g4klx.outputs.from }}
           G4KLX_INPUTS: ${{ steps.g4klx.outputs.inputs }}
         run: scripts/upstream-refs.sh >> "$GITHUB_OUTPUT"
+      # A v* tag: the image tags it gets (#420). `:X.Y` and `:latest` only
+      # while no newer release exists, so this needs every tag, which the
+      # checkout above fetched. upstream-refs.sh has already refused a tag
+      # that isn't vX.Y.Z or vX.Y.Z-rc.N of Cargo.toml's version. Any other
+      # run prints what a candidate tagged on this commit would publish, so a
+      # pull request exercises the same script; it creates nothing, and a
+      # failure there only warns, so `:main` keeps publishing.
+      - name: Release tags, or a dry run of the next candidate
+        id: release
+        run: scripts/release-step.sh prepare
       - name: Fetch and verify host-file snapshot (decision 12)
         id: hostfiles
         env:
@@ -451,6 +465,8 @@ jobs:
       packages: write
       id-token: write
       attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -551,8 +567,67 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: false
+      # A v* tag gets the version tags from the prepare job and nothing else:
+      # `:sha-<commit>` stays the build `main` made of that commit (decision
+      # 143). Every other run gets `:main` and `:sha-<commit>`.
       - name: Tag the scanned digest
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          RELEASE_TAGS: ${{ needs.prepare.outputs.release_tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
-        run: printf '%s\n' "$TAGS" | scripts/image-tag.sh "$IMAGE" "$DIGEST"
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            if [ -z "${RELEASE_TAGS// /}" ]; then
+              echo "::error::No release tags for ${GITHUB_REF_NAME}; nothing was tagged."
+              exit 1
+            fi
+            TAGS=$(printf '%s' "$RELEASE_TAGS" | tr ' ' '\n')
+          fi
+          printf '%s\n' "$TAGS" | scripts/image-tag.sh "$IMAGE" "$DIGEST"
+
+  # The GitHub release for a v* tag (#420, decision 143), once its image is
+  # tagged. The notes are the pull requests merged since the previous tag,
+  # grouped by scripts/release.mjs. A candidate is published as a
+  # pre-release; a release is created as a draft, which the maintainer edits
+  # and publishes (the release checklist in docs/methodology.md). A release
+  # that already exists is left alone, so a re-run never overwrites edited
+  # notes. This job has no access to the signing environment or the registry.
+  release:
+    name: GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # All history and tags: the notes run from the previous tag.
+          fetch-depth: 0
+      - name: Create the release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE_TAGS: ${{ needs.prepare.outputs.release_tags }}
+        run: |
+          set -euo pipefail
+          tag=$GITHUB_REF_NAME
+          # Only a release that got `:latest` becomes GitHub's latest release,
+          # so a fix on an older line doesn't move /releases/latest backwards.
+          latest=$(scripts/release-step.sh latest-flag "$RELEASE_TAGS")
+          node scripts/release.mjs notes "$tag" --image "$IMAGE" --digest "$DIGEST" \
+            --repo "$GITHUB_REPOSITORY" > release-notes.md
+          cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::notice::Release ${tag} already exists; left as it is."
+            exit 0
+          fi
+          case $tag in
+          *-rc.*) kind=--prerelease ;;
+          *) kind=--draft ;;
+          esac
+          gh release create "$tag" --verify-tag "$kind" "$latest" \
+            --title "FerroSpot ${tag#v}" --notes-file release-notes.md

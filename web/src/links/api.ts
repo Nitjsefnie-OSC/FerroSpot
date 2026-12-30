@@ -6,7 +6,7 @@ import { getJson, SIGNED_OUT_MESSAGE } from '../api.ts'
 import { withBase } from '../base.ts'
 import { CSRF_HEADER, csrfToken, sessionEnded } from '../auth/session.ts'
 import { reportContact } from '../contact.ts'
-import { noAnswer, requestFailed } from '../httpError.ts'
+import { noAnswer, requestFailed, serverReason } from '../httpError.ts'
 import { t } from '../i18n/index.ts'
 
 export const LINKS_PATH = '/api/v1/links'
@@ -14,7 +14,19 @@ export const LINKS_PATH = '/api/v1/links'
 /** How a provider changes the link (`links::How`). */
 export type How = 'live' | 'restart' | 'unavailable'
 
-export type Action = 'link' | 'unlink'
+export type Action = 'link' | 'unlink' | 'keep'
+
+/** Where the link goes back to by itself (`Provider::returns`, #610). */
+export interface Returns {
+  /** The default link (`ysf.startup`, `dstar.startup`); absent for none. */
+  startup?: string
+  /** Whether the reflector list has it; absent when that isn't checked. */
+  found?: boolean
+  /** What a quiet spell does, and after how many minutes; absent for nothing. */
+  quiet?: { minutes: number; to: 'startup' | 'unlink' }
+  /** D-Star's `reconnect = "fixed"`: it always goes back. */
+  fixed: boolean
+}
 
 /** The BrandMeister API key check's answer (`bm_api::KeyStatus`, decision
  * 116): `not_set` when the network has no key. */
@@ -120,6 +132,8 @@ export interface Provider {
   apiKey?: KeyReport
   /** D-Star: the reflector prefixes it takes. */
   dstar?: DstarTargets
+  /** YSF, D-Star: where the link returns. */
+  returns?: Returns
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -212,6 +226,16 @@ function decodeDstar(v: unknown): DstarTargets | undefined {
   return { prefixes: Array.isArray(v.prefixes) ? v.prefixes.filter(isPrefix) : [] }
 }
 
+function decodeReturns(v: unknown): Returns | undefined {
+  if (!isObj(v)) return undefined
+  const out: Returns = { fixed: v.fixed === true }
+  if (typeof v.startup === 'string' && v.startup !== '') out.startup = v.startup
+  if (typeof v.found === 'boolean') out.found = v.found
+  const q = v.quiet
+  if (isObj(q) && isNum(q.minutes) && q.minutes > 0) out.quiet = { minutes: q.minutes, to: q.to === 'startup' ? 'startup' : 'unlink' }
+  return out
+}
+
 /** The server's `providers` in the UI's terms; anything unexpected is left out. */
 export function decodeLinks(v: unknown): Provider[] {
   if (!isObj(v) || !Array.isArray(v.providers)) throw new TypeError('links: expected providers')
@@ -220,7 +244,7 @@ export function decodeLinks(v: unknown): Provider[] {
     if (typeof p.mode !== 'string') return []
     const how: How = caps.how === 'live' || caps.how === 'restart' ? caps.how : 'unavailable'
     const actions = Array.isArray(caps.actions)
-      ? caps.actions.filter((a): a is Action => a === 'link' || a === 'unlink')
+      ? caps.actions.filter((a): a is Action => a === 'link' || a === 'unlink' || a === 'keep')
       : []
     const state = isObj(p.state) ? p.state : {}
     const out: Provider = {
@@ -242,6 +266,8 @@ export function decodeLinks(v: unknown): Provider[] {
     if (apiKey) out.apiKey = apiKey
     const dstar = decodeDstar(caps.targets)
     if (dstar) out.dstar = dstar
+    const returns = decodeReturns(p.returns)
+    if (returns) out.returns = returns
     return [out]
   })
 }
@@ -249,7 +275,7 @@ export function decodeLinks(v: unknown): Provider[] {
 export const getLinks = (signal?: AbortSignal) => getJson(LINKS_PATH, decodeLinks, signal)
 
 export interface LinkRequest {
-  action: Action
+  action: 'link' | 'unlink'
   target?: string
   slot?: number
   /** Go ahead although a call is on air. */
@@ -312,4 +338,44 @@ export async function postLink(mode: string, request: LinkRequest, signal?: Abor
   // A live change's save (`links.rs`, `keep_link`); no field: nothing to save.
   if (isObj(data) && data.kept === false) return { ok: true, sent, notKept: true }
   return { ok: true, sent }
+}
+
+export type KeepResult =
+  /** `restarts`: the services the keep restarts (a preview) or restarted. */
+  { ok: true; restarts: string[] } | { ok: false; message: string }
+
+/** Make `target` the default link of `mode` (`{"action": "keep"}`, #610):
+ * only that setting changes, through the config apply once no call is on
+ * air. With `preview` nothing changes: the answer says what would restart. */
+export async function postKeep(mode: string, target: string, preview: boolean): Promise<KeepResult> {
+  const path = `${LINKS_PATH}/${encodeURIComponent(mode)}`
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', Accept: 'application/json' }
+  const csrf = csrfToken()
+  if (csrf) headers[CSRF_HEADER] = csrf
+  let res: Response
+  try {
+    res = await fetch(withBase(path), { method: 'POST', headers, body: JSON.stringify({ action: 'keep', target, ...(preview && { preview }) }) })
+  } catch {
+    reportContact(false)
+    return { ok: false, message: t('links.keep.failed', { reason: noAnswer() }) }
+  }
+  reportContact(true)
+  if (res.status === 401) {
+    sessionEnded()
+    return { ok: false, message: SIGNED_OUT_MESSAGE }
+  }
+  const data: unknown = await res.json().catch(() => undefined)
+  const body = isObj(data) ? data : {}
+  // The config check's refusal carries its sentences in `errors`.
+  const first = Array.isArray(body.errors) ? body.errors.find(isObj) : undefined
+  const reply = serverReason(body) || !first ? body : { error: first.message }
+  if (!res.ok || body.valid === false || body.applied === false) {
+    const message = requestFailed(path, res.ok ? 422 : res.status, { reply, logs: true })
+    // The hotspot's own sentence stands alone; anything else says first
+    // that nothing was changed.
+    const reason = serverReason(reply)
+    return { ok: false, message: reason && message.includes(reason) ? message : t('links.keep.failed', { reason: message }) }
+  }
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  return { ok: true, restarts: preview ? strings(body.restarts) : strings(isObj(body.report) ? body.report.restarted : undefined) }
 }

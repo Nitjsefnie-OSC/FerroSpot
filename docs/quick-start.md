@@ -559,7 +559,12 @@ What a working hotspot looks like on the dashboard
       *duplex* as your hat, the DMR ID with the network's ESSID, colour code,
       and the timeslots: *TS2* simplex, *TS1 + TS2* duplex.
 - [ ] **Networks card:** *DMR BM* **Logged in**; *YSF* **Linked to** your
-      reflector.
+      reflector. A YSF link you change on the Networks page lasts until the
+      hotspot restarts (or, if set in Settings → Modes, until a quiet
+      spell): the line under the link, such as *Returns to US-KCWide on
+      restart*, says where it goes back to. **Keep after restart** there
+      makes the current link the one the hotspot starts on (`[ysf] startup`,
+      its default link), after showing what changes and what restarts.
 - [ ] **Services card:** every service running; YSFGateway may show
       *Waiting for network* for a moment after boot (troubleshooting below).
 - [ ] **Configuration row:** no *Needs attention*. It warns, for example,
@@ -645,6 +650,26 @@ clears, check internet and DNS:
 4. `[modem] port = "/dev/ttyAMA0"` and `speed = 115200` (both test bed
    hats). On a Pi 5 never use `/dev/serial0`: it is the debug UART there.
 
+**My radio doesn't key up the hotspot: TRX is *Listening*, but the call
+never shows.** Check, in this order:
+
+1. The radio's channel: it transmits on the hotspot's `rx_frequency_hz`
+   and listens on its `tx_frequency_hz` (the same frequency on a simplex
+   hat). DMR: the colour code is the hotspot's `color_code`, and the
+   timeslot is TS2 on a simplex hat. YSF: digital (DN) mode.
+2. The mode is on (`enabled = true` under `[dmr]` or `[ysf]`), and
+   `duplex` matches the hat: `false` for an MMDVM_HS_Hat, `true` with a
+   frequency pair for a duplex hat.
+3. Calibration: if the call shows only close to the hotspot, or with a
+   high BER (the Networks page says *Poor*), or not at all although 1 and
+   2 are right, the hat's crystal is off. Set `rx_offset_hz` under
+   `[modem]`, or Settings → Radio → *Calibration*: try `-100`, then `100`,
+   keep the side where the BER falls and go on in 25 to 50 Hz steps until
+   it is below 1 % (README, *Calibration*).
+4. The hotspot hears you but you don't hear it, for example the parrot
+   (step 6): set `tx_offset_hz` the same way; it is usually close to the
+   receive offset.
+
 **Settings says a DMR network needs a password.** DMRGateway can't start a
 network without one, and one such network used to stop every DMR network.
 Enter the hotspot password (BrandMeister: *Hotspot Security* in SelfCare) in
@@ -719,15 +744,26 @@ Which image tag to follow:
 | Tag | What it gets you |
 |---|---|
 | `:main` | Every merge, as it lands: development builds. What the test beds run, and today the only choice. |
-| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. |
+| `:0.1` or `:latest` | Releases only, once they exist: `:0.1` the newest 0.1.x (fixes only), `:latest` the newest release. Neither ever moves to a candidate or back to an older release. |
 | `:0.1.0`, `:0.1.0-rc.1` | Exactly that release or candidate; never changes. |
 | `:sha-<commit>` | Exactly that build of `main`; never changes. |
 
-To pin a version, or to roll back to one, see *Going back to an earlier
-image* below: put the tag in `90-pin.conf`, for example
-`Image=ghcr.io/gx1400/ferrospot:0.1.0` once that release exists. A 0.x MINOR
-step (0.1 to 0.2) may need you to change your config, and its release notes
-say how; a PATCH step never does.
+To follow releases instead of `main`, put the tag in a drop-in the same
+way as a pin (*Going back to an earlier image* below), for example
+`Image=ghcr.io/gx1400/ferrospot:0.1` in `90-pin.conf`: auto-update then
+brings each 0.1.x fix and nothing else. To pin one version, or to roll back
+to one, use its full tag, `Image=ghcr.io/gx1400/ferrospot:0.1.0`. All of
+this applies once that release exists. Release images are signed with the
+same key as `main`'s, so the signature check of step 4.3 covers them.
+
+**What changed.** Every release and candidate has a page under
+[Releases](https://github.com/gx1400/FerroSpot/releases) on GitHub with
+its changes in groups; *Action needed* comes first and is usually empty.
+[`CHANGELOG.md`](../CHANGELOG.md) keeps the same notes for every release
+in one file. A 0.x MINOR step (0.1 to 0.2) may need you to change your
+config, and its notes and the [upgrade notes](upgrade-notes.md) say how; a
+PATCH step never does. A candidate (`-rc.N`) is for testing: *About* never
+offers one as an update.
 
 **Updates.** With steps 4.3 and 4.4 the hotspot checks hourly for a new
 `ghcr.io/gx1400/ferrospot:main` and restarts with it. The few updates that

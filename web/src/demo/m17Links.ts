@@ -6,13 +6,15 @@
 // is held while M17 is busy (a call on air, or the 5 s hang time after it),
 // as the hotspot holds it.
 //
-// `?demo-m17=failed` opens with the link refused by the reflector, and
-// `?demo-m17=no-list` before the reflector list has downloaded.
+// `?demo-m17=failed` opens with a relink refused by the reflector (#847),
+// with the scenario's link to go back to, and `?demo-m17=no-list` before
+// the reflector list has downloaded.
 // `?demo-m17=live` is a hotspot whose m17-gateway changes links live
 // through its control service (#819): the request is taken at once, held
 // inside m17-gateway while M17 is busy, then made without a restart, and
-// the config (the startup link) stays as it is. There, M17-EUR never answers
-// a link: m17-gateway stays linking to it.
+// saved as the startup link. There, M17-EUR never answers a link:
+// m17-gateway stays linking to it; and M17-DEMO B is refused (#847), which
+// leaves the hotspot not linked.
 import type { M17GatewayLink, Snapshot } from '../feed.ts'
 import { checkLines } from '../settings/hostfiles/own.ts'
 import { demoOwnM17 } from './config.ts'
@@ -65,6 +67,11 @@ export const DEMO_M17_LIVE_MS = 1500
  * panel's *Still linking* can be seen (#819). */
 export const DEMO_M17_SILENT = 'M17-EUR'
 
+/** On the live hotspot, the target the reflector refuses (#847): a module
+ * the demo's own reflector doesn't have, so m17-gateway drops the link it
+ * had and ends up not linked. */
+export const DEMO_M17_REFUSED = { reflector: M17_REFLECTOR, module: 'B' } as const
+
 interface Change {
   /** What the config links to now; `null` once unlinked. */
   link: { reflector: string; module: string } | null
@@ -73,6 +80,8 @@ interface Change {
   ready: number
   /** Made live (no restart). */
   live?: boolean
+  /** The reflector refuses it (#847), and the link that was up before. */
+  refused?: { previous?: { reflector: string; module: string } }
 }
 let change: Change | undefined
 /** The startup link a live change saved, at once (#819). */
@@ -94,9 +103,10 @@ function reported(c: Change, now: number): M17GatewayLink | undefined {
     // m17-gateway keeps running: unlinked stays reported, a new link goes
     // `remote` then `established` (gx1400/m17#2's link messages).
     if (c.link === null) return { action: 'unlinked', reason: 'remote', since: iso(c.saved) }
-    return now < c.ready
-      ? { action: 'linking', reason: 'remote', ...c.link, since: iso(c.saved) }
-      : { action: 'linking', reason: 'established', ...c.link, since: iso(c.ready) }
+    if (now < c.ready) return { action: 'linking', reason: 'remote', ...c.link, since: iso(c.saved) }
+    // Refused (#847): the hotspot reports the link that was up before.
+    if (c.refused) return { action: 'failed', reason: 'rejected', ...c.link, since: iso(c.ready), ...c.refused }
+    return { action: 'linking', reason: 'established', ...c.link, since: iso(c.ready) }
   }
   if (c.link === null) {
     // Restarted with no reflector, it has no link to report.
@@ -114,8 +124,13 @@ export function withDemoM17Link(s: Snapshot, now: number): Snapshot {
     const link = reported(change, now)
     return link ? { ...rest, m17_gateway: link } : rest
   }
+  // Opens refused (#847): a relink from the scenario's link to a module the
+  // reflector doesn't have, with the scenario's link to go back to.
   if (variant === 'failed' && s.m17_gateway) {
-    return { ...s, m17_gateway: { ...s.m17_gateway, action: 'failed', reason: 'rejected' } }
+    return {
+      ...s,
+      m17_gateway: { ...s.m17_gateway, action: 'failed', reason: 'rejected', module: DEMO_M17_REFUSED.module, previous: { reflector: M17_REFLECTOR, module: M17_MODULE } },
+    }
   }
   return s
 }
@@ -277,7 +292,18 @@ export function demoM17Live(
     if (held instanceof Response) return
     const at = now()
     const silent = plan.link?.reflector === DEMO_M17_SILENT
-    change = { link: plan.link, saved: at, ready: silent ? Infinity : at + DEMO_M17_LIVE_MS, live: true }
+    const refuses = plan.link?.reflector === DEMO_M17_REFUSED.reflector && plan.link.module === DEMO_M17_REFUSED.module
+    // The way back is the link that is up as the change is made, or the one
+    // an earlier refusal already offered (the hotspot keeps it, `feed/m17.rs`).
+    const up = withDemoM17Link(m17SnapshotAt(at), at).m17_gateway
+    const previous = up?.action === 'linking' && up.reason === 'established' && up.reflector && up.module ? { reflector: up.reflector, module: up.module } : up?.previous
+    change = {
+      link: plan.link,
+      saved: at,
+      ready: silent ? Infinity : at + DEMO_M17_LIVE_MS,
+      live: true,
+      ...(refuses && { refused: previous ? { previous } : {} }),
+    }
   })
   const what = plan.link ? `link to ${plan.link.reflector} ${plan.link.module}, live when idle` : 'unlink, live when idle'
   return json({ mode: 'm17', action: plan.link ? 'link' : 'unlink', how: 'live', sent: [what], kept: true }, 202)
