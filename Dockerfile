@@ -33,7 +33,7 @@ RUN npm run build
 
 # --- ferrospot (Rust), cross-compiled -------------------------------------
 # Tools for the build host, before TARGETPLATFORM, so all platforms share them.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS rust-tools
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS rust-tools
 COPY --from=xx / /
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang lld \
@@ -81,7 +81,7 @@ RUN set -e; \
 # cargo-about, pinned by version and checksum (the release binaries for both
 # build hosts; the one for this host is used), lists the crates in the
 # binaries with their licence texts (about.toml). Runs beside the compile.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS notices
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS notices
 ARG CARGO_ABOUT_VERSION=0.9.3
 ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
     https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/about/
