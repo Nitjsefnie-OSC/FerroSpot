@@ -14,6 +14,17 @@ const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22a', 'wcag22aa']
 const URL = `${TARGETS.sim}/settings/hostfiles`
 
 async function axeClean(page: Page, within = '.cfg-content') {
+  // Let the review sheet finish fading and sliding in: axe measures contrast
+  // on what is painted now, and a button partway through its fade fails
+  // (#900). Endless animations (the on-air pulse) are left running.
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  )
   const { violations } = await new AxeBuilder({ page })
     .options({ rules: { 'target-size': { enabled: true } } })
     .withTags(WCAG)
