@@ -635,8 +635,9 @@ measurements (LCP, time to interactive, bytes, frame gaps, heap, axe findings).
   set) the time budgets are 10 % higher (`BUDGETS.ciTimeAllowance`), and a
   median over a time budget loads as many again and is checked on the median
   of all the loads, so a real regression fails twice. The test reports the
-  budgets it used and, after a retry, the first median (`LCP, first
-  median`). The device budgets, bytes and the Pi's budgets
+  budgets it used and, after a retry, which budgets the first median
+  missed and its values (`retry`). `CI` counts as set unless it is empty,
+  `0` or `false`. The device budgets, bytes and the Pi's budgets
   (`docs/resource-budgets.toml`) get no allowance; locally the device values
   apply.
 - **Bytes on the wire** are what the phone receives: the image serves the web

@@ -7,7 +7,9 @@ import {
   maxFrameGap,
   median,
   medianLoad,
+  onCi,
   paintedLcp,
+  retryNote,
   sampleWithRetry,
   timeBudgets,
   timeMisses,
@@ -195,5 +197,27 @@ describe('the CI allowance and the retry of a miss (#908)', () => {
     // A real regression misses both times.
     const slow = await sampleWithRetry(async () => at(3000), (m) => timeMisses(m, load))
     expect([slow.retried, timeMisses(slow.final, load)]).toEqual([true, ['lcp']])
+  })
+})
+
+describe('what a run reports about CI and a retry (#908 follow-up)', () => {
+  const b = { lcpMs: 2500, interactiveMs: 3500, longTaskMs: 200 }
+
+  it('treats CI as set only for a value other than empty, 0 or false', () => {
+    for (const v of ['true', '1', 'yes', 'TRUE']) expect(onCi(v)).toBe(true)
+    for (const v of [undefined, '', ' ', '0', 'false', 'False']) expect(onCi(v)).toBe(false)
+  })
+
+  it('names the missed budgets and the first median of each measured check', () => {
+    expect(retryNote({ lcp: 2600.4, tti: 3600, longest: 120, total: 1 }, b)).toBe(
+      'missed lcp, interactive; first medians: LCP 2600 ms, interactive 3600 ms, longest task 120 ms',
+    )
+    expect(retryNote({ lcp: 100, tti: undefined, longest: 250, total: 1 }, b)).toBe(
+      'missed interactive, longest; first medians: LCP 100 ms, interactive never, longest task 250 ms',
+    )
+    // The i18n check measures no interactive time: left out.
+    expect(retryNote({ lcp: 2600, tti: 0, longest: 210, total: 0 }, b, ['lcp', 'longest'])).toBe(
+      'missed lcp, longest; first medians: LCP 2600 ms, longest task 210 ms',
+    )
   })
 })
