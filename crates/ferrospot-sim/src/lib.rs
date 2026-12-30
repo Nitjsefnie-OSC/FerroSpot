@@ -14,3 +14,4 @@ pub mod modem;
 pub mod publish;
 pub mod scenario;
 pub mod schema;
+pub mod scrub;
