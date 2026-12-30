@@ -222,6 +222,11 @@ reflector = "M17-M17"
 module = "C"
 ```
 
+Linking from **Networks → M17** saves the reflector and module here too, so
+the hotspot comes back to it after a restart, but only once the reflector
+has accepted the link. A refused link, or one that never answers, leaves
+this setting as it was (#930).
+
 A name that isn't in the list is refused when you save (#742): m17-gateway
 can't start with it. If a list update later drops the reflector you're set
 to, the status page warns about it and M17 stays off (log line `reflector

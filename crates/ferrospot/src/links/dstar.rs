@@ -121,7 +121,10 @@ impl Provider for Dstar {
                 let startup = target(ctx, request.target.as_deref().unwrap_or(""))?;
                 let toml = ferrospot_config::with_startup(ctx.config_text, "dstar", &startup)
                     .ok_or_else(Refusal::settings_file)?;
-                return Ok(Plan::Config { toml });
+                return Ok(Plan::Config {
+                    toml,
+                    restore: None,
+                });
             }
         };
         let password = std::fs::read_to_string(ctx.paths.dstar_remote_pass())

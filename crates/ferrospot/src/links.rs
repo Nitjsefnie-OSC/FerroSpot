@@ -58,6 +58,7 @@ mod dstar;
 mod m17;
 pub mod m17_probe;
 pub mod profile;
+pub mod settle;
 mod ysf;
 
 pub use dmr::{PARROT_ID, parrot_routes};
@@ -190,17 +191,20 @@ pub enum Plan {
         then: Option<Then>,
     },
     /// Apply this config text once no call it would interrupt is on air.
-    Config { toml: String },
+    /// `restore` (M17, #930): the startup link to put back if the link
+    /// isn't established after the restart.
+    Config { toml: String, restore: Option<Save> },
     /// Run `call` on a blocking thread, for a gateway with its own control
     /// protocol (D-Star's remote control over UDP). `what` names the change
     /// for the audit line and the answer; `call` returns what to run on the
     /// feed afterwards (the new link state), or why not. `keep`, once the
-    /// call went through, is saved as the startup link without restarting
-    /// the gateway (M17, #819: [`crate::apply::apply_m17_live_link`]).
+    /// call went through and m17-gateway reports the change made (#930), is
+    /// saved as the startup link without restarting the gateway (M17, #819:
+    /// [`crate::apply::apply_m17_live_link`]).
     Call {
         what: String,
         call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
-        keep: Option<Keep>,
+        keep: Option<Save>,
     },
 }
 
@@ -208,6 +212,13 @@ pub enum Plan {
 /// text on disk (`None`: it can't be changed). Run under `apply_lock`, so a
 /// config saved since the request was planned isn't overwritten.
 pub type Keep = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// An M17 startup-link save that waits for m17-gateway's report (#930):
+/// `keep` makes the config, and `wanted` is the link change it waits for.
+pub struct Save {
+    pub keep: Keep,
+    pub wanted: settle::Wanted,
+}
 
 /// A refused request: the status and a plain-language sentence with a next
 /// step.
@@ -468,7 +479,7 @@ pub(crate) async fn run(
     if request.preview {
         // Before anything is sent: a preview never changes the hotspot.
         return match plan {
-            Plan::Config { toml } => crate::app::preview_body(state, Bytes::from(toml)).await,
+            Plan::Config { toml, .. } => crate::app::preview_body(state, Bytes::from(toml)).await,
             Plan::Command { .. } | Plan::Call { .. } => refuse(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "This change takes effect at once, with no restart, so there is nothing to preview. Send it without the preview to make it.",
@@ -512,7 +523,7 @@ pub(crate) async fn run(
         Plan::Call { what, call, keep } => {
             run_call(state, provider, request, what, call, keep).await
         }
-        Plan::Config { toml } => {
+        Plan::Config { toml, restore } => {
             let audit = format!(
                 "link control: {} {:?} target={:?}: config change when idle",
                 provider.mode(),
@@ -520,7 +531,16 @@ pub(crate) async fn run(
                 request.target.as_deref().unwrap_or("")
             );
             tracing::info!(target: "ferrospot::audit", "{audit}");
-            crate::app::apply_body(state, Bytes::from(toml), true).await
+            let before = restore.as_ref().and_then(|_| state.feed.m17_link());
+            let response = crate::app::apply_body(state, Bytes::from(toml), true).await;
+            if let Some(restore) = restore
+                && response.status().is_success()
+            {
+                let seq = state.m17_saves.next();
+                let st = Arc::clone(state);
+                tokio::spawn(async move { restore_unless_made(&st, restore, before, seq).await });
+            }
+            response
         }
     }
 }
@@ -563,8 +583,10 @@ pub(super) async fn run_call(
     request: &LinkRequest,
     what: String,
     call: Box<dyn FnOnce() -> Result<Then, Refusal> + Send>,
-    keep: Option<Keep>,
+    keep: Option<Save>,
 ) -> Response {
+    // m17-gateway's report from before the change isn't its outcome.
+    let before = keep.as_ref().and_then(|_| state.feed.m17_link());
     let done = tokio::task::spawn_blocking(call)
         .await
         .unwrap_or_else(|_| Err(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, CALL_FAILED)));
@@ -586,18 +608,64 @@ pub(super) async fn run_call(
         "how": How::Live,
         "sent": [what],
     });
-    if let Some(keep) = keep {
-        answer["kept"] = json!(kept(&keep_link(state, keep).await));
+    if let Some(save) = keep {
+        // Saved once m17-gateway reports the change made (#930), whether or
+        // not this request is still open then.
+        answer["kept"] = json!("pending");
+        let seq = state.m17_saves.next();
+        let st = Arc::clone(state);
+        tokio::spawn(async move { save_once_made(&st, save, before, seq).await });
     }
     (StatusCode::ACCEPTED, Json(answer)).into_response()
+}
+
+/// Save a live M17 change as the startup link once m17-gateway reports it
+/// made (#930); a refused, replaced or unanswered one saves nothing.
+async fn save_once_made(
+    state: &Arc<State>,
+    save: Save,
+    before: Option<crate::feed::M17GatewayLink>,
+    seq: u64,
+) {
+    match settle::wait(state, &save.wanted, before.as_ref(), seq).await {
+        settle::Ended::Done => log_saved(&keep_link(state, save.keep).await),
+        ended => tracing::info!(
+            "link control: the M17 change isn't saved as the startup link ({ended:?}), so it stays as it was"
+        ),
+    }
+}
+
+/// On the restart path the link is saved first (m17-gateway starts with
+/// it): put the earlier startup link back when it is refused or never
+/// established (#930), unless the settings have moved on since.
+async fn restore_unless_made(
+    state: &Arc<State>,
+    restore: Save,
+    before: Option<crate::feed::M17GatewayLink>,
+    seq: u64,
+) {
+    let ended = settle::wait(state, &restore.wanted, before.as_ref(), seq).await;
+    if !matches!(ended, settle::Ended::Refused | settle::Ended::TimedOut) {
+        return;
+    }
+    if saved_text(&state.paths, &restore.keep).is_err() {
+        tracing::info!(
+            "link control: the M17 link wasn't established ({ended:?}); the settings changed since, so they stay"
+        );
+        return;
+    }
+    tracing::info!(
+        "link control: the M17 link wasn't established ({ended:?}): putting the startup link back"
+    );
+    log_saved(&keep_link(state, restore.keep).await);
 }
 
 /// Save a live change as the startup link (#819), under the same locks as
 /// any apply. A save that restarts a service (a file that differs in more
 /// than the link) first waits until no call it would cut off is on air, as
 /// an apply "when idle" does (#179); still busy after that wait, nothing is
-/// saved. The live change stands either way, so a failure is reported
-/// (`kept: false`) rather than refused.
+/// saved. The live change stands either way, so a failure is logged rather
+/// than refused.
 async fn keep_link(state: &Arc<State>, keep: Keep) -> Result<crate::apply::Report, String> {
     let restarts = {
         let _guard = state.apply_lock.lock().await;
@@ -678,16 +746,14 @@ async fn wait_to_restart(state: &Arc<State>, restarts: &[&'static str]) -> Resul
     }
 }
 
-/// Whether the startup link was saved; logs why not, and the restarts.
-fn kept(saved: &Result<crate::apply::Report, String>) -> bool {
+/// Log whether the startup link was saved, why not, and the restarts.
+fn log_saved(saved: &Result<crate::apply::Report, String>) {
     match saved {
         Ok(report) => {
             tracing::info!(restarted = ?report.restarted, restart_errors = ?report.restart_errors, "link control: saved the startup link");
-            true
         }
         Err(e) => {
-            tracing::warn!("link control: the live link wasn't saved as the startup link: {e}");
-            false
+            tracing::warn!("link control: the startup link wasn't saved: {e}");
         }
     }
 }
