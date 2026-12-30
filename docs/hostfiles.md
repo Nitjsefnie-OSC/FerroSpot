@@ -476,6 +476,11 @@ one, but names only `BrandMeister` slots: with the download off and a
 TGIF-only hotspot, nothing is named.
 A call is named only by the message that starts it: calls already listed
 are not renamed when the list or the config changes.
+The talkgroup selected by [link control](architecture.md#link-control) is
+named by the same rule, in the link state's `dmr_selected_tg_names` (#245).
+That is current state, so it follows the config and the list: a config
+apply that adds another network on the slot takes the name away at once,
+and a list that arrives after the selection names it.
 The names are held in memory only while a slot qualifies: 24 bytes plus
 the name per talkgroup, under 100 KB for the 1,852 names of 2026.
 

@@ -322,3 +322,85 @@ async fn the_follower_follows_the_config_and_ends_with_its_channel() {
         .expect("the task ends")
         .unwrap();
 }
+
+/// The talkgroup link control selected, as the link state names it.
+fn selected(feed: &Feed) -> std::collections::BTreeMap<u8, String> {
+    feed.snapshot().dmr_selected_tg_names
+}
+
+async fn until_selected(feed: &Feed, want: &[(u8, &str)]) {
+    let want: std::collections::BTreeMap<u8, String> =
+        want.iter().map(|&(s, n)| (s, n.to_owned())).collect();
+    for _ in 0..300 {
+        if selected(feed) == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {want:?}, have {:?}", selected(feed));
+}
+
+/// #245: the selected talkgroup's name follows the config and the list,
+/// not only the selection.
+#[tokio::test]
+async fn the_selected_talkgroups_name_follows_the_config_and_the_list() {
+    let bm = named(&[(BM, true, BOTH)]);
+    let mut rig = Rig::start("selected", bm.clone());
+    // Selected before the list arrives (first start): named once it does.
+    rig.feed.set_dmr_selected(2, Some(91));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(selected(&rig.feed), [].into());
+    rig.write(r#"{"91": "World-wide"}"#);
+    until_selected(&rig.feed, &[(2, "World-wide")]).await;
+
+    // A config apply that adds another network on the slot: no name, and a
+    // `link` event that says so.
+    let mut rx = rig.feed.hub().subscribe();
+    let shared = named(&[(BM, true, BOTH), (TGIF, true, "pass_all_tg = [2]")]);
+    rig.tx.send_replace(Some(source(shared)));
+    until_selected(&rig.feed, &[]).await;
+    let event = rx.try_recv().unwrap();
+    assert_eq!(event.kind, crate::stream::Kind::Link);
+    let data: serde_json::Value = serde_json::from_str(&event.data).unwrap();
+    assert_eq!(data["dmr_selected_tg_names"], serde_json::json!({}));
+    assert_eq!(data["dmr_selected_tg"], serde_json::json!({"2": 91}));
+    rig.tx.send_replace(Some(source(bm)));
+    until_selected(&rig.feed, &[(2, "World-wide")]).await;
+    assert_eq!(rig.name().as_deref(), Some("World-wide"));
+}
+
+/// A BrandMeister-only hotspot whose rules renumber group calls (the
+/// fixture's `tg_dyn_rewrite`, a `tg_rewrite`): the renumbered talkgroups
+/// get no name, on a call or in the link state.
+#[test]
+fn renumbered_talkgroups_get_no_name_on_a_bm_only_hotspot() {
+    let names = Names::new(vec![
+        (9, "Local".to_owned()),
+        (3100, "USA Nationwide".to_owned()),
+    ]);
+    let dynamic =
+        "pass_all_tg = [1]\ntg_dyn_rewrite = [[2, 5000090, 5004000, 5005000, 9, 999910, 9990]]";
+    let rewrite = "pass_all_tg = [1, 2]\ntg_rewrite = [[2, 9, 2, 3100, 1]]";
+    for (rule, tg9, selected_3100) in [
+        (dynamic, None, Some("USA Nationwide")),
+        (rewrite, None, None),
+    ] {
+        let feed = Feed::default();
+        let naming = Naming {
+            slots: named(&[(BM, true, rule)]),
+            names: names.clone(),
+        };
+        feed.set_talkgroups(Some(Arc::new(naming)));
+        feed.apply("mmdvm-host", dmr_start(2, 9, "yes").as_bytes(), "now");
+        assert_eq!(
+            feed.snapshot().last_heard[0].to_name.as_deref(),
+            tg9,
+            "{rule}"
+        );
+        feed.set_dmr_selected(2, Some(3100));
+        let want = selected_3100.map(|n| (2, n.to_owned()));
+        assert_eq!(selected(&feed), want.into_iter().collect(), "{rule}");
+        feed.set_dmr_selected(2, Some(9));
+        assert_eq!(selected(&feed), [].into(), "{rule}");
+    }
+}

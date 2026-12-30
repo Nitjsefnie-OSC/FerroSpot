@@ -128,7 +128,14 @@ impl Naming {
     #[must_use]
     pub fn name(&self, slot: Option<u8>, to: &str) -> Option<&str> {
         let talkgroup: u32 = to.strip_prefix("TG ")?.parse().ok()?;
-        let on = self.slots.iter().find(|s| Some(s.slot) == slot)?;
+        self.talkgroup(slot?, talkgroup)
+    }
+
+    /// The name of `talkgroup` on DMR slot `slot`, by the same rule as a
+    /// call's (#245: the talkgroup link control selected there).
+    #[must_use]
+    pub fn talkgroup(&self, slot: u8, talkgroup: u32) -> Option<&str> {
+        let on = self.slots.iter().find(|s| s.slot == slot)?;
         if on.except.contains(&talkgroup) {
             return None;
         }

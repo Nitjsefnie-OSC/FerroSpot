@@ -97,6 +97,70 @@ fn feed_changes_become_typed_events() {
     assert_eq!(drain(&mut rx).len(), 0);
 }
 
+/// #245: the `link` event names the selected talkgroup by a call's rule
+/// (`talkgroups/names.rs`), and says so again whenever the naming changes.
+#[test]
+fn link_events_name_the_selected_talkgroup_and_follow_the_naming() {
+    use crate::talkgroups::names::{Names, Naming, Slot};
+    let naming = || {
+        Some(Arc::new(Naming {
+            slots: vec![Slot {
+                slot: 2,
+                except: vec![9],
+            }],
+            names: Names::new(vec![
+                (9, "Local".to_owned()),
+                (91, "World-wide".to_owned()),
+                (3100, "USA Nationwide".to_owned()),
+            ]),
+        }))
+    };
+    let names = |e: &(Kind, Value)| {
+        assert_eq!(e.0, Kind::Link, "{e:?}");
+        e.1["dmr_selected_tg_names"].clone()
+    };
+    let feed = Feed::default();
+    let mut rx = feed.hub().subscribe();
+    feed.set_talkgroups(naming());
+    assert_eq!(drain(&mut rx).len(), 0, "nothing selected: nothing to say");
+
+    feed.set_dmr_selected(2, Some(3100));
+    feed.set_dmr_selected(2, Some(3100));
+    feed.set_dmr_selected(1, Some(91)); // slot 1 isn't named
+    feed.set_dmr_selected(2, Some(9)); // stands for another talkgroup
+    feed.set_dmr_selected(2, Some(3100));
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 4, "{events:?}");
+    assert_eq!(events[0].1["dmr_selected_tg"], json!({"2": 3100}));
+    assert_eq!(names(&events[0]), json!({"2": "USA Nationwide"}));
+    assert_eq!(names(&events[1]), json!({"2": "USA Nationwide"}));
+    assert_eq!(names(&events[2]), json!({}));
+    assert_eq!(names(&events[3]), json!({"2": "USA Nationwide"}));
+
+    // A config apply (or a list) that takes the names away: `{}` at once,
+    // and the selection stays. Then they come back.
+    feed.set_talkgroups(None);
+    feed.set_talkgroups(None);
+    feed.set_talkgroups(naming());
+    feed.set_talkgroups(naming());
+    let events = drain(&mut rx);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(names(&events[0]), json!({}));
+    assert_eq!(events[0].1["dmr_selected_tg"], json!({"1": 91, "2": 3100}));
+    assert_eq!(names(&events[1]), json!({"2": "USA Nationwide"}));
+    let status = serde_json::to_value(feed.snapshot()).unwrap();
+    assert_eq!(
+        status["dmr_selected_tg_names"],
+        json!({"2": "USA Nationwide"})
+    );
+
+    feed.set_dmr_selected(2, None);
+    let events = drain(&mut rx);
+    assert_eq!(names(&events[0]), json!({}));
+    let status = serde_json::to_value(feed.snapshot()).unwrap();
+    assert!(status.get("dmr_selected_tg_names").is_none(), "{status}");
+}
+
 /// m17-gateway's messages (#275), as v0.11.7 publishes them
 /// (<https://github.com/jancona/m17/blob/v0.11.7/mqttstatus/messages.go>).
 const M17_MODEM: &[u8] = br#"{"Modem":{"timestamp":"2026-12-19T10:00:00.000Z","open":true,"description":"SX1255","modes":["M17"],"connection":"spi"}}"#;

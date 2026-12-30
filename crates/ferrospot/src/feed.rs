@@ -227,6 +227,12 @@ pub struct Snapshot {
     /// `DynTG`, only on a slot with a `TGDynRewrite` rule).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub dmr_selected_tg: BTreeMap<u8, u32>,
+    /// DMR slot → the name of the talkgroup in `dmr_selected_tg` (#245), by
+    /// the rule a call's `to_name` follows (`talkgroups/names.rs`), only for
+    /// the slots that have one. Kept in step with the naming of the moment:
+    /// the link state is current state, not a past event.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dmr_selected_tg_names: BTreeMap<u8, String>,
     /// Frequencies and duplex, from the applied config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radio: Option<Radio>,
@@ -326,6 +332,22 @@ impl Snapshot {
     #[cfg(test)]
     pub fn apply(&mut self, service: &str, payload: &[u8], now: &str) -> bool {
         self.apply_with(service, payload, now, None)
+    }
+
+    /// Re-derive `dmr_selected_tg_names` from `dmr_selected_tg` and
+    /// `naming` (#245). Returns whether it changed.
+    fn name_selected(&mut self, naming: Option<&Naming>) -> bool {
+        let names: BTreeMap<u8, String> = naming.map_or_else(BTreeMap::new, |naming| {
+            self.dmr_selected_tg
+                .iter()
+                .filter_map(|(&slot, &tg)| Some((slot, sanitize_str(naming.talkgroup(slot, tg)?))))
+                .collect()
+        });
+        if names == self.dmr_selected_tg_names {
+            return false;
+        }
+        self.dmr_selected_tg_names = names;
+        true
     }
 
     /// [`Snapshot::apply`], naming callers from the DMR ID database `ids`.
@@ -799,11 +821,14 @@ impl Feed {
     }
 
     /// Name the talkgroups of the DMR group calls that start from now on
-    /// with `naming`; `None` leaves them their number alone (#425).
+    /// with `naming`; `None` leaves them their number alone (#425). The
+    /// selected talkgroups' names are re-derived at once (#245).
     pub fn set_talkgroups(&self, naming: Option<Arc<Naming>>) {
+        let now = naming.clone();
         if let Ok(mut slot) = self.talkgroups.write() {
             *slot = naming;
         } // coverage: ignore the else side needs a poisoned lock, and nothing panics while holding it
+        self.update(|s| s.name_selected(now.as_deref()));
     }
 
     fn talkgroups(&self) -> Option<Arc<Naming>> {
@@ -937,13 +962,15 @@ impl Feed {
     /// cleared), so the `link` event shows it (#241). `DMRGateway` doesn't
     /// report its dynamic talkgroup itself.
     pub fn set_dmr_selected(&self, slot: u8, tg: Option<u32>) {
+        let naming = self.talkgroups();
         self.update(|s| {
             let before = s.dmr_selected_tg.get(&slot).copied();
             match tg {
                 Some(tg) => s.dmr_selected_tg.insert(slot, tg),
                 None => s.dmr_selected_tg.remove(&slot),
             };
-            before != tg
+            let renamed = s.name_selected(naming.as_deref());
+            before != tg || renamed
         });
     }
 
