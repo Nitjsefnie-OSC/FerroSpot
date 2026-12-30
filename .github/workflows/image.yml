@@ -119,18 +119,11 @@ jobs:
       # checkout above fetched. upstream-refs.sh has already refused a tag
       # that isn't vX.Y.Z or vX.Y.Z-rc.N of Cargo.toml's version. Any other
       # run prints what a candidate tagged on this commit would publish, so a
-      # pull request exercises the same script; it creates nothing.
+      # pull request exercises the same script; it creates nothing, and a
+      # failure there only warns, so `:main` keeps publishing.
       - name: Release tags, or a dry run of the next candidate
         id: release
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            node scripts/release.mjs tags "$GITHUB_REF_NAME" --image "$IMAGE" > release-tags.txt
-            cat release-tags.txt
-            echo "tags=$(tr '\n' ' ' < release-tags.txt)" >> "$GITHUB_OUTPUT"
-          else
-            node scripts/release.mjs dry-run --image "$IMAGE" --repo "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: scripts/release-step.sh prepare
       - name: Fetch and verify host-file snapshot (decision 12)
         id: hostfiles
         env:
@@ -618,9 +611,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DIGEST: ${{ needs.publish.outputs.digest }}
+          RELEASE_TAGS: ${{ needs.prepare.outputs.release_tags }}
         run: |
           set -euo pipefail
           tag=$GITHUB_REF_NAME
+          # Only a release that got `:latest` becomes GitHub's latest release,
+          # so a fix on an older line doesn't move /releases/latest backwards.
+          latest=$(scripts/release-step.sh latest-flag "$RELEASE_TAGS")
           node scripts/release.mjs notes "$tag" --image "$IMAGE" --digest "$DIGEST" \
             --repo "$GITHUB_REPOSITORY" > release-notes.md
           cat release-notes.md >> "$GITHUB_STEP_SUMMARY"
@@ -632,5 +629,5 @@ jobs:
           *-rc.*) kind=--prerelease ;;
           *) kind=--draft ;;
           esac
-          gh release create "$tag" --verify-tag "$kind" \
+          gh release create "$tag" --verify-tag "$kind" "$latest" \
             --title "FerroSpot ${tag#v}" --notes-file release-notes.md
