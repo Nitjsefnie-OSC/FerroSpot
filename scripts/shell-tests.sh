@@ -1956,6 +1956,26 @@ if git -C "$root" submodule status >/dev/null 2>&1 && [ -n "$(git -C "$root" sub
 	expect "MMDVMHost ref" has "$out" "MMDVMHOST_REF="
 fi
 
+# --- scripts/upgrade-check.sh (#147) ----------------------------------------
+# The upgrade itself needs two real images (run by hand before a release,
+# docs/rig-tests/v0.1-soak.md); these check its arguments and that it starts
+# nothing when an image is missing.
+begin "upgrade-check: usage"
+run sh "$root/scripts/upgrade-check.sh"
+expect "no images exits 2" status_is 2
+expect "prints usage" has "$out" "Usage:"
+run sh "$root/scripts/upgrade-check.sh" old:1 new:1 not-a-port
+expect "a bad port exits 2" status_is 2
+
+begin "upgrade-check: a missing image stops before any container"
+stub podman 'echo "podman $*" >>"'"$sb"'/calls"
+[ "$1 $2 $3" = "image inspect new:1" ] && exit 125
+exit 0'
+run env ENGINE=podman sh "$root/scripts/upgrade-check.sh" old:1 new:1
+expect "exits 2" status_is 2
+expect "names the image" has "$out" "image new:1 is not here; pull or load it first"
+expect "runs no container" lacks "$sb/calls" "podman run"
+
 # --- scripts/screenshots.sh ---------------------------------------------
 # Stub `docker` and `podman` log one line per call to $sb/bin/engine.log:
 # "<engine> [arg]..." (newlines in an argument turned into spaces). The
