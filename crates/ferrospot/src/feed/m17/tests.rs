@@ -521,3 +521,162 @@ async fn an_m17_call_keeps_m17_busy_until_the_hang_time_has_passed() {
     tokio::time::advance(hang + std::time::Duration::from_millis(10)).await;
     assert!(feed.busy_modes(hang).is_empty());
 }
+
+/// m17-gateway's `link` message for `target` (`"M17-AAA C"`, or `""`).
+fn said(action: &str, reason: &str, target: &str) -> Value {
+    let mut l = json!({"timestamp": "t", "action": action, "reason": reason, "protocol": "m17"});
+    if let Some((r, m)) = target.split_once(' ') {
+        l["reflector"] = json!(r);
+        l["module"] = json!(m);
+    }
+    json!({ "link": l })
+}
+
+fn target(reflector: &str, module: &str) -> M17Target {
+    M17Target {
+        reflector: reflector.into(),
+        module: module.into(),
+    }
+}
+
+/// The link state's `previous` after the messages, in order.
+fn previous_after(s: &mut Snapshot, msgs: &[Value]) -> Option<M17Target> {
+    for m in msgs {
+        apply(s, m);
+    }
+    s.m17_gateway.clone().unwrap().previous
+}
+
+#[test]
+fn a_refused_relink_carries_the_link_that_was_up() {
+    // #819 on rig-cm4: A up, a live relink to B, B refuses.
+    let mut s = Snapshot::default();
+    let up = [
+        said("linking", "startup", "M17-AAA A"),
+        said("linking", "established", "M17-AAA A"),
+    ];
+    let relink = [
+        said("unlinked", "remote", "M17-AAA A"),
+        said("linking", "remote", "M17-AAA B"),
+        said("failed", "rejected", "M17-AAA B"),
+    ];
+    assert_eq!(
+        previous_after(&mut s, &up),
+        None,
+        "only a refusal carries it"
+    );
+    assert_eq!(
+        previous_after(&mut s, &relink),
+        Some(target("M17-AAA", "A"))
+    );
+    let json = serde_json::to_value(s.m17_gateway.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        json["previous"],
+        json!({"reflector": "M17-AAA", "module": "A"})
+    );
+    assert_eq!(
+        (json["action"].clone(), json["reason"].clone()),
+        (json!("failed"), json!("rejected"))
+    );
+    assert_eq!(
+        json["reflector"],
+        json!("M17-AAA"),
+        "the requested target stays"
+    );
+    // Relink to A: the later link clears it, and then A is the way back.
+    let back = [
+        said("unlinked", "remote", "M17-AAA B"),
+        said("linking", "remote", "M17-AAA A"),
+        said("linking", "established", "M17-AAA A"),
+    ];
+    assert_eq!(previous_after(&mut s, &back), None);
+    assert!(
+        serde_json::to_value(&s).unwrap()["m17_gateway"]
+            .get("previous")
+            .is_none()
+    );
+    // Over the restart path: m17-gateway stops with A, starts on B.
+    let restart = [
+        said("unlinked", "shutdown", "M17-AAA A"),
+        said("linking", "startup", "M17-BBB C"),
+        said("failed", "rejected", "M17-BBB C"),
+    ];
+    assert_eq!(
+        previous_after(&mut s, &restart),
+        Some(target("M17-AAA", "A"))
+    );
+    // A timeout is no refusal: nothing to offer.
+    assert_eq!(
+        previous_after(&mut s, &[said("failed", "timer", "M17-BBB C")]),
+        None
+    );
+}
+
+#[test]
+fn a_refusal_from_unlinked_carries_no_previous_link() {
+    let mut s = Snapshot::default();
+    let from_rf_only = [
+        said("unlinked", "startup", ""),
+        said("linking", "remote", "M17-AAA B"),
+        said("failed", "rejected", "M17-AAA B"),
+    ];
+    assert_eq!(previous_after(&mut s, &from_rf_only), None);
+    // Restarted with no reflector (the restart path's unlink) after A.
+    let ended = [
+        said("linking", "established", "M17-AAA A"),
+        said("unlinked", "shutdown", "M17-AAA A"),
+        said("unlinked", "startup", ""),
+        said("failed", "rejected", "M17-AAA B"),
+    ];
+    assert_eq!(previous_after(&mut s, &ended), None);
+}
+
+#[test]
+fn an_unlink_the_user_asked_for_ends_the_way_back_whichever_comes_first() {
+    for answer_first in [false, true] {
+        let mut s = Snapshot::default();
+        apply(&mut s, &said("linking", "established", "M17-AAA A"));
+        let unlinked = said("unlinked", "remote", "M17-AAA A");
+        if answer_first {
+            apply(&mut s, &unlinked);
+            s.m17_up.unlinking();
+        } else {
+            s.m17_up.unlinking();
+            apply(&mut s, &unlinked);
+        }
+        let later = [
+            said("linking", "remote", "M17-AAA B"),
+            said("failed", "rejected", "M17-AAA B"),
+        ];
+        assert_eq!(
+            previous_after(&mut s, &later),
+            None,
+            "answer first: {answer_first}"
+        );
+        // A relink after the next link is up offers that one again.
+        let again = [
+            said("linking", "established", "M17-CCC D"),
+            said("unlinked", "remote", "M17-CCC D"),
+            said("failed", "rejected", "M17-AAA B"),
+        ];
+        assert_eq!(previous_after(&mut s, &again), Some(target("M17-CCC", "D")));
+    }
+}
+
+#[test]
+fn the_feed_records_an_unlink_request_without_a_change_to_send() {
+    let feed = Feed::default();
+    feed.apply(
+        GW,
+        &serde_json::to_vec(&said("linking", "established", "M17-AAA A")).unwrap(),
+        "t",
+    );
+    let mut rx = feed.subscribe();
+    feed.m17_unlinking();
+    assert!(rx.try_recv().is_err(), "nothing for open pages to redraw");
+    assert_eq!(feed.snapshot().m17_up, {
+        let mut up = M17Up::default();
+        up.unlinking();
+        up
+    });
+}

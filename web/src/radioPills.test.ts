@@ -244,10 +244,12 @@ describe('m17Pill (#275)', () => {
       values: ['M17-M17 C'],
       name: 'M17 Linking to M17-M17 C',
     })
+    // Refused (#847): the pill reads M17 · Link refused, a problem.
     const failed = m17Pill(m17({ m17_gateway: link('failed', 'rejected') }))!
-    expect(failed.status).toMatchObject({ tone: 'error', text: 'Link failed' })
+    expect(failed.status).toMatchObject({ tone: 'error', text: 'Link refused' })
     expect(failed.values).toEqual([])
-    expect(failed.name).toBe('M17 Link failed')
+    expect(failed.name).toBe('M17 Link refused')
+    expect(m17Pill(m17({ m17_gateway: link('failed', 'timer') }))!.status).toMatchObject({ tone: 'error', text: 'Link failed' })
     expect(m17Pill(m17({ m17_gateway: link('relinking') }))!.status.tone).toBe('warn')
   })
 

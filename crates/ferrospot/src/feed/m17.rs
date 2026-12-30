@@ -54,6 +54,36 @@ pub struct M17GatewayLink {
     pub module: Option<String>,
     /// Timestamp of the message.
     pub since: String,
+    /// On a refused link (`failed`, reason `rejected`, #847): the link that
+    /// was up before it, which m17-gateway dropped to try this one. `None`
+    /// when nothing was up, or the user had unlinked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<M17Target>,
+}
+
+/// A reflector and module, e.g. `M17-M17` `C`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct M17Target {
+    pub reflector: String,
+    pub module: String,
+}
+
+/// What the M17 feed remembers between link messages (#847): the last link
+/// m17-gateway reported established, until the user unlinks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct M17Up {
+    last: Option<M17Target>,
+    /// The user asked to unlink: the next `unlinked` ends `last` too.
+    unlinking: bool,
+}
+
+impl M17Up {
+    /// The user asked to unlink: ends the way back now, and again when
+    /// m17-gateway's `unlinked` arrives (it may come before or after).
+    pub fn unlinking(&mut self) {
+        self.last = None;
+        self.unlinking = true;
+    }
 }
 
 impl Snapshot {
@@ -118,12 +148,41 @@ impl Snapshot {
         let Some(action) = str_of(body, "action") else {
             return false;
         };
+        let reason = str_of(body, "reason");
+        let reflector = trimmed_str_of(body, "reflector").filter(|r| !r.is_empty());
+        let module = trimmed_str_of(body, "module").filter(|m| !m.is_empty());
+        let up = &mut self.m17_up;
+        let previous = match (action.as_str(), reason.as_deref()) {
+            ("linking", Some("established")) => {
+                up.unlinking = false;
+                up.last = reflector
+                    .clone()
+                    .zip(module.clone())
+                    .map(|(reflector, module)| M17Target { reflector, module });
+                None
+            }
+            // A relink drops the old link first, and a restart (the restart
+            // path) stops m17-gateway with it: both keep it as the way back.
+            // An unlink the user asked for, or a start with no reflector,
+            // ends it.
+            ("unlinked", why) => {
+                if std::mem::take(&mut up.unlinking)
+                    || why == Some("startup") && reflector.is_none()
+                {
+                    up.last = None;
+                }
+                None
+            }
+            ("failed", Some("rejected")) => up.last.clone(),
+            _ => None,
+        };
         let next = Some(M17GatewayLink {
             action,
-            reason: str_of(body, "reason"),
-            reflector: trimmed_str_of(body, "reflector").filter(|r| !r.is_empty()),
-            module: trimmed_str_of(body, "module").filter(|m| !m.is_empty()),
+            reason,
+            reflector,
+            module,
             since: ts.to_owned(),
+            previous,
         });
         if self.m17_gateway == next {
             return false;

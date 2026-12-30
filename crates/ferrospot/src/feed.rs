@@ -199,6 +199,9 @@ pub struct Snapshot {
     /// m17-gateway's reflector link (`feed/m17.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub m17_gateway: Option<M17GatewayLink>,
+    /// The link to offer back after a refused one (#847, `feed/m17.rs`).
+    #[serde(skip)]
+    pub m17_up: m17::M17Up,
     /// What MMDVM-Host reports about the modem (see `feed/station.rs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub modem: Option<ModemInfo>,
@@ -971,6 +974,15 @@ impl Feed {
             };
             let renamed = s.name_selected(naming.as_deref());
             before != tg || renamed
+        });
+    }
+
+    /// The user asked m17-gateway to unlink (#847): a link refused later
+    /// offers no way back to the one they ended.
+    pub fn m17_unlinking(&self) {
+        self.update(|s| {
+            s.m17_up.unlinking();
+            false
         });
     }
 

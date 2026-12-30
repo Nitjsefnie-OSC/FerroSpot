@@ -14,6 +14,8 @@ import { networkRows, type NetworkRow } from '../dashboard/tiles.ts'
 import { NETWORKS_FIELDS } from '../dashboard/fields.ts'
 import { t } from '../i18n/index.ts'
 import LinkControl from '../links/LinkControl.tsx'
+import { M17_DETAIL_ID, M17RefusedWhy } from '../links/M17Control.tsx'
+import { refused } from '../links/m17.ts'
 import type { Route } from '../routes.ts'
 import StatusChip from '../tiles/StatusChip.tsx'
 import '../links/links.css'
@@ -96,9 +98,15 @@ export default function Networks({ route }: { route: Route }) {
                   <dt>
                     <bdi>{r.label}</bdi>
                   </dt>
-                  <dd data-testid={`networks-row-${r.id}`}>
+                  <dd data-testid={`networks-row-${r.id}`} className={r.id === 'm17' ? 'networks-m17-state' : undefined}>
                     <StatusChip tone={r.status.tone} text={r.status.text} />
-                    {r.status.detail && <bdi className="detail">{r.status.detail}</bdi>}
+                    {r.status.detail && (
+                      <bdi className="detail" id={r.id === 'm17' ? M17_DETAIL_ID : undefined}>
+                        {r.status.detail}
+                      </bdi>
+                    )}
+                    {/* Why a reflector refuses (#847), where the link control is. */}
+                    {r.id === 'm17' && refused(s?.m17_gateway) && <M17RefusedWhy />}
                   </dd>
                 </div>
               ))}

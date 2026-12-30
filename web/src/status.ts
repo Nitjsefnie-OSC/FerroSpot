@@ -302,6 +302,15 @@ export function m17RowStatus(link: M17GatewayLink | undefined, gatewayUp: boolea
     case 'unlinked':
       return { tone: 'pending', text: t('dashboard.m17.idle'), detail: t('dashboard.m17.unlinked', { reason: link.reason ?? 'none' }) }
     case 'failed':
+      // Refused (#847): m17-gateway dropped the link it had to try this one,
+      // so say that the hotspot is now not linked.
+      if (link.reason === 'rejected') {
+        return {
+          tone: 'error',
+          text: t('dashboard.m17.refused'),
+          detail: t('dashboard.m17.refusedDetail', { target: reflector, was: link.previous ? 'linked' : 'none' }),
+        }
+      }
       return {
         tone: 'error',
         text: t('dashboard.m17.failed'),
