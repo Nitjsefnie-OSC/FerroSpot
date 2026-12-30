@@ -7,7 +7,7 @@
 // hotspot with one such rule would.
 import type { Snapshot } from '../feed.ts'
 import { demoKeyReport, demoYsfReturns, keepDemoYsf } from './config.ts'
-import { demoDstarChange, demoDstarLinks, demoDstarProvider, resetDemoDstarLinks } from './dstarLinks.ts'
+import { demoDstarChange, demoDstarKeep, demoDstarLinks, demoDstarProvider, resetDemoDstarLinks } from './dstarLinks.ts'
 import { demoM17Change, demoM17Provider } from './m17Links.ts'
 import { demoReflectors } from './reflectors.ts'
 import { snapshotAt } from './scenario.ts'
@@ -158,11 +158,12 @@ function ysfName(target: string, now: number): string | undefined {
   return room ? room[0] : refl?.[1]
 }
 
-/** The demo's answer to YSF's `{"action": "keep"}` (#610), or `undefined`
- * for any other request: the preview at once, the save after the moment a
- * hotspot takes to write its files and restart YSFGateway. */
+/** The demo's answer to YSF's and D-Star's `{"action": "keep"}` (#610), or
+ * `undefined` for any other request: the preview at once, the save after
+ * the moment a hotspot takes to write its files and restart the gateway. */
 export async function demoKeepResponse(method: string, path: string, now: number, body?: string): Promise<Response | undefined> {
-  if (method !== 'POST' || path !== '/api/v1/links/ysf') return undefined
+  const dstar = path === '/api/v1/links/dstar'
+  if (method !== 'POST' || (path !== '/api/v1/links/ysf' && !dstar)) return undefined
   let parsed: Body & { preview?: unknown }
   try {
     parsed = JSON.parse(body ?? '') as Body
@@ -170,6 +171,11 @@ export async function demoKeepResponse(method: string, path: string, now: number
     return undefined
   }
   if (parsed.action !== 'keep') return undefined
+  if (dstar) {
+    const preview = parsed.preview === true
+    if (!preview) await new Promise((r) => setTimeout(r, DEMO_LINK_DELAY_MS))
+    return demoDstarKeep(parsed.target, preview)
+  }
   const name = ysfName(typeof parsed.target === 'string' ? parsed.target.trim() : '', now)
   if (!name) return json({ error: "That isn't in the YSF reflector list. Choose a reflector from the list." }, 422)
   const restarts = ['ysfgateway']
