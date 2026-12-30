@@ -22,6 +22,8 @@ use crate::capture::{Event, Record};
 
 mod blank;
 
+pub use blank::offending_addresses;
+
 /// Callsign-shaped tokens that are public reference data, not stations: the
 /// `MMDVM_HS` hat firmware's author string.
 pub const STAYS: &[&str] = &["CA6JAU"];

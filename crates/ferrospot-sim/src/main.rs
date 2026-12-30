@@ -12,6 +12,7 @@ use ferrospot_sim::modem;
 use ferrospot_sim::publish::{self, Target};
 use ferrospot_sim::scenario::{self, Scenario, Variant};
 use ferrospot_sim::schema::Schema;
+use ferrospot_sim::scrub;
 use tracing_subscriber::EnvFilter;
 
 const MAX_START_DELAY_SECS: f64 = 86_400.0;
@@ -52,6 +53,71 @@ enum Cmd {
     },
     /// Act as an MMDVM modem, for running MMDVM-Host without hardware.
     Modem(modem::Options),
+    /// Write scrubbed copies of real-hardware captures, for fixtures.
+    Scrub(ScrubArgs),
+}
+
+#[derive(Debug, Args)]
+struct ScrubArgs {
+    /// Captures to scrub; they share one mapping, in this order.
+    #[arg(required = true)]
+    inputs: Vec<PathBuf>,
+    /// Directory for the scrubbed copies (same file names, never overwritten).
+    #[arg(long)]
+    out: PathBuf,
+    /// Our station's callsign: it becomes X1AA… and its DMR ID 9999900.
+    #[arg(long)]
+    own: Option<String>,
+    /// Keep this callsign as is: only with the operator's written consent (#147).
+    #[arg(long = "keep")]
+    keep: Vec<String>,
+    /// Print the mapping to stderr, for checking (never commit it).
+    #[arg(long)]
+    print_map: bool,
+}
+
+/// Scrubs every input with one mapping and writes nothing unless all of
+/// them scrubbed clean.
+fn scrub(args: &ScrubArgs) -> anyhow::Result<()> {
+    let mut files = Vec::new();
+    for path in &args.inputs {
+        let name = path
+            .file_name()
+            .with_context(|| format!("{}: not a file", path.display()))?
+            .to_string_lossy()
+            .into_owned();
+        anyhow::ensure!(
+            files.iter().all(|(n, _)| *n != name),
+            "two inputs are named {name}"
+        );
+        files.push((name, read_capture(path)?));
+    }
+    let opts = scrub::Options {
+        own: args.own.clone(),
+        keep: args.keep.clone(),
+    };
+    let done = scrub::scrub(&files, &opts)?;
+    if done.not_mqtt > 0 {
+        eprintln!(
+            "warning: {} records aren't MQTT and were copied unchanged",
+            done.not_mqtt
+        );
+    }
+    if args.print_map {
+        for (real, pseudonym) in &done.map {
+            eprintln!("{real} -> {pseudonym}");
+        }
+    }
+    std::fs::create_dir_all(&args.out)
+        .with_context(|| format!("creating {}", args.out.display()))?;
+    for ((name, _), records) in files.iter().zip(&done.files) {
+        let path = args.out.join(name);
+        let file =
+            File::create_new(&path).with_context(|| format!("creating {}", path.display()))?;
+        capture::write(file, records)?;
+        eprintln!("{} records written to {}", records.len(), path.display());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Args)]
@@ -265,6 +331,7 @@ async fn dispatch(cmd: Cmd) -> anyhow::Result<()> {
             }
         }
         Cmd::Generate(args) => generate(&args),
+        Cmd::Scrub(args) => scrub(&args),
         Cmd::Check { capture, schemas } => {
             let mut by_service = std::collections::BTreeMap::new();
             for spec in &schemas {
@@ -493,6 +560,63 @@ mod tests {
         // Nothing left to publish.
         assert!(replayable(Vec::new(), false, 1.0).is_err());
         assert!(replayable(vec![mqtt(0.0, "a/response")], false, 1.0).is_err());
+    }
+
+    #[tokio::test]
+    async fn scrub_writes_copies_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("ferrospot-sim-scrub-{}", std::process::id()));
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let line = r#"{"t":0,"kind":"mqtt","topic":"x/log","payload":"from XX0ABC"}"#;
+        std::fs::write(a.join("cap.jsonl"), line).unwrap();
+        std::fs::write(b.join("cap.jsonl"), line).unwrap();
+        let mut records = vec![serial(1.0)];
+        records.insert(0, read_capture(&a.join("cap.jsonl")).unwrap().remove(0));
+        capture::write(File::create(a.join("mixed.jsonl")).unwrap(), &records).unwrap();
+        let out = dir.join("out");
+        let cmd = |inputs: &[&Path], extra: &[&str]| {
+            let mut args = vec!["ferrospot-sim".to_owned(), "scrub".to_owned()];
+            args.extend(inputs.iter().map(|p| p.display().to_string()));
+            args.extend(["--out".to_owned(), out.display().to_string()]);
+            args.extend(extra.iter().map(|s| (*s).to_owned()));
+            Cli::try_parse_from(args).unwrap().cmd
+        };
+        let (cap, mixed) = (a.join("cap.jsonl"), a.join("mixed.jsonl"));
+        dispatch(cmd(&[&cap, &mixed], &["--print-map", "--own", "XX0OWN"]))
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(out.join("cap.jsonl")).unwrap();
+        assert_eq!(
+            text,
+            "{\"t\":0.0,\"kind\":\"mqtt\",\"topic\":\"x/log\",\"payload\":\"from X1AAAB\"}\n"
+        );
+        assert_eq!(
+            read_capture(&out.join("mixed.jsonl")).unwrap()[1],
+            serial(1.0)
+        );
+        // An existing output, two inputs with one name, and a dirty input
+        // are refused.
+        let err = dispatch(cmd(&[&cap], &[])).await.unwrap_err();
+        assert!(format!("{err:#}").contains("creating"), "{err:#}");
+        let err = dispatch(cmd(&[&cap, &b.join("cap.jsonl")], &[]))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("two inputs"), "{err:#}");
+        std::fs::write(b.join("dirty.jsonl"), line.replace("from", "with")).unwrap();
+        assert!(dispatch(cmd(&[&b.join("dirty.jsonl")], &[])).await.is_err());
+        assert!(!out.join("dirty.jsonl").exists());
+        assert!(dispatch(cmd(&[Path::new("/")], &[])).await.is_err());
+        let under_a_file = Cmd::Scrub(ScrubArgs {
+            inputs: vec![b.join("cap.jsonl")],
+            out: cap.join("out"),
+            own: None,
+            keep: Vec::new(),
+            print_map: false,
+        });
+        let err = dispatch(under_a_file).await.unwrap_err();
+        assert!(format!("{err:#}").contains("creating"), "{err:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

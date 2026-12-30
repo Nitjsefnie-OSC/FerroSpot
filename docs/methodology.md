@@ -510,8 +510,41 @@ conflict between two PRs that each passed alone is caught before it lands.
 | Image | Starts, API answers, UI served, services run as non-root, clean stop | `scripts/smoke-test.sh` |
 | Resources | Memory, idle CPU, SD-card writes, a load phase, image and bundle size, headless image (NFR-1) | `scripts/resource-check.sh`, `scripts/size-check.sh`, `scripts/headless-check.sh`; tests in `scripts/resource-tests.sh` |
 | UX (end to end) | Load budgets on a low-end phone, smooth updates, page memory, accessibility, keyboard, key flows, headless operator journey, the app under `/ferrospot` behind Caddy (#205) | `web/e2e`, `scripts/ux-test.sh` |
-| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; real-hardware captures as fixtures and audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs` |
+| Simulation | MQTT replay, fake modem, serial capture record and replay against a fixture; scrubbed real-hardware MQTT captures as fixtures, with the scrub and its guard ([below](#scrubbing-a-capture)); audio *(planned, decision 8)* | `crates/ferrospot-sim` unit tests, `crates/ferrospot-sim/tests/modem_replay.rs`, `tests/captures.rs`, `tests/scrub.rs` |
 | Hardware | Manual runs on the target board; results recorded in the issue. Untested hardware is labelled "untested". | — |
+
+### Scrubbing a capture
+
+A capture recorded on a rig carries other operators' callsigns, DMR IDs,
+names and positions, and our own addresses and device details. It becomes a
+fixture in three steps (SR-20):
+
+1. **Record** it on the rig. The raw file stays on your machine: never
+   commit, attach or paste it, nor the mapping below.
+2. **Scrub** it: `ferrospot-sim scrub <capture>... --out <dir> --own <your
+   call>`. Every callsign becomes a pseudonym `X<digit><letters>` of the same
+   length (ITU issues no single-letter `X` prefix), ours the first one
+   (`X1AA` for a 4-character call) with DMR ID `9999900`, the others
+   `9999901` and up, in the order they first appear across all the files of
+   the run. Suffixes become `R`s, talker aliases the station's pseudonym;
+   names, positions, MACs, host names, SSIDs, USB serial paths and secrets
+   are blanked, and addresses become RFC 5737 / RFC 3849 ones. Talkgroups,
+   service IDs (9990, 4000), reflectors, modes, counts and timestamps stay.
+   M17 records: an `M17GNSS` position keeps its fields with the latitude,
+   longitude and altitude zeroed, and an `M17Packet`'s SMS `text` and its
+   `data` are blanked to `X`s and `0`s of the same length. A callsign or
+   ID in a place the scrub doesn't know fails the run with its record
+   number, and nothing is written. `--print-map` shows the mapping on
+   stderr for checking. Only `mqtt` records are scrubbed; serial records are
+   copied with a warning, so serial captures and audio come only from
+   consenting operators.
+3. **Commit** the output under `crates/ferrospot-sim/tests/fixtures/captures/`
+   and add it to `CAPTURES` in `tests/captures.rs`, whose guard fails on any
+   other callsign or station ID (in JSON values; keys such as `M17GNSS`
+   aren't stations) or address (found the way the scrub finds them, with a
+   port or glued to a word). `--keep <CALL>` keeps a callsign as it is
+   only for an operator who agreed in writing on #147; add it to
+   `consent.txt` there, with the link to that comment.
 
 ## Resource budgets and the headless image
 
