@@ -197,8 +197,11 @@ read in the notes, and puts anything an existing install must act on in
    test checks it). If not, fix it in a PR first.
 3. For a candidate, tag `vX.Y.Z-rc.N` on the commit, signed and annotated
    (`git tag -s vX.Y.Z-rc.N -m "FerroSpot X.Y.Z-rc.N"`), and push the tag.
-   When the workflow is green, put the test beds or the soak on
-   `:X.Y.Z-rc.N`; fix on `main` and tag `rc.N+1` until it holds.
+   When the workflow is green, run `scripts/upgrade-check.sh <the test
+   beds' image> ghcr.io/gx1400/ferrospot:X.Y.Z-rc.N` (NFR-12: `/config` and
+   `/data` kept with no manual step), then put the test beds or the soak on
+   `:X.Y.Z-rc.N` (for v0.1: [the soak](rig-tests/v0.1-soak.md)); fix on
+   `main` and tag `rc.N+1` until it holds.
 4. Tag the release on the same commit as the last candidate:
    `git tag -s vX.Y.Z -m "FerroSpot X.Y.Z"`, then push the tag. The build
    stops if the tag doesn't match `Cargo.toml`.
