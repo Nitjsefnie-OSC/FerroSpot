@@ -10,13 +10,21 @@ import { noAnswer } from './httpError.ts'
 export interface Health {
   status: string
   version: string
+  /** The commit it was built from, when the build said (#420). */
+  revision?: string
   /** Under-voltage on a Raspberry Pi since FerroSpot started (#443); absent
    * where the hotspot can't tell (not a Pi) or doesn't say (no sign-in). */
   under_voltage?: 'ok' | 'seen'
   /** Whether the host's clock is synchronised (#442); absent where the
    * hotspot can't tell (not Linux) or doesn't say (no sign-in). */
   clock_synced?: boolean
+  /** `[dashboard] default_layout` names a file that isn't used (#426 part
+   * B6b); `path` for a signed-in session only. */
+  default_layout?: { problem: DefaultLayoutProblem; path?: string }
 }
+
+/** Why the configured default layout file isn't used (`layout/file.rs`). */
+export type DefaultLayoutProblem = 'not_found' | 'unreadable' | 'not_layout' | 'newer' | 'damaged'
 
 /** One config mistake: where it is and how to fix it (NFR-11). `path` and
  * `message` are always there; the rest only when known. */
@@ -81,13 +89,26 @@ export type RunState =
   | 'waiting_for_config'
   | 'off'
   | 'waiting_for_network'
+  | 'backing_off'
+  | 'waiting_for_reflector'
   | 'restarting'
   | 'stopping'
   | 'stopped'
   | 'unknown'
 
+/** Why a service s6 sees as up isn't running its program (`Pause` in
+ * `supervise.rs`, #742). */
+export interface ServicePause {
+  /** `backing_off`: when the next start comes, Unix seconds. */
+  next_try?: number
+  /** `backing_off`: the current delay between starts, seconds. */
+  delay_secs?: number
+  /** `waiting_for_reflector`: the M17 reflector that isn't listed. */
+  reflector?: string
+}
+
 /** One entry of `GET /api/v1/services` (`Service` in `supervise.rs`). */
-export interface ServiceState {
+export interface ServiceState extends ServicePause {
   /** s6 service name. */
   name: string
   state: RunState

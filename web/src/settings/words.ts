@@ -85,7 +85,9 @@ export function valueWords(value: unknown, setting: Setting, spec: FieldSpec): s
  * (with *Undo*), and the default while the value differs from it (with
  * *Reset to default*). Neither for secrets, nor for an entry not saved
  * yet; no default for switches (the switch is the reset), and none where
- * the default is empty or the page says it means nothing (`noDefault`). */
+ * the default is empty or the page says it means nothing (`noDefault`).
+ * A field whose empty box means the default (`emptyDefault`, #571) says it
+ * while empty too, with nothing to reset (`empty`). */
 export function fieldMeta(f: {
   spec: FieldSpec
   setting: Setting
@@ -93,14 +95,22 @@ export function fieldMeta(f: {
   value: unknown
   saved: unknown
   fresh: boolean
-}): { was?: string; default?: string } {
+}): { was?: string; default?: string; empty?: boolean } {
   if (f.kind === 'secret') return {}
-  const out: { was?: string; default?: string } = {}
+  const out: { was?: string; default?: string; empty?: boolean } = {}
   if (!f.fresh && !deepEqual(f.value ?? f.setting.default, f.saved ?? f.setting.default)) out.was = valueWords(f.saved ?? f.setting.default, f.setting, f.spec)
   const d = f.setting.default
   const meaningful = d !== undefined && d !== null && d !== '' && !(Array.isArray(d) && d.length === 0)
+  const own = f.spec.emptyDefault
+  const empty = f.value === undefined || f.value === ''
+  if (own && empty) {
+    const words = own === true ? (meaningful ? valueWords(d, f.setting, f.spec) : undefined) : t(own)
+    if (words !== undefined) return { ...out, default: words, empty: true }
+  }
   if (meaningful && !f.spec.noDefault && !f.setting.tag && f.kind !== 'boolean' && f.kind !== 'slots' && f.value !== undefined && !deepEqual(f.value, d)) {
     out.default = valueWords(d, f.setting, f.spec)
+  } else if (typeof own === 'string' && !meaningful && !empty) {
+    out.default = t(own)
   }
   return out
 }
@@ -108,7 +118,8 @@ export function fieldMeta(f: {
 /** A review row's change; with the field, its choices in words
  * (*0.96″ SSD1306 → 1.3″ SH1106*, never the type numbers). */
 export function changeText(c: Change, spec?: FieldSpec): string {
-  if (c.secret) return t('settings.review.secretChanged')
+  // A secret never shows its value: only that it changed, or went.
+  if (c.secret) return c.kind === 'removed' ? t('settings.review.secretRemoved') : t('settings.review.secretChanged')
   const words = (v: string | undefined) => {
     const key = v === undefined ? undefined : spec?.options?.[v]
     return key ? t(key) : v

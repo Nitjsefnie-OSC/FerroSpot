@@ -28,11 +28,13 @@ import { HOSTFILE_FIELDS } from './hostfiles/rows.ts'
 import { CantRunWarning } from './RadioModes.tsx'
 import StationIdWarning from './StationIdWarning.tsx'
 import { StationDmrFix } from './DmrFix.tsx'
+import ApiKeyStatus from './dmr/ApiKeyStatus.tsx'
 import FrequencySection from './radio/FrequencySection.tsx'
 import StartupSection from './ysf/StartupSection.tsx'
+import { preloadStartupPicker } from './ysf/pickerChunk.ts'
 import ScreenSection from './screen/ScreenSection.tsx'
 import { isNextion, isOled, layout3, ownPort } from './screen/display.ts'
-import { passwordAdvice, passwordHelp } from './networkLogin.ts'
+import { hasRewrites, passwordAdvice, passwordHelp, passwordTip } from './networkLogin.ts'
 import { isBrandMeister } from '../dashboard/tiles.ts'
 
 /** A catalogue key without parameters. */
@@ -47,8 +49,16 @@ export interface FieldSpec {
   help?: Key
   /** Background behind the label's (i), at most 240 characters; shown
    * under the field with Help text: Detailed (#569). Neither is drawn on
-   * secret or slot fields, which have no label line. */
+   * slot fields, which have no label line. */
   tip?: Key
+  /** A tip that depends on the draft, in place of `tip`: a network's
+   * password, by network (#571); none for the rest. */
+  tipFor?: (entry?: Doc) => Key | undefined
+  /** An empty box means the default: the *Default:* line says it while the
+   * box is empty too (#571). `true`: the schema's default; a key: the
+   * default in words, where the schema has none to show (no MQTT topic
+   * prefix), also said with *Reset to default* while the box isn't empty. */
+  emptyDefault?: true | Key
   /** Shown after the field; units like MHz are never translated. */
   unit?: Key
   scale?: Scale
@@ -70,12 +80,20 @@ export interface FieldSpec {
   /** An emptied optional text box stays empty instead of falling back to
    * the default, which would mean something else (a Nextion's own port). */
   keepEmpty?: boolean
-  /** A warning of its own under the help, e.g. RadioID's word on a DMR ID. */
+  /** A line of its own under the help, in the field's description, e.g.
+   * RadioID's word on a DMR ID or a BrandMeister API key's check. */
   warning?: ComponentType<import('./Fields.tsx').WarningProps>
+  /** A secret's words where *password* doesn't fit: its *Show* button, and
+   * *Remove*, which only a secret that names it offers (#508). `boxHelp`:
+   * the help shows only beside a box, not under a saved secret; `trim`:
+   * spaces around what is typed are dropped; `removeOnly`: no *Change* for
+   * a saved one while it holds. */
+  secret?: { show: Key; remove: Key; boxHelp?: boolean; trim?: boolean; removeOnly?: (entry?: Doc) => boolean }
   /** A block of its own under the field's error, e.g. the DMR ID fix. */
   after?: ComponentType<{ editor: import('./store.ts').Editor }>
   /** Shown only while this holds, e.g. beacon timing only for timed beacons. */
-  when?: (doc: Doc, entry?: Doc) => boolean
+  /** `saved` is the field's own saved value. */
+  when?: (doc: Doc, entry?: Doc, saved?: import('./toml.ts').Value) => boolean
   autoComplete?: string
   /** The schema's default means "not given" (0° latitude), not a value to
    * reset to: no *Reset to default*. */
@@ -111,6 +129,9 @@ export interface SectionSpec {
   fields: FieldSpec[]
   /** Draws this section instead of the generic fields (see the top). */
   render?: ComponentType<import('./Fields.tsx').SectionProps>
+  /** Starts the download of a lazy `render`'s chunk as soon as its page
+   * opens, before the config arrives (#671). */
+  preload?: () => Promise<void>
   /** Shown only while this holds, e.g. calibration only for a radio that
    * has some; hiding never touches the values. */
   when?: (doc: Doc) => boolean
@@ -130,13 +151,14 @@ export interface ListSpec {
   /** The entry field that names an entry in its heading. */
   name: string
   fields: FieldSpec[]
+  /** Said at the foot of an entry while `when` holds for it: settings the
+   * page doesn't show but keeps as they are (#571). */
+  entryNote?: { text: Key; when: (entry: Doc) => boolean }
 }
 
 export interface PageSpec {
   page: string
   sections: (SectionSpec | { list: ListSpec })[]
-  /** Settings the page doesn't show but keeps as they are, said in words. */
-  note?: Key
 }
 
 const on = (path: string) => (doc: Doc) => {
@@ -301,7 +323,6 @@ export const PAGES: readonly PageSpec[] = [
   },
   {
     page: 'networks',
-    note: 'settings.networks.rewriteNote',
     sections: [
       {
         list: {
@@ -311,18 +332,39 @@ export const PAGES: readonly PageSpec[] = [
           intro: 'settings.networks.dmrIntro',
           add: 'settings.networks.add',
           name: 'name',
+          entryNote: { text: 'settings.networks.rewriteNote', when: hasRewrites },
           fields: [
-            { path: 'name', label: 'settings.networks.name', help: 'settings.networks.nameHelp' },
+            { path: 'name', label: 'settings.networks.name' },
             { path: 'enabled', label: 'settings.networks.enabled' },
-            { path: 'address', label: 'settings.networks.address', help: 'settings.networks.addressHelp', mono: true },
+            { path: 'address', label: 'settings.networks.address', tip: 'settings.networks.addressTip', mono: true },
             { path: 'port', label: 'settings.networks.port' },
             {
               path: 'password',
               label: 'settings.networks.password',
               help: 'settings.networks.passwordHelp',
               helpFor: passwordHelp,
+              tipFor: passwordTip,
               advice: passwordAdvice,
               autoComplete: 'new-password',
+            },
+            // Write-only (#508, decision 116), BrandMeister only; on another
+            // network while it holds one, only so that it can be removed.
+            {
+              path: 'api_key',
+              label: 'settings.networks.apiKey',
+              help: 'settings.networks.apiKeyHelp',
+              tip: 'settings.networks.apiKeyTip',
+              mono: true,
+              autoComplete: 'off',
+              secret: {
+                show: 'settings.networks.apiKeyShow',
+                remove: 'settings.networks.apiKeyRemove',
+                boxHelp: true,
+                trim: true,
+                removeOnly: (entry) => !isBrandMeister(entry?.address),
+              },
+              warning: ApiKeyStatus,
+              when: (_doc, entry, saved) => isBrandMeister(entry?.address) || entry?.api_key !== undefined || saved !== undefined,
             },
             // The suffix select, the login it gives and a login of its own
             // (#622, LoginId.tsx); `id` is drawn there and listed only for its
@@ -334,7 +376,7 @@ export const PAGES: readonly PageSpec[] = [
             // Per-slot Radio only / Radio and web (#510), BrandMeister only:
             // the preset rule uses its 4000, 5000 and 9990.
             { path: 'tg_dyn_rewrite', label: 'settings.networks.tgTitle', control: 'talkgroups', when: (_doc, entry) => isBrandMeister(entry?.address) },
-            { path: 'options', label: 'settings.networks.options', help: 'settings.networks.optionsHelp', mono: true },
+            { path: 'options', label: 'settings.networks.options', tip: 'settings.networks.optionsTip', mono: true },
             { path: 'location', label: 'settings.networks.location' },
           ],
         },
@@ -344,6 +386,7 @@ export const PAGES: readonly PageSpec[] = [
         title: 'settings.networks.ysfTitle',
         // A searchable list from the host files, free text kept (#353).
         render: StartupSection,
+        preload: preloadStartupPicker,
         fields: [{ path: 'ysf.startup', label: 'settings.networks.startup', help: 'settings.networks.startupHelp', mono: true }],
       },
     ],
@@ -356,14 +399,15 @@ export const PAGES: readonly PageSpec[] = [
           {
             path: 'mqtt.mode',
             label: 'settings.mqtt.mode',
-            help: 'settings.mqtt.modeHelp',
+            tip: 'settings.mqtt.modeTip',
             options: { embedded: 'settings.mqtt.embedded', external: 'settings.mqtt.external' },
           },
           { path: 'mqtt.host', label: 'settings.mqtt.host', mono: true },
           { path: 'mqtt.port', label: 'settings.mqtt.port' },
           { path: 'mqtt.username', label: 'settings.mqtt.username', mono: true, autoComplete: 'off' },
           { path: 'mqtt.password', label: 'settings.mqtt.password', autoComplete: 'new-password' },
-          { path: 'mqtt.topic_prefix', label: 'settings.mqtt.topicPrefix', help: 'settings.mqtt.topicPrefixHelp', mono: true },
+          // No prefix by default: topics start with the program's name (render.rs).
+          { path: 'mqtt.topic_prefix', label: 'settings.mqtt.topicPrefix', emptyDefault: 'settings.mqtt.topicPrefixNone', mono: true },
           { path: 'mqtt.tls', label: 'settings.mqtt.tls', help: 'settings.mqtt.tlsHelp' },
           { path: 'mqtt.tls_port', label: 'settings.mqtt.tlsPort', when: on('mqtt.tls') },
           { path: 'mqtt.ca_file', label: 'settings.mqtt.caFile', help: 'settings.mqtt.caFileHelp', mono: true, when: on('mqtt.tls') },

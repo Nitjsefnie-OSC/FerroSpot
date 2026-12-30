@@ -617,8 +617,18 @@ fn validate_beacons(beacons: &DmrBeacons, errors: &mut Vec<ValidationError>) {
 #[must_use]
 pub fn warnings(config: &Config) -> Vec<ValidationError> {
     let mut warnings = Vec::new();
+    // MMDVM-Host sends the CW ID, and it stops while M17 has the modem
+    // (#838); M17 carries the callsign in every transmission's header.
+    let m17_solo = crate::m17::mmdvm::on_mmdvm(config);
+    if m17_solo && config.station.cw_id.enabled {
+        warnings.push(ValidationError::new(
+            "station.cw_id.enabled",
+            "No CW ID is sent while M17 is on: MMDVM-Host sends it, and it stops while \
+             m17-gateway has the modem. M17 sends your callsign in every transmission.",
+        ));
+    }
     // With no modem nothing is transmitted, so there is nothing to identify.
-    if !config.station.cw_id.enabled && matches!(config.modem, Modem::Serial { .. }) {
+    if !config.station.cw_id.enabled && !m17_solo && matches!(config.modem, Modem::Serial { .. }) {
         warnings.push(ValidationError::new(
             "station.cw_id.enabled",
             "Station identification is off: the hotspot never sends its callsign. \
@@ -704,7 +714,7 @@ fn is_hostname(s: &str) -> bool {
 }
 
 /// 1-32 characters: letters, digits, space, `-`, `_`, `+` and `.`.
-fn is_network_name(s: &str) -> bool {
+pub(crate) fn is_network_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
         && s.chars()
@@ -1325,6 +1335,8 @@ mod tests {
             gps: crate::model::Gps::default(),
             metrics: crate::model::Metrics::default(),
             aprs: crate::model::Aprs::default(),
+            links: crate::model::Links::default(),
+            dashboard: crate::model::Dashboard::default(),
         }
     }
 

@@ -476,6 +476,15 @@ fn counting_auth() -> (Arc<Auth>, Arc<std::sync::atomic::AtomicUsize>) {
     (Arc::new(auth), hashes)
 }
 
+/// A source that doesn't say what its users may do leaves their API keys
+/// with nothing (#183): the trait's default is no role.
+#[test]
+fn a_source_without_roles_gives_its_keys_nothing() {
+    let (auth, _) = counting_auth();
+    assert!(auth.identities.has_admin());
+    assert_eq!(auth.identities.role_of("admin"), None);
+}
+
 /// Send `n` sign-ins at once, from the addresses `addr(i)` gives.
 async fn parallel_logins(
     app: &Router,
@@ -799,9 +808,11 @@ async fn sign_ins_past_the_hash_queue_are_answered_busy() {
         })
         .collect();
     // One hashes, the rest of the queue waits, and the others are refused
-    // while those are still held.
-    until("the refusals", || {
+    // while those are still held. The admitted sign-in takes its queue place
+    // before the refusals, but may reach the hash after them: wait for both.
+    until("the refusals and the held hash", || {
         tasks.iter().filter(|h| h.is_finished()).count() == n - MAX_HASH_QUEUE
+            && gate.get() == (1, 1, 1)
     })
     .await;
     assert_eq!(gate.get(), (1, 1, 1));
@@ -1284,6 +1295,7 @@ const ANONYMOUS_ALLOWED: &[(&str, &str)] = &[
     ("GET", "/api/v1/services"),
     ("GET", "/api/v1/about"),
     ("GET", "/api/v1/layout/default"),
+    ("GET", "/api/v1/layout/policy"),
     ("GET", "/api/v1/gps"),
     ("GET", "/api/v1/links"),
 ];
@@ -1388,6 +1400,37 @@ fn the_anonymous_rows_of_the_table_are_exactly_the_allowlist() {
         super::policy::access(&axum::http::Method::GET, "/api/v1/nope"),
         Access::SignedIn,
         "no row: sign in (deny by default)"
+    );
+}
+
+#[test]
+fn only_the_station_default_layout_needs_an_admin() {
+    // What one account changes for everyone (#426); each new admin row is
+    // a decision, so it's named here.
+    let admin: Vec<(&str, &str)> = ROUTES
+        .iter()
+        .filter(|r| r.access == Access::Admin)
+        .map(|r| (r.method, r.path))
+        .collect();
+    assert_eq!(
+        admin,
+        [
+            ("PUT", "/api/v1/layout/default"),
+            ("DELETE", "/api/v1/layout/default"),
+            // Not a change, but it names a path in the config (#426 B6b).
+            ("GET", "/api/v1/layout/default/source"),
+        ]
+    );
+    for method in [axum::http::Method::PUT, axum::http::Method::DELETE] {
+        assert_eq!(
+            super::policy::access(&method, "/api/v1/layout/default"),
+            Access::Admin
+        );
+    }
+    // Reading it stays open to viewers.
+    assert_eq!(
+        super::policy::access(&axum::http::Method::GET, "/api/v1/layout/default"),
+        Access::Viewer
     );
 }
 
@@ -1556,6 +1599,9 @@ async fn viewers_get_less_than_signed_in_users() {
     let user = send(&app, with_cookie(get("/api/v1/about"), &cookie)).await;
     assert!(viewer.body.get("updates").is_none(), "{}", viewer.body);
     assert_eq!(viewer.body["build"], user.body["build"]);
+    // The version, its commit and channel for scripts, to viewers too (#420).
+    assert_eq!(viewer.body["version"], user.body["build"]["version"]);
+    assert_eq!(viewer.body["channel"], "dev");
     assert!(user.body["updates"].is_object());
 
     // The config's status is for signed-in users.
@@ -1716,6 +1762,41 @@ async fn the_typed_stream_tells_viewers_less() {
         .await
         .expect("the stream ends within a heartbeat");
     assert!(end.is_none());
+}
+
+/// The open health route (#420, decision 86): the build's full version and
+/// commit only to a signed-in caller or while the anonymous view is on (the
+/// About page shows the build to viewers then); the network otherwise gets
+/// the bare Cargo.toml version, as before.
+#[tokio::test]
+async fn health_gives_the_full_version_only_to_those_who_see_the_build() {
+    let t = TempLayout::new("policy-health-version");
+    let (app, auth, cookie, _) = app_with_admin(&t).await;
+    let bare = env!("CARGO_PKG_VERSION");
+    let full = format!("{bare}-dev+unknown");
+
+    auth.set_anonymous_view(false);
+    let anonymous = send(&app, get("/api/v1/health")).await;
+    assert_eq!(anonymous.status, StatusCode::OK);
+    assert_eq!(anonymous.body["version"], bare);
+    assert!(
+        anonymous.body.get("revision").is_none(),
+        "{}",
+        anonymous.body
+    );
+    let user = send(&app, with_cookie(get("/api/v1/health"), &cookie)).await;
+    assert_eq!(user.body["version"], full.as_str());
+    assert_eq!(user.body["revision"], Value::Null);
+    // /api/v1/about stays closed to them as before.
+    assert_eq!(
+        send(&app, get("/api/v1/about")).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    auth.set_anonymous_view(true);
+    let viewer = send(&app, get("/api/v1/health")).await;
+    assert_eq!(viewer.body["version"], full.as_str());
+    assert!(viewer.body.get("revision").is_some(), "{}", viewer.body);
 }
 
 #[tokio::test]

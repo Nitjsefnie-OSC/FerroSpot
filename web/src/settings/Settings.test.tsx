@@ -10,7 +10,10 @@ import { filterItems, STATIC_ITEMS } from '../palette.ts'
 import { DISPLAY_DEFAULTS, displayPref } from '../prefs/display.ts'
 import { TYPING_PAUSE_MS } from './hostfiles/OwnEntries.tsx'
 import Settings from './Settings.tsx'
-import { CHECK_DELAY_MS, discard, editor, forgetDiscarded, isDirty, resetEditor, setLocalError } from './store.ts'
+import { getIn, PLACEHOLDER } from './model.ts'
+import { applyEditor, CHECK_DELAY_MS, discard, editor, forgetDiscarded, isDirty, resetEditor, setLocalError, setValue } from './store.ts'
+import type { Doc } from './toml.ts'
+import { REFLECTORS_PATH, resetReflectors } from './ysf/reflectors.ts'
 
 class InertEventSource {
   addEventListener() {}
@@ -58,6 +61,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.history.replaceState(null, '', '/')
@@ -273,6 +277,83 @@ describe('Settings', () => {
     expect(screen.queryByTestId('config-bar')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Keep the saved one' }))
     expect(screen.getByText('Saved (hidden)')).toBeInTheDocument()
+  })
+
+  describe('once a new password is applied (#508)', () => {
+    /** An obviously made-up password. */
+    const TYPED = 'fake-password-for-tests-only'
+    const PW = ['dmr', 'networks', 0, 'password']
+    let release: () => void
+
+    /** The hotspot's own copy never comes back after the apply, so what
+     * the page holds is what the apply itself left; with `hold`, the apply
+     * waits for `release`. */
+    function slow(hold: boolean) {
+      const answer = fetch
+      const held = new Promise<void>((r) => (release = r))
+      let applied = false
+      vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        if (applied && !init?.method && new URL(input, 'http://localhost').pathname === '/api/v1/config') return new Promise<Response>(() => {})
+        if (init?.method !== 'PUT') return answer(input, init)
+        if (hold) await held
+        applied = true
+        return answer(input, init)
+      })
+    }
+
+    it('holds only the placeholder at once, in the page and in the editor', async () => {
+      slow(false)
+      render(<Settings page="networks" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
+      const pw = screen.getByLabelText('Password')
+      fireEvent.change(pw, { target: { value: TYPED } })
+      expect(pw).not.toHaveAttribute('value')
+      expect(document.body.innerHTML).not.toContain(TYPED)
+      await settle()
+      fireEvent.click(screen.getByRole('button', { name: 'Review and apply' }))
+      const sheet = screen.getByRole('dialog', { name: 'Review changes' })
+      expect(sheet).toHaveTextContent('Changed (hidden)')
+      expect(sheet.textContent).not.toContain(TYPED)
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Apply' }))
+      expect(await within(sheet).findByRole('status')).toHaveTextContent('Applied.')
+      expect(calls.find((c) => c.method === 'PUT')!.body).toContain(TYPED)
+      expect(getIn(editor.get().saved, PW)).toBe(PLACEHOLDER)
+      expect(editor.get().draft).toBe(editor.get().saved)
+      expect(JSON.stringify(editor.get())).not.toContain(TYPED)
+      expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+      expect(screen.getByText('Saved (hidden)')).toBeInTheDocument()
+      expect([...document.querySelectorAll('input')].map((i) => i.value)).not.toContain(TYPED)
+      expect(document.body.innerHTML).not.toContain(TYPED)
+    })
+
+    it('keeps an edit made during the apply, with the applied password as the placeholder', async () => {
+      slow(true)
+      render(<Settings page="networks" />)
+      await screen.findByText('Saved (hidden)')
+      act(() => setValue(PW, TYPED))
+      let landed!: Promise<void>
+      act(() => void (landed = applyEditor('now')))
+      act(() => setValue(['station', 'callsign'], 'W1AW'))
+      release()
+      await act(() => landed)
+      const e = editor.get()
+      expect(e.apply.state).toBe('done')
+      expect(getIn(e.saved, PW)).toBe(PLACEHOLDER)
+      expect(getIn(e.draft, PW)).toBe(PLACEHOLDER)
+      expect(getIn(e.saved, ['station', 'callsign'])).toBe('N0CALL')
+      expect(getIn(e.draft, ['station', 'callsign'])).toBe('W1AW')
+      expect(JSON.stringify(e)).not.toContain(TYPED)
+      // The later edit is the one change left.
+      await settle()
+      expect(screen.getByTestId('config-bar')).toHaveTextContent('1 change')
+    })
+  })
+
+  it('opens a link to a stored secret with focus on its Change button (#508)', async () => {
+    window.history.replaceState(null, '', '/settings/networks?focus=dmr.networks%5B0%5D.password')
+    render(<Settings page="networks" />)
+    const change = await screen.findByRole('button', { name: 'Change' })
+    await waitFor(() => expect(change).toHaveFocus())
   })
 
   it('says what a changed field was, undoes it, and resets to the default', async () => {
@@ -667,20 +748,79 @@ describe('every settings page in the shell (#429)', () => {
     expect(screen.getByRole('button', { name: 'Review and apply' })).toBeInTheDocument()
   })
 
-  it('credits DVRef on Host files and links the generator', async () => {
+  it('says an empty source\'s default, with nothing to reset (#571, criterion 7)', async () => {
+    render(<Settings page="hostfiles" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'DMR IDs' }))
+    const url = screen.getByLabelText('Download the DMR IDs from')
+    const box = url.closest<HTMLElement>('.cfg-field')!
+    // The demo sets no source: the box is empty and says what that means.
+    expect(url).toHaveValue('')
+    expect(url).toHaveAccessibleDescription('Default: https://radioid.net/static/user.csv')
+    expect(within(box).queryByRole('button', { name: /Reset to default/ })).toBeNull()
+    fireEvent.change(url, { target: { value: 'https://mirror.example/user.csv' } })
+    fireEvent.click(within(box).getByRole('button', { name: /Reset to default/ }))
+    expect(url).toHaveValue('https://radioid.net/static/user.csv')
+    expect(box).not.toHaveTextContent('Default:')
+    fireEvent.change(url, { target: { value: '' } })
+    expect(url).toHaveAccessibleDescription(/Default: https:\/\/radioid\.net\/static\/user\.csv/)
+  })
+
+  it('asks for the YSF reflector list with the config on Network logins, and lets a failure go (#571)', async () => {
+    resetReflectors()
+    // Nothing answers but the list, which fails: no form is ever drawn, so
+    // only the page itself can have asked for it.
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const path = new URL(input, 'http://localhost').pathname
+        asked.push(path)
+        return path === REFLECTORS_PATH ? new Response('', { status: 500 }) : new Promise<Response>(() => {})
+      }),
+    )
+    render(<Settings page="networks" />)
+    await waitFor(() => expect(asked).toContain(REFLECTORS_PATH))
+    expect(screen.queryByLabelText('Server')).toBeNull()
+    // Not on another page.
+    cleanup()
+    asked.length = 0
+    resetReflectors()
+    render(<Settings page="mqtt" />)
+    await act(async () => {})
+    expect(asked).not.toContain(REFLECTORS_PATH)
+    resetReflectors()
+  })
+
+  it('says the MQTT topic prefix\'s default in words, and resets to it (#571, criterion 6)', async () => {
+    render(<Settings page="mqtt" />)
+    fireEvent.change(await screen.findByLabelText('Message bus'), { target: { value: 'external' } })
+    const prefix = screen.getByLabelText('Topic prefix')
+    expect(prefix).toHaveAccessibleDescription('Default: no prefix')
+    fireEvent.change(prefix, { target: { value: 'ferrospot/N0CALL' } })
+    const box = prefix.closest<HTMLElement>('.cfg-field')!
+    fireEvent.click(within(box).getByRole('button', { name: /Reset to default/ }))
+    expect(prefix).toHaveValue('')
+    expect((editor.get().draft.mqtt as Doc).topic_prefix).toBeUndefined()
+  })
+
+  it('credits DVRef on Host files, with its terms and the generator behind the (i) (#571)', async () => {
     window.history.replaceState(null, '', '/settings/hostfiles')
     render(<App />)
     const credit = await screen.findByTestId('hostfiles-credit')
     expect(within(credit).getByRole('heading', { name: 'Where the reflector lists come from' })).toBeInTheDocument()
+    // Decision 87: the credit itself always in view, word for word.
     expect(credit.textContent?.replace(/ \(opens in a new tab\)/g, '')).toContain(
       'Reflector data provided by DVRef (CC BY 4.0), modified by FerroSpot.',
     )
+    expect(within(credit).getAllByRole('link')).toHaveLength(2)
+    fireEvent.click(within(credit).getByRole('button', { name: 'About Where the reflector lists come from' }))
     const links = within(credit).getAllByRole('link')
+    // The tip's links come right after the (i), beside the heading.
     expect(links.map((a) => [a.textContent?.replace(/ \(opens in a new tab\)$/, ''), a.getAttribute('href')])).toEqual([
-      ['DVRef', 'https://dvref.com/'],
-      ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/'],
       ['acceptable use policy', 'https://dvref.com/aup/'],
       ['dvHostFileGeneration', 'https://github.com/gx1400/dvHostFileGeneration'],
+      ['DVRef', 'https://dvref.com/'],
+      ['CC BY 4.0', 'https://creativecommons.org/licenses/by/4.0/'],
     ])
     for (const a of links) {
       expect(a).toHaveAttribute('target', '_blank')
@@ -688,6 +828,22 @@ describe('every settings page in the shell (#429)', () => {
       expect(a.getAttribute('aria-label')).toBeNull()
     }
     expect(credit).toHaveTextContent('To run your own host-file source, self-host it with that generator.')
+  })
+
+  it('says the credit\'s terms and the generator under it with Help text: Detailed', async () => {
+    displayPref.set({ ...DISPLAY_DEFAULTS, help: 'detailed' })
+    try {
+      render(<Settings page="hostfiles" />)
+      const credit = await screen.findByTestId('hostfiles-credit')
+      expect(within(credit).queryByRole('button')).toBeNull()
+      expect([...credit.querySelectorAll('p')].map((p) => p.textContent?.replace(/ \(opens in a new tab\)/g, ''))).toEqual([
+        'Reflector data provided by DVRef (CC BY 4.0), modified by FerroSpot.',
+        "FerroSpot uses DVRef's API under its acceptable use policy.",
+        'The lists are built with dvHostFileGeneration. To run your own host-file source, self-host it with that generator.',
+      ])
+    } finally {
+      displayPref.set({ ...DISPLAY_DEFAULTS })
+    }
   })
 })
 
@@ -1145,6 +1301,9 @@ describe('Host files → one row per list (#740)', () => {
   })
 
   it('says what the hotspot has of each list as plain text, each part only when known', async () => {
+    // One clock for the page and the report (#836): with a real one, the page's time can be read a second before
+    // the report is made, and "3 h" is then a second short and reads "2 h ago". Half a second in, as a real clock is.
+    vi.useFakeTimers({ now: Date.UTC(2026, 11, 27, 12, 0, 0, 500), toFake: ['Date'] })
     withReport()
     render(<Settings page="hostfiles" />)
     await waitFor(() => expect(row('dmr-ids')).toHaveTextContent('312,407 entries · checked 3 h ago'))

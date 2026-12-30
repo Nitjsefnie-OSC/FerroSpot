@@ -1,6 +1,7 @@
 // Map API results to display status: a tone (colour + symbol) and text, so
 // status never relies on colour alone.
 import type { ConfigStatus, Health } from './api.ts'
+import { versionLabel } from './about/info.ts'
 import { describeConfigErrors } from './configErrors.ts'
 import type { FeedOf, M17GatewayLink, NetworkLink, Snapshot } from './feed.ts'
 import { t } from './i18n/index.ts'
@@ -53,6 +54,25 @@ export function clockRows(health: Load<Health>): [string, Status, string][] {
   ]
 }
 
+const LAYOUT_REASONS = {
+  not_found: 'status.defaultLayout.notFound',
+  unreadable: 'status.defaultLayout.unreadable',
+  not_layout: 'status.defaultLayout.notLayout',
+  newer: 'status.defaultLayout.newer',
+  damaged: 'status.defaultLayout.damaged',
+} as const
+
+/** System health's *Default layout* row (#426 part B6b): only while the
+ * config names a layout file that isn't used; the path for signed-in eyes. */
+export function defaultLayoutRows(health: Load<Health>): [string, Status, string][] {
+  const bad = health.state === 'ok' ? health.data.default_layout : undefined
+  const key = bad && Object.hasOwn(LAYOUT_REASONS, bad.problem) ? LAYOUT_REASONS[bad.problem] : undefined
+  if (!bad || !key) return []
+  const reason = t(key)
+  const detail = bad.path ? t('status.defaultLayout.detail', { path: bad.path, reason }) : t('status.defaultLayout.detailViewer', { reason })
+  return [[t('status.defaultLayout.label'), { tone: 'warn', text: t('status.defaultLayout.notUsed'), detail }, 'default-layout']]
+}
+
 export function healthStatus(health: Load<Health>): Status {
   switch (health.state) {
     case 'loading':
@@ -64,7 +84,7 @@ export function healthStatus(health: Load<Health>): Status {
         ? {
             tone: 'ok',
             text: 'Online',
-            detail: t('status.version', { version: health.data.version }),
+            detail: versionLabel(health.data.version, health.data.revision),
           }
         : {
             tone: 'warn',

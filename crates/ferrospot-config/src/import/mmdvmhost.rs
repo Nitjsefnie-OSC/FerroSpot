@@ -26,8 +26,8 @@ use super::reader::{Entry, IniFile};
 use super::report::{Outcome, Report};
 use crate::model::{
     Aprs, AuthSettings, BandCheck, BeaconMode, Config, CwId, DEFAULT_CW_ID_INTERVAL_MIN, Display,
-    Dmr, Dstar, Gps, Hostfiles, M17, Metrics, Modem, Mqtt, OffsetMode, Rf, Station, Updates, Web,
-    Ysf,
+    Dmr, Dstar, Gps, Hostfiles, Links, M17, Metrics, Modem, Mqtt, OffsetMode, Rf, Station, Updates,
+    Web, Ysf,
 };
 
 /// The file's name in both backups.
@@ -167,6 +167,8 @@ pub fn map(file: &IniFile, report: &mut Report) -> Result<Draft, Refused> {
         gps: Gps::default(),
         metrics: Metrics::default(),
         aprs: Aprs::default(),
+        links: Links::default(),
+        dashboard: crate::model::Dashboard::default(),
     };
     let dmr = &mut config.dmr;
     dmr.enabled = m.take("DMR", &["Enable"], "dmr.enabled", flag);
@@ -339,7 +341,8 @@ impl<'a> Map<'a> {
 }
 
 /// A G4KLX flag: a number, on only when it is 1 (`atoi(value) == 1`).
-fn flag(value: &str) -> Option<bool> {
+/// The gateways read theirs the same way.
+pub(super) fn flag(value: &str) -> Option<bool> {
     value.parse::<i64>().ok().map(|n| n == 1)
 }
 

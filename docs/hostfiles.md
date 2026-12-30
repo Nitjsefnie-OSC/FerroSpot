@@ -15,7 +15,7 @@ someone has fetched the file, read its format and read the publisher's terms.
 | List | Upstream | Format | Size (Dec 2026) | Cadence | Terms | Verified | Used by |
 |---|---|---|---|---|---|---|---|
 | DMR IDs → callsign, first name, city, state, country | `RadioID.net`: `https://radioid.net/static/user.csv` (same file at `https://database.radioid.net/static/user.csv`) | CSV, header `RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY`, `\r\n` line ends, ASCII; fields may be quoted (`"La Victoria Aragua"`); `LAST_NAME` is always empty; sorted by ID; no compression offered | 17.2 MB, 320,208 IDs | Regenerated daily from 05:00 UTC; `ETag` and `Last-Modified` on every response, 304 to a conditional GET | [API and Data Use Policy](https://radioid.net/api_use_policy) (18 Nov 2026), see below | 2026-12-19, #184 | FerroSpot's caller names (`dmrids.idx`) and MMDVM-Host's `DMRIds.dat` |
-| YSF, P25, NXDN, M17, URF, D-Star reflectors; DMR networks | DVRef's registry, through project hosting: `https://hostfiles.nz0p.com/` (built by [dvHostFileGeneration](https://github.com/gx1400/dvHostFileGeneration) from DVRef's API with the project token). Hotspots never call DVRef. Which file the hotspot takes is decision 87: `reflectors.json`, rendered on the hotspot | `reflectors.json` (canonical, `format` 1) and the gateway files `YSFHosts.json`, `P25Hosts.json`, `NXDNHosts.json`, `M17Hosts.txt`; no D-Star file while DVRef's D-Star listings are paused | `reflectors.json` 2.0 MB (256 KB brotli); the four gateway files 723 KB; YSF 1783, P25 538, NXDN 487, M17 182, URF 162, DMR networks 200 | Site rebuilt every 2 h, deployed when a byte changes; clients at most hourly, every 6 h suggested; weak `ETag`, 304 to a conditional GET; `max-age=3600` | CC BY 4.0, credit and "modified" note, no endorsement; DVRef [AUP](https://dvref.com/aup/); the site's rules, see below | Site read 2026-12-20, #431; the hotspot fetch is #11 | Bundled snapshot (`hostfiles-data` branch) today; the hotspot fetch is #11 |
+| YSF, P25, NXDN, M17, URF, D-Star reflectors; DMR networks | DVRef's registry, through project hosting: `https://hostfiles.nz0p.com/` (built by [dvHostFileGeneration](https://github.com/gx1400/dvHostFileGeneration) from DVRef's API with the project token). Hotspots never call DVRef. Which file the hotspot takes is decision 87: `reflectors.json`, rendered on the hotspot | `reflectors.json` (canonical, `format` 1) and the gateway files `YSFHosts.json`, `P25Hosts.json`, `NXDNHosts.json`, `M17Hosts.txt`; no D-Star file while DVRef's D-Star listings are paused | `reflectors.json` 2.0 MB (256 KB brotli); the four gateway files 723 KB; YSF 1783, P25 538, NXDN 487, M17 182, URF 162, DMR networks 200 | Site rebuilt every 2 h, deployed when a byte changes; clients at most hourly, every 6 h suggested; weak `ETag`, 304 to a conditional GET; `max-age=3600` | CC BY 4.0, credit and "modified" note, no endorsement; DVRef [AUP](https://dvref.com/aup/); the site's rules, see below | Site read 2026-12-20, #431 | The hotspot's own download every 6 hours ([below](#the-reflector-lists-source), #741); the bundled snapshot (`hostfiles-data` branch) until the first one |
 | BrandMeister talkgroup names | `BrandMeister`'s public API: `https://api.brandmeister.network/v2/talkgroup` (`talkgroup.all` in its [API docs](https://api.brandmeister.network/docs)) | JSON object, talkgroup number → name (`{"91":"World-wide",...}`), UTF-8 with `\u` escapes; a few names end in `\r\n`; registered talkgroups only (no name for TG 313136) | 45 KB, 1852 talkgroups | No `ETag`/`Last-Modified`, `cache-control: no-cache`; `x-ratelimit-limit: 60` | No published terms, see below | 2026-12-19, #219 | MMDVM-Display's `groups.txt` (Nextion layout 3); the web's DMR link control and talkgroup picker (decision 109) |
 | DMR talkgroups (TGIF) | Not chosen yet | | | | | No (#11) | |
 | DMR network presets | Each network's own pages and APIs (BrandMeister's `api.brandmeister.network/v2/master`, ADN's `adn.systems/api/status`, FreeDMR's host list, ...), read by fs-analyst and listed per entry under `sources`; nothing from QSO One or another app. AmComm's shared password is from Pi-Star's `DMR_Hosts.txt` only | `crates/ferrospot-config/data/dmr-networks.toml` in the repo, checked when loaded (`dmr_presets.rs`) | 8 networks, 143 servers | By hand, re-checked when a network changes its servers; each entry carries its `checked` date | The networks' public facts; Pi-Star's file states no terms (#11) | 2026-12-22, #636 | The DMR network picker (#636 part 2) |
@@ -69,6 +69,9 @@ HTML (`<p>More info on <a …>`); the server sends them as plain text, with
 the tags dropped, and the web shows them as text. No user counts, online
 state or last-heard time are sent: the snapshot has none that mean it
 (`last_verified_at` is DVRef's own check date).
+
+URF reflectors that serve M17 aren't in the M17 list yet; see
+[URF reflectors in the M17 list](research/urf-m17-host-files.md) (#845).
 
 ## A source of your own
 
@@ -144,12 +147,34 @@ url = "https://hosts.example.org/reflectors.json"
 allow_local = false   # public addresses only; true for your own network
 ```
 
-**Not downloaded yet.** This version checks and stores the setting, and
-still uses the lists that came with the image. The download and the
-rendering of the gateway files are built and tested (below) but nothing
-starts them: the schedule (every 6 hours) comes in the next part of #741
-and #11, and nothing in this table changes what the hotspot does until
-then.
+**When it is downloaded** (decision 87; the details are decision 133). The
+hotspot downloads the file by itself while `enabled = true`, which is the
+default, also for a config from before this table existed. `enabled =
+false` stops it: the copy on the hotspot stays in use and nothing is asked.
+
+- **Every 6 hours**, at a second of the six hours that is drawn once per
+  hotspot and kept in `reflectors-status.json`, so hotspots don't all ask
+  at the same time and each keeps its time across restarts.
+- **Soon after the start** (10 to 60 seconds) when the copy on the hotspot
+  isn't from `url`: the lists that came with the image (also a newer
+  image's, seeded over a download), or a copy from another source. The
+  same after you change `url`.
+- **Never the same `url` more often than once an hour**, whatever asks:
+  the schedule, a retry, a restart, an update of the image, or a source
+  set to another address and back. This is the site's rule ("at most
+  once per hour"), kept for every source.
+- **With the validators of the copy in use** (`ETag`, `Last-Modified`)
+  when that copy came from the same `url`: an unchanged file costs one
+  small answer (304), and only the time of the check is written.
+- **A failed download is tried again** after an hour, then two, four and
+  six, each delay 20 % longer or shorter at random. When the server names
+  a longer wait (`Retry-After` with 429 or 503, up to a day), that wait is
+  kept, also across a restart.
+
+The clock of a board without a real-time clock is wrong until its first
+time sync. The hourly rule is therefore also kept on a clock that doesn't
+jump, and a time in the status file that lies in the future counts as an
+hour from the start.
 
 **What a download must pass** (decision 123). The file is fetched from
 `url` under the address rule above, also for every redirect, with at most
@@ -159,11 +184,18 @@ use it is checked:
 - it is JSON with `format` 1, the format this version reads;
 - its `source.license` is still `CC-BY-4.0`;
 - it lists at least one reflector (YSF, P25, NXDN, M17 or URF);
+- it has at most 20,000 entries, all lists together (about 3,400 in 2026):
+  the size limit alone doesn't bound the memory it takes to render them
+  (decision 138);
 - no list has more than 25 % fewer entries than in the last copy accepted
   from the same `url`. The copy that came with the image, and a copy from
   another `url`, are not compared: a mirror of your own may be shorter.
-
-- the gateway files can be rendered from it (next section).
+  This counts the entries of `reflectors.json`, as the generator's own
+  check does, not the records that reach a gateway file;
+- the gateway files can be rendered from it (next section);
+- a "not changed" answer (304) counts only when the request carried the
+  validators of the copy in use (`ETag`, `Last-Modified`). Otherwise it
+  says nothing about that copy and is a failure.
 
 A file that passes is written next to `reflectors.json` and renamed into
 place, and the gateway files after it. Anything else (a refused address, a
@@ -174,6 +206,23 @@ the copy in use came from, when, its entries per list, and for the last
 attempt that failed: when, the kind of failure and a sentence saying why.
 That sentence never quotes the downloaded file. The Host files page will
 show it (a later part of #741).
+
+The status file also keeps this hotspot's time in the six hours, and what
+the schedule needs to stay within the site's rule of one request an hour
+across restarts: when and where the last request went, written **before**
+the request is sent (a request whose time can't be written isn't sent),
+and the time before which the server asked not to be asked again
+(`Retry-After` with 429 or 503).
+
+CI asks no real server for the lists: the simulator's config turns the
+download off, and so does every config the UX suite's operator journey
+applies; the suite fails if that instance's status file exists.
+
+**A newer image.** When an update of the image brings a newer snapshot
+than the downloaded copy, `seed-hostfiles` puts it in place at the start.
+A download then sees that the files are no longer the ones the status
+describes (`GENERATED_AT` differs) and treats them as the image's copy:
+it asks for the whole file, without validators, and compares no counts.
 
 **The gateway files** (decisions 87 and 124). The gateways don't read
 `reflectors.json`: the hotspot renders their files from it with
@@ -195,11 +244,13 @@ the same image.
   from the file's `source`. A file with no credit is refused.
 - **What is taken from the file is limited.** Only the members above are
   read, so a member a newer generator adds changes nothing. An address must
-  be an IPv4 address in `ipv4` or an IPv6 address in `ipv6`, public or on
-  your own network (`10.x`, `192.168.x`, …, as a list of your own may name
-  a reflector there). A name, the hotspot itself, a link-local, metadata or
-  reserved address is dropped, and with it a record that has no other
-  address. Port 0 is dropped. The credit, the licence and acceptable-use
+  be an IPv4 address in `ipv4` or an IPv6 address in `ipv6`, and a public
+  one. An address on your own network (`10.x`, `192.168.x`, …) is kept
+  only with `allow_local = true`, for a list of your own that names a
+  reflector there: without it, no downloaded list can point a gateway into
+  your network (decision 138). A name, the hotspot itself, a link-local,
+  metadata or reserved address is always dropped, and with it a record
+  that has no other address. Port 0 is dropped. The credit, the licence and acceptable-use
   addresses and the "modified" note must each be one line of at most 300
   characters without control characters, and `generated_at` a UTC time
   (`2026-12-24T12:00:00Z`); otherwise the whole file is refused. Names and
@@ -242,6 +293,10 @@ m17 = [
   "M17-SEC 44.6.128.98 17000",
   "M17-ABC m17.example.org 17000",
 ]
+ysf = [
+  "US-MyRoom ysf.example.org 42000",
+  "32453 192.0.2.20 42000",   # a listed reflector, by its ID
+]
 ```
 
 **Yours win.** An entry adds to the downloaded list, or replaces its entry
@@ -267,6 +322,7 @@ name may be listed once.
 | List | File | A line | Rules | How it reaches the gateway |
 |---|---|---|---|---|
 | `m17` | `M17Hosts.txt` | `NAME ADDRESS PORT` | Name: an upper-case letter and then 5 or 6 upper-case letters, digits or `-` (6 or 7 characters, like `M17-ABC` or `URF987`): the names m17-gateway can link to with a module, since it exits at start on any other (`inet.ValidateReflector`). Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Written as `M17Hosts-own.txt` next to `m17-gateway.ini` in the in-memory rendered directory, and named there as `[Reflector] OverrideHostFile`, which m17-gateway looks a name up in before `HostFile`. A hostname is passed on as it is: m17-gateway resolves it each time it links, and logs a name that doesn't resolve as a failed link |
+| `ysf` | `YSFHosts.json` | `NAME ADDRESS PORT` | Name: the one YSFGateway shows, two letters (a country, or `XX`), `-`, then letters, digits, `-` or `_`, 16 characters at most (`US-MyRoom`, `XX-Test`), compared as YSFGateway compares it, case aside; or a listed reflector's 5-digit ID (`32453`), for a name with a space in it. Address: IPv4, IPv6 or a hostname. Port: 1-65535 | Merged into `YSFHosts-merged.json` in the in-memory rendered directory, which `YSFGateway.ini` names as `[YSF Network] Hosts` only while you have entries (decision 139). A listed reflector keeps its country, description and user count and takes your addresses and port; a new name gets the first free ID counting down from 99999; an ID that isn't listed is left out. A hostname is looked up when the list is built, and the first IPv4 and IPv6 address are kept; one with no address is left out, and the log says so with its line |
 
 M17 link control (`POST /api/v1/links/m17`) and its reflector names
 (`GET /api/v1/links`) take the same merged list and work with your own
@@ -277,10 +333,23 @@ picker's *Yours* tag. `own` is signed in only: an anonymous viewer gets
 `"own": []` (decision 98). The picker's
 detail list (`GET /api/v1/hostfiles/m17-reflectors`) doesn't carry them yet.
 
-**Not yet (later parts of #740):** `YSFHosts.json`, the D-Star host files
+**The YSF list is built by the hotspot**, because YSFGateway reads only one
+host file: at each apply and at start, and again every 10 minutes, so a
+newer downloaded list or a hostname's new address reaches it. A rebuild
+doesn't restart YSFGateway, which reads the file again within the hour
+(`ReloadTime`); a change to your entries does (`YSFHosts-own.txt`, beside
+`YSFGateway.ini`, holds them as given). YSF link control
+(`POST /api/v1/links/ysf`), the startup reflector check and the YSF
+picker's list (`GET /api/v1/hostfiles/ysf-reflectors`) read the merged
+list, so a reflector of yours can be the startup or a link target, also
+with no downloaded list yet. System → Host files counts the downloaded
+list.
+
+**Not yet (later parts of #740):** the YSF box and the *Yours* tag in the
+YSF picker, the D-Star host files
 (until then, your own files in `/config/dstar-hosts/`, see
-[dstar.md](dstar.md)), talkgroup names and DMR IDs; a text box per list in
-Settings → Host files. Until the text boxes exist, the list is edited in
+[dstar.md](dstar.md)), talkgroup names and DMR IDs. Settings → Host files
+has a box for M17 only so far; until a list has its box, it is edited in
 `/config/ferrospot.toml` or sent with `PUT /api/v1/config`.
 
 **Moving a hand-added line over.** Take the line out of
@@ -379,6 +448,36 @@ DMR is on and either `[display]` is a Nextion with `screen_layout = 3` or a
 and only with `[hostfiles.talkgroups] enabled` (the default). Turned off, a
 copy already there is still used, as is a file of your own (JSON, or one
 `91 Worldwide` line each).
+
+**Names on calls (#425).** A DMR group call in the status, the stream and
+the history carries the talkgroup's name as `to_name`, so every viewer's
+Activity can show it without asking for the list. The hotspot reads
+`groups.txt` when it starts, when the config is applied and when the file's
+time stamp changes (looked at once a minute), and names a call when it
+starts. The list is `BrandMeister`'s, so only a slot whose talkgroups reach
+`BrandMeister` under their own number is named:
+
+- DMR is on, and at least one enabled network carries the slot's talkgroups
+  (`pass_all_tg`, or a `tg_dyn_rewrite` rule on it);
+- every network that does is `BrandMeister`;
+- no enabled network renumbers the slot's group calls (`tg_rewrite` or
+  `type_rewrite` from the slot, `src_rewrite` to it);
+- the radio-side talkgroup of a dynamic rule (TG 9 in *Radio and web*) is
+  never named: it carries whichever talkgroup was selected last.
+
+Anything else keeps its number alone (a talkgroup on TGIF or DMR+, a slot
+two networks share, a talkgroup the list doesn't have, such as TG 313136).
+So with `BrandMeister` on one slot and another network on the other, only
+the `BrandMeister` slot is named. A `tg_rewrite`, `type_rewrite` or
+`src_rewrite` rule on a slot turns naming off for that slot, even one that
+maps a talkgroup to itself; a dynamic rule leaves the slot named except
+for its radio-side talkgroup. A file of your own is read like a downloaded
+one, but names only `BrandMeister` slots: with the download off and a
+TGIF-only hotspot, nothing is named.
+A call is named only by the message that starts it: calls already listed
+are not renamed when the list or the config changes.
+The names are held in memory only while a slot qualifies: 24 bytes plus
+the name per talkgroup, under 100 KB for the 1,852 names of 2026.
 
 **Fetch.** `GET https://api.brandmeister.network/v2/talkgroup` (the `url`
 setting) with the same `User-Agent` as the DMR ID download, `Accept:

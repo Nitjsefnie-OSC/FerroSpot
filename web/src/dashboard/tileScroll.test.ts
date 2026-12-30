@@ -2,8 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   applyTileBounds,
   clearTileBounds,
+  fitHeight,
+  foldedHeight,
+  markCellOverflow,
   measureSlot,
   onTileScroll,
+  pagerBounds,
+  scrollAtOnce,
   tileBounds,
   TILE_FLOOR,
   updateMore,
@@ -76,6 +81,17 @@ function slot(card: string, { h, client, scroll, folded = false }: { h: number; 
   return { el, body }
 }
 
+describe('pagerBounds (#713)', () => {
+  it('bounds as tileBounds does, and nothing in the short class', () => {
+    const pages = [['a', 'b']]
+    const natural = of({ a: 900, b: 200 })
+    expect(pagerBounds(false, pages, of({ a: 300, b: 200 }), natural, 500, 10)).toEqual(
+      tileBounds(pages, of({ a: 300, b: 200 }), natural, 500, 10),
+    )
+    expect(pagerBounds(true, pages, of({ a: 300, b: 200 }), natural, 500, 10).size).toBe(0)
+  })
+})
+
 describe('the DOM side', () => {
   afterEach(() => vi.restoreAllMocks())
 
@@ -137,6 +153,91 @@ describe('the DOM side', () => {
     expect(a.body.style.getPropertyValue('--tile-room')).toBe('')
   })
 
+  it('marks a grid card taller than its cell as the scroll region, and unmarks it when it fits (#426)', () => {
+    const a = slot('Radio', { h: 300, client: 250, scroll: 600 })
+    markCellOverflow([a.el])
+    expect(a.el.style.maxHeight).toBe('')
+    expect(a.body).toHaveAttribute('role', 'region')
+    expect(a.body).toHaveAttribute('aria-label', 'Radio, more to scroll')
+    expect(a.body).toHaveAttribute('tabindex', '0')
+    expect(a.body).toHaveAttribute('data-more')
+    expect(a.body.style.getPropertyValue('--tile-room')).toBe('250px')
+    // Again, unchanged: still marked.
+    markCellOverflow([a.el])
+    expect(a.body).toHaveAttribute('data-overflow')
+    const fits = slot('Modes', { h: 80, client: 40, scroll: 40 })
+    markCellOverflow([fits.el])
+    expect(fits.body).not.toHaveAttribute('role')
+    // Folded, a body shows nothing: no region. A slot with no tile is left alone.
+    const folded = slot('Radio', { h: 48, client: 0, scroll: 600, folded: true })
+    folded.body.setAttribute('data-overflow', '')
+    markCellOverflow([folded.el])
+    expect(folded.body).not.toHaveAttribute('data-overflow')
+    expect(() => markCellOverflow([document.createElement('div')])).not.toThrow()
+  })
+
+  it('measures what a folded card needs: its header, padding and border, and the edit bar (#426)', () => {
+    const el = document.createElement('div')
+    el.innerHTML = '<div class="edit-bar"></div><section class="card tile"><div class="tile-header"></div></section>'
+    document.body.append(el)
+    const card = el.querySelector<HTMLElement>('.tile')!
+    card.style.padding = '12px'
+    card.style.border = '1px solid'
+    el.querySelector<HTMLElement>('.edit-bar')!.style.marginBottom = '8px'
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('tile-header') ? 52 : this.classList.contains('edit-bar') ? 36 : 0
+    })
+    expect(foldedHeight(el)).toBe(36 + 8 + 52 + 24 + 2)
+    el.querySelector('.edit-bar')!.remove()
+    expect(foldedHeight(el)).toBe(52 + 24 + 2)
+    expect(foldedHeight(document.createElement('div'))).toBe(0)
+    el.remove()
+  })
+
+  it('measures what a card needs to show its content whole (#426, Fit to content)', () => {
+    const el = document.createElement('div')
+    el.innerHTML =
+      '<div class="edit-bar"></div><section class="card tile"><div class="tile-header"></div>' +
+      '<div class="tile-body"><div class="tile-body-inner"><p></p><ul></ul></div></div></section>'
+    document.body.append(el)
+    const body = el.querySelector<HTMLElement>('.tile-body-inner')!
+    body.style.paddingBottom = '4px'
+    el.querySelector('ul')!.style.marginBottom = '6px'
+    // A 300 px card, its body showing 200 px from 80 px down, scrolled by 50.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(300)
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200)
+    body.scrollTop = 50
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return { top: 80, bottom: this.tagName === 'UL' ? 420.2 : 280 } as DOMRect
+    })
+    // The last part ends 340.2 px under the body's top: 50 scrolled, 6 margin, 4 padding.
+    expect(fitHeight(el)).toBe(300 - 200 + Math.ceil(340.2 + 50 + 6 + 4))
+    // Shorter than its cell, it measures less than the card takes now.
+    vi.mocked(Element.prototype.getBoundingClientRect).mockImplementation(function (this: Element) {
+      return { top: 80, bottom: this.tagName === 'UL' ? 170 : 280 } as DOMRect
+    })
+    body.scrollTop = 0
+    expect(fitHeight(el)).toBe(100 + 90 + 6 + 4)
+    // Folded, empty or no card: nothing to measure.
+    el.querySelector('.tile')!.setAttribute('data-collapsed', '')
+    expect(fitHeight(el)).toBe(0)
+    el.querySelector('.tile')!.removeAttribute('data-collapsed')
+    body.replaceChildren()
+    expect(fitHeight(el)).toBe(0)
+    expect(fitHeight(document.createElement('div'))).toBe(0)
+    el.remove()
+  })
+
+  it('caps no card in the short class (#713): no bound, no region, no fade', () => {
+    const a = slot('Satellites', { h: 300, client: 250, scroll: 600 })
+    const sizes = new Map<string, SlotSize>([['Satellites', { natural: 650, chrome: 50 }]])
+    applyTileBounds([a.el], new Map([['Satellites', 300]]), sizes)
+    expect(a.body).toHaveAttribute('role', 'region')
+    applyTileBounds([a.el], pagerBounds(true, [['Satellites']], () => 300, () => 650, 300, 10), sizes)
+    expect(a.el.style.maxHeight).toBe('')
+    for (const attr of ['role', 'aria-label', 'tabindex', 'data-overflow', 'data-more']) expect(a.body).not.toHaveAttribute(attr)
+  })
+
   it('clears every bound and region', () => {
     const a = slot('Activity', { h: 300, client: 250, scroll: 600 })
     const b = slot('Modes', { h: 80, client: 40, scroll: 40 })
@@ -156,5 +257,22 @@ describe('the DOM side', () => {
     body.scrollTop = 349
     updateMore(body)
     expect(body).not.toHaveAttribute('data-more')
+  })
+})
+
+describe('scrollAtOnce (#842 part A)', () => {
+  it('scrolls the track with behavior instant, past its smooth scrolling', () => {
+    const track = document.createElement('div')
+    const scrollTo = vi.fn()
+    track.scrollTo = scrollTo as unknown as HTMLElement['scrollTo']
+    scrollAtOnce(track, 780)
+    expect(scrollTo).toHaveBeenCalledWith({ left: 780, behavior: 'instant' })
+  })
+
+  it('sets scrollLeft where the browser has no scrollTo', () => {
+    const track = document.createElement('div')
+    Object.defineProperty(track, 'scrollTo', { value: undefined })
+    scrollAtOnce(track, 390)
+    expect(track.scrollLeft).toBe(390)
   })
 })

@@ -2,9 +2,12 @@
 # Unit tests for the repo's shell scripts: the container helpers in
 # rootfs/usr/local/lib/ferrospot/, the mosquitto s6 run script,
 # scripts/upstream-refs.sh, scripts/gha-cache-prune.sh (stub gh),
-# scripts/ci-changes.sh and
+# scripts/ci-changes.sh, scripts/ci-ok.sh, scripts/ux-shard.sh (stub lister) and
 # scripts/screenshots.sh (its argument checks and container-engine handling,
-# with stub docker and podman).
+# with stub docker and podman) and scripts/captured.sh (#816; it also checks
+# this repo's own img/screenshots/captured/ entries), the auto-update
+# pre-check drop-in's command line (stub podman, #661), and runs
+# scripts/decisions.mjs --check on this repo's docs/decisions/ (#814).
 #
 # Each test runs a copy of the script whose absolute container paths (/data,
 # /run/ferrospot, /usr/share/ferrospot, /usr/local/lib/ferrospot) point into
@@ -343,6 +346,101 @@ expect "the image installs ferrospot where the health check runs it" \
 	grep -qF -- '"/out/usr/local/bin/$b"' "$root/Dockerfile"
 expect "quadlet's start waits for healthy" grep -qxF -- 'Notify=healthy' "$q"
 
+# --- deploy/podman-auto-update.service.d (#179, #661) ------------------------
+# The drop-in's ExecCondition, read the way systemd reads it (a backslash at
+# a line's end joins the next line with a space; `$$` is a `$`), runs against
+# a stub podman: `ps` lists $sb/names, and `exec <name>` exits with the code
+# in $sb/rc/<name> (0 when there is none) and logs the call.
+wait_idle_condition() {
+	sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' \
+		"$root/deploy/podman-auto-update.service.d/50-ferrospot-wait-idle.conf" |
+		sed -n "s/^ExecCondition=\/bin\/sh -c '\(.*\)'\$/\1/p" |
+		sed -e 's/\$\$/$/g' -e 's#/usr/bin/podman#podman#g'
+}
+podman_stub() {
+	mkdir -p "$sb/rc"
+	: >"$sb/names"
+	stub podman '
+case "$1" in
+ps)
+	echo "ps $*" >>"'"$sb"'/calls"
+	[ -f "'"$sb"'/ps-fails" ] && exit 125
+	cat "'"$sb"'/names" ;;
+exec)
+	echo "exec $2 ${3:-} ${4:-} ${5:-}" >>"'"$sb"'/calls"
+	if [ -f "'"$sb"'/rc/$2" ]; then exit "$(cat "'"$sb"'/rc/$2")"; fi
+	exit 0 ;;
+*) exit 2 ;;
+esac'
+}
+
+begin "wait-idle drop-in: the condition is found and is one sh command"
+cmd=$(wait_idle_condition)
+expect "found" test -n "$cmd"
+printf '%s\n' "$cmd" >"$out"
+expect "no systemd escapes left" lacks "$out" '$$'
+expect "no continuation left" lacks "$out" "\\"
+expect "lists containers by the auto-update label" has "$out" 'ps --filter label=io.containers.autoupdate'
+expect "no fixed container name" lacks "$out" 'exec ferrospot '
+
+begin "wait-idle drop-in: one idle FerroSpot lets the update run"
+podman_stub
+echo ferrospot >"$sb/names"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "asked it" has "$sb/calls" 'exec ferrospot ferrospot --wait-idle 600'
+
+begin "wait-idle drop-in: any name, and every container is asked"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "asked the first" has "$sb/calls" 'exec ferrospot-mmdvm ferrospot --wait-idle 600'
+expect "asked the second" has "$sb/calls" 'exec ferrospot-hat ferrospot --wait-idle 600'
+
+begin "wait-idle drop-in: a call on the second radio skips the run"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+echo 75 >"$sb/rc/ferrospot-hat"
+run sh -c "$(wait_idle_condition)"
+expect "exits 1 (systemd skips the run, unit not failed)" status_is 1
+expect "names the busy container" has "$out" 'ferrospot-hat: a call is still on air, so this run is skipped'
+
+begin "wait-idle drop-in: a call on the first radio stops the check there"
+podman_stub
+printf 'ferrospot-mmdvm\nferrospot-hat\n' >"$sb/names"
+echo 75 >"$sb/rc/ferrospot-mmdvm"
+run sh -c "$(wait_idle_condition)"
+expect "exits 1" status_is 1
+expect "the second isn't asked" lacks "$sb/calls" 'exec ferrospot-hat'
+
+begin "wait-idle drop-in: a container that isn't FerroSpot is passed over"
+podman_stub
+printf 'nginx\nferrospot\n' >"$sb/names"
+echo 127 >"$sb/rc/nginx"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "says nothing about it" lacks "$out" 'nginx'
+expect "still asks FerroSpot" has "$sb/calls" 'exec ferrospot ferrospot'
+
+begin "wait-idle drop-in: a failed check is logged and doesn't hold the update"
+podman_stub
+printf 'ferrospot\n' >"$sb/names"
+echo 125 >"$sb/rc/ferrospot"
+run sh -c "$(wait_idle_condition)"
+expect "exits 0" status_is 0
+expect "logs it with the status" has "$out" 'ferrospot: the idle check failed (exit 125), so it does not hold the update back'
+
+begin "wait-idle drop-in: no containers, or podman ps failing"
+podman_stub
+run sh -c "$(wait_idle_condition)"
+expect "none: exits 0" status_is 0
+expect "none: no exec" lacks "$sb/calls" 'exec'
+touch "$sb/ps-fails"
+run sh -c "$(wait_idle_condition)"
+expect "ps fails: exits 0" status_is 0
+expect "ps fails: logged" has "$out" 'podman ps failed, so no container was checked for a call'
+
 # --- run-when-configured ------------------------------------------------
 
 begin "run-when-configured: waits without an INI"
@@ -362,16 +460,26 @@ expect "not the wrapper" lacks "$out" "wrapper"
 expect "idles with sleep infinity" has "$out" "sleep-stub infinity"
 expect "does not start the program" lacks "$out" "prog-stub"
 
-begin "run-when-configured: starts with the INI"
+begin "run-when-configured: starts with the INI, through backoff-wait"
 s=$(sandbox "$root/rootfs/usr/local/lib/ferrospot/run-when-configured")
+cp "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" "$sb/lib/"
 stub sleep 'echo "sleep-stub $*"'
 stub Prog 'echo "prog-stub $*"'
-mkdir -p "$sb/data/rendered"
+mkdir -p "$sb/data/rendered" "$sb/svc"
 : >"$sb/data/rendered/Prog.ini"
-run "$s" "$sb/data/rendered/Prog.ini" Prog --flag
+rc=0
+(cd "$sb/svc" && PATH="$sb/bin:$PATH" FSP_LIB_DIR="$sb/lib" "$s" "$sb/data/rendered/Prog.ini" Prog --flag) >"$out" 2>&1 || rc=$?
 expect "exits 0" status_is 0
 expect "passes args then the INI" has "$out" "prog-stub --flag $sb/data/rendered/Prog.ini"
 expect "does not sleep" lacks "$out" "sleep-stub"
+# A back-off recorded by backoff-finish is waited out first (#742).
+stub date 'echo 1000'
+echo "3 8 1006" >"$sb/svc/backoff"
+rc=0
+(cd "$sb/svc" && PATH="$sb/bin:$PATH" FSP_LIB_DIR="$sb/lib" "$s" "$sb/data/rendered/Prog.ini" Prog) >"$out" 2>&1 || rc=$?
+expect "waits the back-off out" has "$out" "svc: stopped 3 times in a row; trying again in 6 s"
+expect "sleeps the rest" has "$out" "sleep-stub 6"
+expect "then starts it" has "$out" "prog-stub $sb/data/rendered/Prog.ini"
 
 begin "dstargateway-log: after render-config, which needs /run/ferrospot empty (#634)"
 d6="$root/rootfs/etc/s6-overlay/s6-rc.d/dstargateway-log"
@@ -496,6 +604,32 @@ for missing in spi gpio snd; do
 	expect "does not start it" lacks "$out" "rwc-stub"
 done
 
+# M17 alone on an MMDVM modem (#838): only its serial port is needed.
+m17_mmdvm_ini() {
+	printf '[MQTT]\nHost=127.0.0.1\nPort=1883\n\n[Modem]\nType=mmdvm\nProtocol=uart\nPort=%s\n' "$1" \
+		>"$sb/run/rendered/m17-gateway.ini"
+}
+
+begin "m17-gateway run script: an MMDVM modem with its port starts"
+s=$(m17_run)
+rm -f "$sb/dev/spidev0.0" "$sb/dev/gpiochip0"
+rmdir "$sb/dev/snd"
+: >"$sb/dev/ttyAMA0"
+m17_mmdvm_ini "$sb/dev/ttyAMA0"
+run env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s"
+expect "exits 0" status_is 0
+expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
+expect "does not sleep" lacks "$out" "sleep-stub"
+
+begin "m17-gateway run script: an MMDVM modem without its port idles"
+s=$(m17_run)
+m17_mmdvm_ini "$sb/dev/ttyACM9"
+run env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s"
+expect "exits 0" status_is 0
+expect "says why" has "$out" "cannot use the modem's serial port $sb/dev/ttyACM9"
+expect "sleeps instead of crash-looping" has "$out" "sleep-stub infinity"
+expect "does not start it" lacks "$out" "rwc-stub"
+
 # An unlisted reflector (#742): m17-gateway would exit at once and s6 restart
 # it every 2 s. m17_linked <name> [override file]: the INI linked to <name>,
 # with $sb/hosts as its host file.
@@ -508,7 +642,12 @@ m17_linked() {
 	fi
 	printf '# M17-SEC 192.0.2.9 17000\nM17-TWO 192.0.2.8\nM17-M17 192.0.2.10 17000\n' >"$sb/hosts"
 }
-m17_go() { run env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s"; }
+# In the service directory, where the run script keeps reflector-wait.
+m17_go() {
+	mkdir -p "$sb/svc"
+	rc=0
+	(cd "$sb/svc" && PATH="$sb/bin:$PATH" env -u FSP_RENDERED_DIR FSP_DEV_DIR="$sb/dev" "$s") >"$out" 2>&1 </dev/null || rc=$?
+}
 
 begin "m17-gateway run script: a listed reflector starts"
 s=$(m17_run)
@@ -523,12 +662,17 @@ begin "m17-gateway run script: an unlisted reflector waits, not restarts"
 s=$(m17_run)
 m17_linked M17-SEC
 # The third look finds it, as after a list refresh.
-stub sleep 'echo "sleep-stub $*"
+stub sleep 'echo "sleep-stub $* marker=$(cat reflector-wait)"
 n=$(dirname "$0")/naps
 echo x >>"$n"
 [ "$(wc -l <"$n")" -lt 2 ] || echo "M17-SEC 192.0.2.9 17000" >>"$(dirname "$0")/../hosts"'
+# A stale marker from an earlier wait is replaced.
+mkdir -p "$sb/svc"
+echo M17-OLD >"$sb/svc/reflector-wait"
 m17_go
 expect "exits 0" status_is 0
+expect "names the reflector while it waits" count_is "$out" "marker=M17-SEC$" 2
+expect "clears it before starting" [ ! -e "$sb/svc/reflector-wait" ]
 expect "says why once" count_is "$out" "reflector M17-SEC isn't in the M17 reflector list $sb/hosts, so M17 stays off" 1
 expect "a comment or a short line doesn't list it" [ "$(wc -l <"$sb/bin/naps")" -eq 2 ]
 expect "looks every minute" count_is "$out" "sleep-stub 60" 2
@@ -552,6 +696,16 @@ printf 'M17-OWN	198.51.100.7 17000\n' >"$sb/own-hosts"
 m17_go
 expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
 expect "says nothing" lacks "$out" "isn't in"
+
+begin "m17-gateway run script: makes the control socket's directory, private (#819)"
+s=$(m17_run)
+m17_linked M17-M17
+printf '\n[Control]\nEnable=true\nSocket=%s\nMode=0600\n' "$sb/run/m17-gateway/control.sock" \
+	>>"$sb/run/rendered/m17-gateway.ini"
+m17_go
+expect "starts it" has "$out" "rwc-stub $sb/run/rendered/m17-gateway.ini m17-gateway -config"
+expect "the directory exists" [ -d "$sb/run/m17-gateway" ]
+expect "only the FerroSpot user may open it" mode_is "$sb/run/m17-gateway" "drwx------"
 
 begin "m17-gateway run script: RF only (no reflector) isn't checked"
 s=$(m17_run)
@@ -658,6 +812,226 @@ expect "exits 0" status_is 0
 expect "chains wait-for-dns with the state file" has "$out" \
 	"rwc-stub $sb/run/rendered/YSFGateway.ini $sb/lib/wait-for-dns $sb/svc/dns-wait YSFGateway"
 expect "removes the stale state file" [ ! -e "$sb/svc/dns-wait" ]
+
+# --- backoff-finish and backoff-wait (#742) -------------------------------
+
+# finish <exit code> <signal>: run backoff-finish in $sb/svc at Unix time
+# $sb/bin/now.
+finish() {
+	rc=0
+	(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-finish" "$@") >"$out" 2>&1 || rc=$?
+}
+at() {
+	echo "$1" >"$sb/bin/now"
+}
+backoff_is() { [ "$(cat "$sb/svc/backoff")" = "$1" ]; }
+backoff_sb() {
+	mkdir -p "$sb/svc"
+	stub date 'cat "$(dirname "$0")/now"'
+	at 1000
+}
+
+begin "backoff-finish: a program that keeps exiting backs off, doubling to 5 min"
+backoff_sb
+finish 1 0
+expect "exits 0" status_is 0
+expect "first wait 2 s" backoff_is "1 2 1002"
+expect "says it" has "$out" "svc: stopped (exit status 1); starting again in 2 s"
+# Each exit comes a moment after the last wait ended, as m17-gateway's
+# "reflector not found" does.
+t=1002
+for want in "2 4" "3 8" "4 16" "5 32" "6 64" "7 128" "8 256" "9 300" "10 300"; do
+	t=$((t + 1))
+	at "$t"
+	finish 1 0
+	d=${want#* }
+	expect "then ${want% *} exits: $d s" backoff_is "$want $((t + d))"
+	t=$((t + d))
+done
+expect "one line per exit" count_is "$out" "starting again" 1
+
+begin "backoff-finish: a crash by signal backs off too"
+backoff_sb
+finish 256 11
+expect "records it" backoff_is "1 2 1002"
+expect "names the signal" has "$out" "killed by signal 11"
+
+begin "backoff-finish: a minute of running starts from 2 s again"
+backoff_sb
+echo "6 64 1000" >"$sb/svc/backoff"
+at 1059
+finish 1 0
+expect "59 s isn't enough" backoff_is "7 128 1187"
+echo "6 64 1000" >"$sb/svc/backoff"
+at 1060
+finish 1 0
+expect "60 s resets it" backoff_is "1 2 1062"
+
+begin "backoff-finish: a stop or restart from s6 clears it"
+for how in "256 15" "256 9" "143 0" "130 0" "129 0"; do
+	backoff_sb
+	echo "6 64 1000" >"$sb/svc/backoff"
+	echo M17-SEC >"$sb/svc/reflector-wait"
+	# shellcheck disable=SC2086 # two words on purpose
+	finish $how
+	expect "$how: exits 0" status_is 0
+	expect "$how: no back-off" [ ! -e "$sb/svc/backoff" ]
+	expect "$how: no reflector wait" [ ! -e "$sb/svc/reflector-wait" ]
+	expect "$how: says nothing" [ ! -s "$out" ]
+done
+
+begin "backoff-finish: a damaged state file starts afresh"
+backoff_sb
+echo "x 64 y" >"$sb/svc/backoff"
+finish 1 0
+expect "first wait again" backoff_is "1 2 1002"
+# A leading zero would be read as octal, and 08 isn't a number then.
+echo "08 064 01000" >"$sb/svc/backoff"
+finish 1 0
+expect "a leading zero starts afresh" backoff_is "1 2 1002"
+expect "and still exits 0" status_is 0
+
+begin "backoff-finish: names a signal that backoff-wait passed on"
+backoff_sb
+finish 139 0
+expect "records it" backoff_is "1 2 1002"
+expect "names the signal" has "$out" "svc: stopped (killed by signal 11)"
+
+begin "backoff-wait: nothing recorded starts at once"
+mkdir -p "$sb/svc"
+stub sleep 'echo "sleep-stub $*"'
+stub Prog 'echo "prog-stub $*"'
+bw() {
+	rc=0
+	(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog -x) >"$out" 2>&1 || rc=$?
+}
+bw
+expect "starts it" has "$out" "prog-stub -x"
+expect "does not sleep" lacks "$out" "sleep-stub"
+stub date 'echo 2000'
+echo "4 16 1990" >"$sb/svc/backoff"
+bw
+expect "a back-off that's over starts at once" lacks "$out" "sleep-stub"
+echo "9 300 999999" >"$sb/svc/backoff"
+bw
+expect "never waits more than 5 min" has "$out" "sleep-stub 300"
+echo "9 300 x" >"$sb/svc/backoff"
+bw
+expect "a damaged file doesn't wait" lacks "$out" "sleep-stub"
+echo "08 300 2010" >"$sb/svc/backoff"
+bw
+expect "nor does a leading zero" lacks "$out" "sleep-stub"
+expect "which still starts it" has "$out" "prog-stub -x"
+stub Prog 'exit 3'
+bw
+expect "passes the program's exit status on" status_is 3
+
+begin "backoff-wait: a stop from s6 ends the wait"
+mkdir -p "$sb/svc"
+stub date 'echo 1000'
+stub sleep 'kill -TERM "$PPID"
+exec /bin/sleep 5'
+stub Prog 'echo "prog-stub $*"'
+echo "5 32 1032" >"$sb/svc/backoff"
+rc=0
+(cd "$sb/svc" && PATH="$sb/bin:$PATH" "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" Prog) >"$out" 2>&1 || rc=$?
+expect "exits 143" status_is 143
+expect "does not start the program" lacks "$out" "prog-stub"
+
+# The radio programs catch TERM and exit 0 (MMDVM-Host, the gateways,
+# MMDVM-Display, m17-gateway), so backoff-wait stays their parent: s6's
+# TERM goes to it. svc_start starts run-when-configured -> backoff-wait ->
+# the Prog stub from $sb/svc as s6 would (same pid throughout), and waits
+# until the stub runs; svc_end <signal> sends the signal to that pid (none:
+# let the stub end by itself) and puts the exit status in $rc, which s6
+# passes to finish.
+svc_start() {
+	mkdir -p "$sb/svc" "$sb/data/rendered"
+	: >"$sb/data/rendered/Prog.ini"
+	cp "$root/rootfs/usr/local/lib/ferrospot/backoff-wait" "$sb/lib/"
+	s=$(sandbox "$root/rootfs/usr/local/lib/ferrospot/run-when-configured")
+	# A background job starts with INT ignored, which a shell can't trap;
+	# s6 starts run with it at the default.
+	(cd "$sb/svc" && exec env --default-signal=INT PATH="$sb/bin:$PATH" FSP_LIB_DIR="$sb/lib" "$s" "$sb/data/rendered/Prog.ini" Prog) >"$sb/prog.out" 2>&1 &
+	svc=$!
+	n=0
+	until [ -e "$sb/running" ] || [ "$n" -ge 100 ]; do
+		/bin/sleep 0.05
+		n=$((n + 1))
+	done
+}
+svc_end() {
+	[ -z "${1:-}" ] || kill "-$1" "$svc"
+	rc=0
+	wait "$svc" || rc=$?
+}
+# radio_stub [status]: a stub like the radio programs: a TERM makes it exit
+# 0, a HUP doesn't stop it, and after about 2 s it exits by itself with
+# <status> (default 0).
+radio_stub() {
+	stub Prog 'trap "echo prog-term; exit 0" TERM
+trap "echo prog-hup" HUP
+: >"$(dirname "$0")/../running"
+n=0
+while [ "$n" -lt 40 ]; do /bin/sleep 0.05; n=$((n + 1)); done
+echo prog-done; exit '"${1:-0}"
+}
+
+begin "backoff-wait: a TERM from s6 to a program that exits 0 isn't a failure"
+radio_stub
+svc_start
+expect "the program runs" [ -e "$sb/running" ]
+svc_end TERM
+expect "passes the TERM on" has "$sb/prog.out" "prog-term"
+expect "exits 143" status_is 143
+backoff_sb
+echo "3 8 900" >"$sb/svc/backoff"
+finish "$rc" 0
+expect "finish clears the back-off" [ ! -e "$sb/svc/backoff" ]
+expect "and says nothing" lacks "$out" "stopped"
+
+begin "backoff-wait: the same program exiting 0 by itself backs off"
+radio_stub
+svc_start
+svc_end
+expect "ran to its end" has "$sb/prog.out" "prog-done"
+expect "exit status 0" status_is 0
+backoff_sb
+finish "$rc" 0
+expect "finish backs off" backoff_is "1 2 1002"
+expect "and says so" has "$out" "svc: stopped (exit status 0); starting again in 2 s"
+
+begin "backoff-wait: INT is a stop too, passed on as TERM"
+radio_stub
+svc_start
+svc_end INT
+expect "the program gets a TERM" has "$sb/prog.out" "prog-term"
+expect "exits 130" status_is 130
+
+begin "backoff-wait: HUP is passed on and isn't a stop"
+radio_stub 4
+svc_start
+svc_end HUP
+expect "the program gets the HUP" has "$sb/prog.out" "prog-hup"
+expect "and keeps running to its end" has "$sb/prog.out" "prog-done"
+expect "its own exit status" status_is 4
+
+begin "backoff-wait: a program killed by a signal passes 128 + n on"
+stub Prog ': >"$(dirname "$0")/../running"; kill -KILL $$'
+svc_start
+svc_end
+expect "exit status 137" status_is 137
+backoff_sb
+finish "$rc" 0
+expect "finish backs off" backoff_is "1 2 1002"
+expect "naming the signal" has "$out" "killed by signal 9"
+
+begin "finish scripts: every radio service backs off"
+for svc in dmrgateway dstargateway ysfgateway mmdvm-host mmdvm-display m17-gateway; do
+	f="$root/rootfs/etc/s6-overlay/s6-rc.d/$svc/finish"
+	expect "$svc has a finish script" [ -x "$f" ]
+	expect "$svc uses backoff-finish" has "$f" 'exec /usr/local/lib/ferrospot/backoff-finish "$@"'
+done
 
 # --- mosquitto run script -----------------------------------------------
 
@@ -1075,11 +1449,14 @@ expect "says nothing" [ ! -s "$out" ]
 
 prune() {
 	# gh stub: `cache list` prints $CACHES, `pr view <n>` answers OPEN for the
-	# PRs in $OPEN_PRS, `cache delete` logs the id.
+	# PRs in $OPEN_PRS, `cache delete` logs the id, or fails like gh for the
+	# ids in $GONE (already deleted) and $DENIED (any other error).
 	stub gh 'case "$1 $2" in
 "cache list") printf "%s\n" "$CACHES" ;;
 "pr view") echo "$3" >> "$PR_LOG"; case " $OPEN_PRS " in *" $3 "*) echo OPEN ;; *) echo MERGED ;; esac ;;
-"cache delete") echo "$3" >> "$DEL_LOG" ;;
+"cache delete") case " ${GONE:-} " in *" $3 "*) echo "X Could not find a cache matching $3 in $5" >&2; exit 1 ;; esac
+	case " ${DENIED:-} " in *" $3 "*) echo "HTTP 403: Resource not accessible by integration" >&2; exit 1 ;; esac
+	echo "$3" >> "$DEL_LOG" ;;
 *) exit 9 ;;
 esac'
 	echo "$root/scripts/gha-cache-prune.sh"
@@ -1105,6 +1482,32 @@ run env CACHES="$caches" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1
 expect "exits 0" status_is 0
 expect "no delete" [ ! -e "$sb/del" ]
 expect "lists what it would delete" has "$out" "would delete cache 3 (refs/pull/8/merge, 50 bytes)"
+
+begin "gha-cache-prune: a cache listed twice is deleted once"
+# The list is paged; caches created while it is read shift the pages, so one
+# id can come back twice (run 52100434696).
+s=$(prune)
+run env CACHES="2 refs/pull/7/merge 1048576
+3 refs/pull/7/merge 50
+2 refs/pull/7/merge 1048576" OPEN_PRS="" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "deleted each id once" [ "$(tr '\n' ' ' < "$sb/del")" = "2 3 " ]
+expect "summary counts it once" has "$out" "closed-PR caches: 2 (1 MiB); kept: 0"
+
+begin "gha-cache-prune: a cache already gone is not an error"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" GONE="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 0" status_is 0
+expect "goes on to the next cache" [ "$(tr '\n' ' ' < "$sb/del")" = "4 " ]
+expect "says it was gone" has "$out" "cache 2 (refs/pull/7/merge) already gone"
+expect "summary counts only what it deleted" has "$out" "closed-PR caches: 1 (1 MiB); kept: 3"
+
+begin "gha-cache-prune: any other delete error fails the run"
+s=$(prune)
+run env CACHES="$caches" OPEN_PRS="8" DENIED="2" PR_LOG="$sb/prs" DEL_LOG="$sb/del" "$s" gx1400/FerroSpot
+expect "exits 1" status_is 1
+expect "shows gh's error" has "$out" "HTTP 403"
+expect "stops there" [ ! -e "$sb/del" ]
 
 begin "gha-cache-prune: odd PR ref"
 s=$(prune)
@@ -1144,6 +1547,10 @@ changes "a script change" 'scripts/smoke-test.sh'
 expect "code (no trailing newline)" has "$out" "code=true"
 expect "no UX" has "$out" "ux=false"
 
+changes "the UX shard split (#911)" 'scripts/ux-shard.sh'
+expect "code" has "$out" "code=true"
+expect "UX" has "$out" "ux=true"
+
 changes "the Dockerfile" 'Dockerfile
 '
 expect "code" has "$out" "code=true"
@@ -1159,6 +1566,215 @@ expect "exits 0" status_is 0
 expect "runs everything" has "$out" "code=true"
 expect "with UX" has "$out" "ux=true"
 
+# --- scripts/ci-ok.sh ----------------------------------------------------
+
+# ciok <name> <event> <code> <ux> <job=result>...
+ciok() {
+	begin "ci-ok: $1"
+	rc=0
+	ev=$2 co=$3 u=$4
+	shift 4
+	EVENT=$ev CODE=$co UX=$u sh "$root/scripts/ci-ok.sh" "$@" >"$out" 2>&1 || rc=$?
+}
+always="changes=success lint-misc=success gitleaks=success"
+built="rust=success cargo-deny=success web=success diff-coverage=success image=success image-smoke=success"
+unbuilt="rust=skipped cargo-deny=skipped web=skipped diff-coverage=skipped image=skipped image-smoke=skipped"
+
+# $always and friends are word lists on purpose.
+# shellcheck disable=SC2086
+{
+	ciok "a pull request with everything green" pull_request true true $always $built ux=success
+	expect "passes" status_is 0
+	expect "says so" has "$out" "CI OK: passed"
+
+	ciok "a failed UX suite fails the pull request" pull_request true true $always $built ux=failure
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: failure -> fail"
+
+	ciok "a cancelled UX suite fails" pull_request true true $always $built ux=cancelled
+	expect "fails" status_is 1
+
+	ciok "UX skipped though its inputs changed (the image job passed)" pull_request true true $always $built ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: skipped -> fail"
+
+	ciok "UX skipped because its inputs didn't change" pull_request true false $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (its inputs didn't change)"
+
+	ciok "docs-only fast path" pull_request false false $always $unbuilt ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "rust: skipped -> ok (docs-only fast path)"
+
+	ciok "a code job skipped on a code change" pull_request true false $always \
+		rust=skipped cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "rust: skipped -> fail"
+
+	ciok "the merge queue runs no UX suite" merge_group true true $always $built ux=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux: skipped -> ok (pull requests only)"
+
+	ciok "a push to main" push true true $always $built ux=skipped
+	expect "passes" status_is 0
+
+	ciok "a failed job in the merge queue" merge_group true true $always \
+		rust=failure cargo-deny=success web=success diff-coverage=success image=success image-smoke=success ux=skipped
+	expect "fails" status_is 1
+
+	ciok "the changes job failed, so nothing ran" pull_request "" "" \
+		changes=failure lint-misc=success gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "the UX skip doesn't pass without the outputs" has "$out" "ux: skipped -> fail"
+	expect "nor does a code job's" has "$out" "rust: skipped -> fail"
+
+	ciok "a job that always runs was skipped" pull_request false false \
+		changes=success lint-misc=skipped gitleaks=success $unbuilt ux=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "lint-misc: skipped -> fail"
+
+	ciok "no event name" "" true true $always $built ux=skipped
+	expect "fails: an unknown event is treated as a pull request" status_is 1
+
+	ciok "a result GitHub doesn't have" pull_request true true $always $built ux=neutral
+	expect "fails" status_is 1
+
+	ciok "an argument without a result" pull_request true true $always ux=
+	expect "exits 2" status_is 2
+	expect "says which" has "$out" "not a job=result argument: ux="
+
+	# The UX suite runs as shards plus a report job (#911).
+	ciok "shards and report green" pull_request true true $always $built ux=success ux-report=success
+	expect "passes" status_is 0
+
+	ciok "a failed shard fails though the report merged" pull_request true true $always $built ux=failure ux-report=success
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux: failure -> fail"
+
+	ciok "a failed report fails (a test in no shard)" pull_request true true $always $built ux=success ux-report=failure
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux-report: failure -> fail"
+
+	ciok "the report skipped though the shards passed" pull_request true true $always $built ux=success ux-report=skipped
+	expect "fails" status_is 1
+	expect "names the job" has "$out" "ux-report: skipped -> fail"
+
+	ciok "both skipped: no UX change" pull_request true false $always $built ux=skipped ux-report=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux-report: skipped -> ok (its inputs didn't change)"
+
+	ciok "both skipped in the merge queue" merge_group true true $always $built ux=skipped ux-report=skipped
+	expect "passes" status_is 0
+	expect "gives the reason" has "$out" "ux-report: skipped -> ok (pull requests only)"
+}
+
+begin "ci-ok: no arguments"
+run sh "$root/scripts/ci-ok.sh"
+expect "exits 2" status_is 2
+expect "prints the usage" has "$out" "Usage:"
+
+# The workflow hands ci-ok.sh every job CI OK waits for: a job added to
+# `needs` without a result argument would never be checked.
+begin "ci-ok: ci.yml passes every needed job"
+needs=$(sed -n '/^  ci-ok:/,$p' "$root/.github/workflows/ci.yml" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n')
+expect "found the needs list" test -n "$needs"
+for job in $needs; do
+	expect "$job" has "$root/.github/workflows/ci.yml" "$job=\${{ needs.$job.result }}"
+done
+
+# --- scripts/ux-shard.sh (#911) ----------------------------------------------
+# A stub lister stands in for `playwright test --list`: call k prints
+# $sb/list.k (call 1 is the whole suite, calls 2 to 5 are shards 1 to 4), in
+# Playwright's format, and records its arguments.
+
+# shard_lists <all> <s1> <s2> <s3> <s4>: each a space-separated list of tests.
+shard_lists() {
+	k=1
+	for l in "$@"; do
+		: >"$sb/list.$k"
+		echo "Listing tests:" >>"$sb/list.$k"
+		for t in $l; do
+			printf '  %s.e2e.ts:1:1 › %s works\n' "$t" "$t" >>"$sb/list.$k"
+		done
+		echo "Total: 0 tests in 0 files" >>"$sb/list.$k"
+		k=$((k + 1))
+	done
+	echo 0 >"$sb/calls"
+	stub fake-playwright 'n=$(($(cat "$SB/calls") + 1)); echo "$n" >"$SB/calls"; echo "$*" >>"$SB/args"; cat "$SB/list.$n" 2>/dev/null || true'
+}
+uxshard() {
+	rc=0
+	SB=$sb PLAYWRIGHT="$sb/bin/fake-playwright" sh "$root/scripts/ux-shard.sh" "$@" >"$out" 2>&1 </dev/null || rc=$?
+}
+
+begin "ux-shard: every test in exactly one shard"
+shard_lists "a b c d e" "a" "b c" "d" "e"
+uxshard --check
+expect "exits 0" status_is 0
+expect "counts each shard" has "$out" "shard 2: 2 tests"
+expect "says all are covered" has "$out" "ok: all 5 tests, each in exactly one of 4 shards"
+expect "lists the whole suite first, without filters" has "$sb/args" "test --list"
+expect "lists shard 2 with its file filter and perf's settings pages left out" \
+	has "$sb/args" '/(p|q|r|sc)[^/]*\.e2e\.ts$ --grep-invert perf\.e2e\.ts .*\(/settings/'
+expect "lists shard 3 with perf's settings pages only" \
+	has "$sb/args" '/([e-o][^/]*|perf)\.e2e\.ts$ --grep-invert perf\.e2e\.ts (?!.*\(/settings/)'
+
+begin "ux-shard: a test in no shard fails"
+shard_lists "a b c d e" "a" "b" "d" "e"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the test" has "$out" "c.e2e.ts:1:1 › c works"
+expect "says why" has "$out" "in no shard"
+
+begin "ux-shard: a test in two shards fails"
+shard_lists "a b c" "a" "b" "c" "a"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the test" has "$out" "a.e2e.ts:1:1 › a works"
+expect "says why" has "$out" "in more than one shard"
+
+begin "ux-shard: an empty shard fails"
+shard_lists "a b" "a b" "" "x" "y"
+uxshard --check
+expect "exits 1" status_is 1
+expect "names the shard" has "$out" "shard 2 has no tests"
+
+begin "ux-shard: no tests listed fails"
+shard_lists "" "" "" "" ""
+uxshard --check
+expect "exits 1" status_is 1
+expect "says so" has "$out" "Playwright listed no tests"
+
+begin "ux-shard: usage"
+shard_lists "a"
+uxshard
+expect "no arguments exits 2" status_is 2
+expect "prints the usage" has "$out" "Usage:"
+uxshard img 5
+expect "a shard past 4 exits 2" status_is 2
+uxshard img
+expect "an image without a shard exits 2" status_is 2
+uxshard --list
+expect "--list without a shard exits 2" status_is 2
+uxshard --check extra
+expect "--check with an argument exits 2" status_is 2
+
+begin "ux-shard: --list prints one shard"
+shard_lists "x y" "x y"
+echo 1 >"$sb/calls"
+uxshard --list 1
+expect "exits 0" status_is 0
+expect "prints its tests" has "$out" "y.e2e.ts:1:1 › y works"
+expect "with shard 1's filter" has "$sb/args" '/[a-d][^/]*\.e2e\.ts$'
+
+# The real suite, where web/node_modules is installed (a local run; in CI the
+# UX suite's report job runs --check itself).
+if [ -d "$root/web/node_modules/@playwright/test" ]; then
+	begin "ux-shard: this repo's tests are each in exactly one shard"
+	run sh "$root/scripts/ux-shard.sh" --check
+	expect "exits 0" status_is 0
+fi
+
 # --- scripts/upstream-refs.sh -------------------------------------------
 
 sha1=0123456789abcdef0123456789abcdef01234567
@@ -1167,10 +1783,18 @@ sha2=89abcdef0123456789ABCDEF0123456789abcdef
 refs() {
 	# git stub: `git submodule status` prints $GIT_STATUS, `git rev-parse
 	# HEAD` $GIT_HEAD and `git rev-parse --abbrev-ref HEAD` $GIT_BRANCH.
+	# For the version: `--is-shallow-repository` $GIT_SHALLOW, `describe`
+	# $GIT_DESCRIBE (unset: no tag yet, exit 128) and `rev-list --count`
+	# $GIT_COUNT.
 	stub git 'case "$*" in
 "submodule status") printf "%s" "$GIT_STATUS" ;;
 "rev-parse HEAD") printf "%s\\n" "${GIT_HEAD-0123456789abcdef0123456789abcdef01234567}" ;;
 "rev-parse --abbrev-ref HEAD") printf "%s\\n" "${GIT_BRANCH-main}" ;;
+"rev-parse --is-shallow-repository") printf "%s\\n" "${GIT_SHALLOW-false}" ;;
+"describe --tags --long --match v[0-9]* HEAD")
+	[ -n "${GIT_DESCRIBE-}" ] || exit 128
+	printf "%s\\n" "$GIT_DESCRIBE" ;;
+"rev-list --count HEAD") printf "%s\\n" "${GIT_COUNT-958}" ;;
 *) exit 9 ;;
 esac'
 	echo "$root/scripts/upstream-refs.sh"
@@ -1250,6 +1874,60 @@ expect "a strange ref name is unknown" has "$out" "FERROSPOT_REFNAME=unknown"
 run env GIT_STATUS=" $sha1 upstream/MMDVMHost" GIT_HEAD=deadbeef "$s"
 expect "exits 1 on a bad HEAD" status_is 1
 expect "says why" has "$out" "invalid HEAD commit 'deadbeef'"
+
+begin "upstream-refs: FerroSpot's version (#420)"
+# A tag build is its own case (below); these are branch and PR builds.
+unset GITHUB_REF_TYPE
+s=$(refs)
+cargo=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$root/Cargo.toml" | head -n 1)
+base=" $sha1 upstream/MMDVMHost"
+run env GIT_STATUS="$base" "$s"
+expect "no tag yet: counted from the root commit" has "$out" "FERROSPOT_VERSION=$cargo-dev.958+g0123456"
+run env GIT_STATUS="$base" GIT_DESCRIBE="v$cargo-rc.1-42-g0123456" "$s"
+expect "main after a candidate: commits since its tag" has "$out" "FERROSPOT_VERSION=$cargo-dev.42+g0123456"
+run env GIT_STATUS="$base" GIT_HEAD=ABCDEF0123456789abcdef0123456789abcdef01 GIT_DESCRIBE="v0.0.9-3-gabcdef0" "$s"
+expect "the short commit in lower case" has "$out" "FERROSPOT_VERSION=$cargo-dev.3+gabcdef0"
+run env GIT_STATUS="$base" GIT_DESCRIBE="v$cargo-0-g0123456" "$s"
+expect "a release tag" grep -qx "FERROSPOT_VERSION=$cargo" "$out"
+expect "a release tag: exits 0" status_is 0
+run env GIT_STATUS="$base" GIT_DESCRIBE="v$cargo-rc.2-0-g0123456" "$s"
+expect "a release candidate's tag" has "$out" "FERROSPOT_VERSION=$cargo-rc.2"
+run env GIT_STATUS="$base" GIT_SHALLOW=true "$s"
+expect "a shallow clone can't count" has "$out" "FERROSPOT_VERSION=$cargo-dev+g0123456"
+run env GIT_STATUS="$base" GIT_DESCRIBE="v99.0.0-0-g0123456" "$s"
+expect "a tag of another version: exits 1" status_is 1
+expect "says why" has "$out" "tag 'v99.0.0' doesn't match Cargo.toml's version $cargo"
+run env GIT_STATUS="$base" GIT_DESCRIBE="v$cargo-beta-0-g0123456" "$s"
+expect "a tag of another shape: exits 1" status_is 1
+expect "says which" has "$out" "tag 'v$cargo-beta' is not vX.Y.Z or vX.Y.Z-rc.N"
+run env GIT_STATUS="$base" GIT_DESCRIBE="v$cargo-1-g0123456" GIT_COUNT=x "$s"
+expect "the describe count, not rev-list" status_is 0
+run env GIT_STATUS="$base" GIT_COUNT='1 X=1' "$s"
+expect "a strange count: exits 1" status_is 1
+expect "says why" has "$out" "invalid version"
+
+begin "upstream-refs: a tag build reports its own tag (#430 review)"
+s=$(refs)
+base=" $sha1 upstream/MMDVMHost"
+# A release is tagged on its last candidate's commit, so describe may name
+# the other tag of the two; the ref that started the run decides.
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$cargo" GIT_DESCRIBE="v$cargo-rc.2-0-g0123456" "$s"
+expect "the release, not its candidate" grep -qx "FERROSPOT_VERSION=$cargo" "$out"
+expect "the release: exits 0" status_is 0
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$cargo-rc.2" GIT_DESCRIBE="v$cargo-0-g0123456" "$s"
+expect "the candidate, re-run after the release" has "$out" "FERROSPOT_VERSION=$cargo-rc.2"
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=tag GITHUB_REF_NAME="v$cargo-rc.2" GIT_SHALLOW=true "$s"
+expect "a shallow tag build still reports its tag" has "$out" "FERROSPOT_VERSION=$cargo-rc.2"
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v99.0.0 GIT_DESCRIBE="v$cargo-0-g0123456" "$s"
+expect "a tag of another version: exits 1" status_is 1
+expect "says why" has "$out" "tag 'v99.0.0' doesn't match Cargo.toml's version $cargo"
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=tag GITHUB_REF_NAME=nightly "$s"
+expect "a tag of another shape: exits 1" status_is 1
+expect "says which" has "$out" "tag 'nightly' is not vX.Y.Z or vX.Y.Z-rc.N"
+run env -u GITHUB_REF_NAME GIT_STATUS="$base" GITHUB_REF_TYPE=tag "$s"
+expect "a tag build without a ref name: exits 1" status_is 1
+run env GIT_STATUS="$base" GITHUB_REF_TYPE=branch GITHUB_REF_NAME="v$cargo" GIT_DESCRIBE="v$cargo-rc.2-0-g0123456" "$s"
+expect "a branch named like a tag still uses describe" has "$out" "FERROSPOT_VERSION=$cargo-rc.2"
 
 begin "upstream-refs: no submodules"
 s=$(refs)
@@ -1378,7 +2056,11 @@ expect "API and simulator waits run inside Playwright" matches "$capture" '*/api
 expect "removes its container" has "$sb/bin/engine.log" "docker [rm] [-f] [$name]"
 expect "exactly four engine calls (start, logs, capture, remove)" count_is "$sb/bin/engine.log" '' 4
 expect "removes the temp config" tmp_empty
-expect "writes CAPTURED.md" has "$sb/repo/img/screenshots/CAPTURED.md" "from image \`ferrospot:test\`"
+entry=$(ls "$sb/repo/img/screenshots/captured/"*-capture-*.md 2>/dev/null || true)
+expect "writes its own captured/ entry" has "$entry" "from image \`ferrospot:test\`"
+cp -- "$root/scripts/captured.sh" "$sb/repo/scripts/"
+expect "the entry passes captured.sh --check" sh "$sb/repo/scripts/captured.sh" --check
+expect "writes no CAPTURED.md" [ ! -e "$sb/repo/img/screenshots/CAPTURED.md" ]
 
 begin "screenshots: FSP_SIM_SEED and MQTT_PORT overrides"
 s=$(shots)
@@ -1436,6 +2118,80 @@ expect "keeps the exit status" status_is 3
 expect "removes its container" has "$sb/bin/engine.log" "[rm] [-f] [fsp-shots-"
 expect "removes the temp config" tmp_empty
 expect "writes no CAPTURED.md" [ ! -e "$sb/repo/img/screenshots/CAPTURED.md" ]
+expect "writes no captured/ entry" [ ! -e "$sb/repo/img/screenshots/captured" ]
+
+# --- scripts/captured.sh (#816) -------------------------------------------
+# A sandbox repo (a real git index, for the "CAPTURED.md is committed" check)
+# with entries in img/screenshots/captured/.
+
+cap() {
+	mkdir -p "$sb/repo/scripts" "$sb/repo/img/screenshots/captured"
+	cp -- "$root/scripts/captured.sh" "$sb/repo/scripts/"
+	git -C "$sb/repo" init -q
+	c="$sb/repo/img/screenshots/captured"
+	echo "Older entry." >"$c/2026-12-25-older.md"
+	echo "Newer entry." >"$c/2026-12-26-426-b3.md"
+	echo "The log from before." >"$c/history.md"
+	echo "How to write an entry." >"$c/README.md"
+	echo "$sb/repo/scripts/captured.sh"
+}
+
+begin "captured: builds CAPTURED.md, newest first, history last"
+s=$(cap)
+run sh "$s"
+built="$sb/repo/img/screenshots/CAPTURED.md"
+expect "exits 0" status_is 0
+expect "says it is generated" has "$built" "Written by scripts/captured.sh"
+expect "newest, older, then history" [ "$(grep -n entry "$built" | cut -d: -f2-)" = "$(printf 'Newer entry.\nOlder entry.')" ]
+expect "history comes last" [ "$(tail -1 "$built")" = "The log from before." ]
+expect "leaves the folder README out" lacks "$built" "How to write an entry."
+expect "a blank line between entries" [ "$(grep -c '^$' "$built")" -eq 4 ]
+
+begin "captured: --check passes good entries"
+s=$(cap)
+run sh "$s" --check
+expect "exits 0" status_is 0
+expect "prints nothing" [ ! -s "$out" ]
+
+begin "captured: --check refuses bad entries"
+s=$(cap)
+c="$sb/repo/img/screenshots/captured"
+echo "x" >"$c/notes.md"
+echo "x" >"$c/2026-12-26-Big_Topic.md"
+printf '\n  \n' >"$c/2026-12-26-empty.md"
+printf '<<<<<<< HEAD\na\n=======\nb\n>>>>>>> main\n' >"$c/2026-12-26-merged.md"
+echo "old log" >"$sb/repo/img/screenshots/CAPTURED.md"
+git -C "$sb/repo" add img/screenshots/CAPTURED.md
+run sh "$s" --check
+expect "exits 1" status_is 1
+expect "names the wrong file name" has "$out" "captured/notes.md: name an entry <YYYY-MM-DD>-<topic>.md"
+expect "refuses capitals and underscores" has "$out" "captured/2026-12-26-Big_Topic.md: the topic may hold only"
+expect "refuses an empty entry" has "$out" "captured/2026-12-26-empty.md is empty"
+expect "refuses conflict markers" has "$out" "captured/2026-12-26-merged.md holds merge conflict markers"
+expect "refuses a committed CAPTURED.md, naming the fix" has "$out" "is committed, but it is generated now: move the text into img/screenshots/captured/<YYYY-MM-DD>-<topic>.md and run scripts/captured.sh"
+expect "leaves the good entries alone" lacks "$out" "older"
+
+begin "captured: usage"
+s=$(cap)
+run sh "$s" --write
+expect "exits 2" status_is 2
+expect "prints usage" has "$out" "Usage:"
+mv "$sb/repo/img/screenshots/captured" "$sb/repo/img/screenshots/gone"
+run sh "$s" --check
+expect "no captured/ folder exits 1" status_is 1
+
+begin "captured: this repo's entries pass --check"
+run sh "$root/scripts/captured.sh" --check
+expect "exits 0" status_is 0
+
+# --- docs/decisions/ (#814) -------------------------------------------------
+# The Lint job runs this file on every pull request, docs-only ones included,
+# so a decision taken twice is caught before it merges. scripts/decisions.mjs
+# has its own unit tests (node --test scripts/).
+begin "decisions: this repo's decision files pass --check"
+run node "$root/scripts/decisions.mjs" --check
+expect "exits 0" status_is 0
+expect "names the next free number" has "$out" "The next decision number is"
 
 echo "shell-tests: $((checks - failures))/$checks checks passed"
 [ "$failures" -eq 0 ]

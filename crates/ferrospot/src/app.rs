@@ -22,6 +22,7 @@ use crate::feed::{BrokerTarget, Feed};
 use crate::host::Authority;
 
 mod preview;
+pub(crate) use preview::preview_body;
 mod reflectors;
 pub(crate) mod restart;
 mod talkgroups;
@@ -81,6 +82,8 @@ pub struct State {
     pub dmr_ids: watch::Sender<Option<crate::dmrid::Source>>,
     /// Where the talkgroup names come from (#219); updated after each apply.
     pub talkgroups: watch::Sender<Option<crate::talkgroups::Source>>,
+    /// Where the reflector lists come from (#741); updated after each apply.
+    pub reflectors: watch::Sender<Option<crate::reflectors::Source>>,
     /// Signals long-lived SSE streams to terminate on graceful shutdown.
     pub shutdown: watch::Receiver<bool>,
     /// Keeps the default shutdown channel open when constructed via [`State::new`].
@@ -123,6 +126,8 @@ pub struct State {
     /// How long Settings → GPS's connection test waits
     /// ([`crate::gps::http::TEST_WAIT`]; shorter in tests).
     pub gps_test_wait: std::time::Duration,
+    /// The M17 link test's wait and rate limit (#786).
+    pub m17_tests: crate::links::m17_probe::Tests,
     /// `[metrics]` of the applied config (#299).
     pub metrics: crate::metrics::Settings,
     /// The dashboard layouts on disk (#296).
@@ -153,6 +158,7 @@ impl State {
         let broker = watch::Sender::new(apply::broker_target(&paths));
         let dmr_ids = watch::Sender::new(apply::dmr_id_source(&paths));
         let talkgroups = watch::Sender::new(apply::talkgroup_source(&paths));
+        let reflectors = watch::Sender::new(apply::reflector_source(&paths));
         let https = watch::Sender::new(crate::tls::settings_on_disk(&paths.config));
         let gps_source = watch::Sender::new(apply::gps_source(&paths));
         let cw_id = watch::Sender::new(apply::cw_id_settings(&paths));
@@ -165,6 +171,8 @@ impl State {
         feed.set_radio_id(&crate::radio::load(&paths.radio_id));
         let paths_config = paths.config.clone();
         let layouts = crate::layout::Store::new(paths.layouts_dir.clone());
+        layouts.configure(&apply::dashboard_settings(&paths));
+        feed.hub().set_default_layout(layouts.file().health());
         auth.set_anonymous_view(apply::anonymous_view(&paths));
         crate::metrics::mark_start();
         let metrics = crate::metrics::Settings::default();
@@ -184,6 +192,7 @@ impl State {
             broker,
             dmr_ids,
             talkgroups,
+            reflectors,
             shutdown,
             #[cfg(test)]
             shutdown_guard: None,
@@ -193,7 +202,7 @@ impl State {
             stream_check: crate::stream::CHECK_INTERVAL,
             https,
             about: Arc::new(crate::about::Checker::new(
-                crate::about::Build::from_env(),
+                crate::about::current().clone(),
                 paths_config,
             )),
             idle: apply::idle::Policy::default(),
@@ -205,6 +214,7 @@ impl State {
             bm_key,
             gps,
             gps_test_wait: crate::gps::http::TEST_WAIT,
+            m17_tests: crate::links::m17_probe::Tests::default(),
             metrics,
             layouts,
             metrics_sample: crate::metrics::SAMPLE_INTERVAL,
@@ -506,6 +516,11 @@ async fn require_toml_content_type(req: Request, next: Next) -> Response {
 /// hotspot itself (loopback), or to anyone while the dashboard is open to
 /// anonymous viewers, who see the calls anyway (decision 53).
 ///
+/// The build's full version and its commit (#420, decision 86) go to the
+/// same callers and to a signed-in one; anyone else on the network gets the
+/// bare `Cargo.toml` version, as before, so this open route tells a scanner
+/// no more than it did.
+///
 /// `under_voltage` (#443, as in the stream's `health`): to the same callers
 /// and to a signed-in user, whose System health card falls back to this
 /// answer while the live stream is down. `clock_synced` (#442) goes to the
@@ -515,10 +530,16 @@ async fn health(
     client: crate::auth::http::Client,
     headers: axum::http::HeaderMap,
 ) -> Json<serde_json::Value> {
+    let trusted = client.addr.is_some_and(|a| a.is_loopback()) || state.auth.anonymous_reads();
     let mut answer = json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") });
-    let local_or_open =
-        client.addr.is_some_and(|a| a.is_loopback()) || state.auth.anonymous_reads();
-    if local_or_open {
+    let signed_in = crate::auth::http::current_session(&state.auth, &headers).is_some();
+    let shown = trusted || signed_in;
+    if shown {
+        let build = crate::about::current();
+        answer["version"] = json!(build.version);
+        answer["revision"] = json!(build.commit);
+    }
+    if trusted {
         answer["busy"] = json!(state.feed.busy_modes(state.idle.hang));
         // For the container's health check (#190): `null` until MMDVM-Host
         // reports the modem, and only with a serial modem configured and the
@@ -543,15 +564,23 @@ async fn health(
     }
     let power = state.feed.hub().power().wire();
     let clock = state.feed.hub().clock().wire();
-    if (power.is_some() || clock.is_some())
-        && (local_or_open || crate::auth::http::current_session(&state.auth, &headers).is_some())
-    {
+    if (power.is_some() || clock.is_some()) && shown {
         if let Some(p) = power {
             answer["under_voltage"] = json!(p);
         }
         if let Some(synced) = clock {
             answer["clock_synced"] = json!(synced);
         }
+    }
+    // A configured default layout that isn't used (#426 part B6b): System
+    // health's warning row; the path for a signed-in session only.
+    if let Some(mut bad) = state.layouts.file().health()
+        && shown
+    {
+        if !signed_in {
+            crate::auth::viewer::redact_default_layout(&mut bad);
+        }
+        answer["default_layout"] = bad;
     }
     Json(answer)
 }
@@ -918,11 +947,21 @@ pub(crate) fn config_put_response(
             state.metrics.set(&apply::metrics_settings(&state.paths));
             state.proxy.set(&apply::web_settings(&state.paths));
             state
+                .layouts
+                .configure(&apply::dashboard_settings(&state.paths));
+            state
+                .feed
+                .hub()
+                .set_default_layout(state.layouts.file().health());
+            state
                 .dmr_ids
                 .send_if_modified(|s| replace_if_changed(s, apply::dmr_id_source(&state.paths)));
             state
                 .talkgroups
                 .send_if_modified(|s| replace_if_changed(s, apply::talkgroup_source(&state.paths)));
+            state
+                .reflectors
+                .send_if_modified(|s| replace_if_changed(s, apply::reflector_source(&state.paths)));
             state
                 .gps_source
                 .send_if_modified(|s| replace_if_changed(s, apply::gps_source(&state.paths)));
@@ -1028,7 +1067,8 @@ pub(crate) fn heartbeat_data(interval: std::time::Duration) -> String {
     json!({
         "interval_ms": u64::try_from(interval.as_millis()).unwrap_or(u64::MAX),
         "server_ms": server_ms,
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::about::current().version,
+        "revision": crate::about::current().commit,
     })
     .to_string()
 }
@@ -1309,7 +1349,7 @@ fn static_cache_control(served: &str) -> &'static str {
 
 /// Whether the request's `Accept-Encoding` allows gzip: `gzip`, or else `*`,
 /// listed without `q=0`.
-fn accepts_gzip(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_gzip(headers: &HeaderMap) -> bool {
     let mut gzip = None;
     let mut any = None;
     let items = headers
@@ -1625,7 +1665,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("not a heartbeat: {text}"));
             let beat: serde_json::Value = serde_json::from_str(data.trim_end()).unwrap();
             assert_eq!(beat["interval_ms"], 50);
-            assert_eq!(beat["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(beat["version"], crate::about::current().version);
             let server_ms = u128::from(beat["server_ms"].as_u64().unwrap());
             assert!(server_ms + 1000 >= before, "{server_ms} vs {before}");
         }
@@ -1733,6 +1773,29 @@ mod tests {
         let target = rx.borrow_and_update().clone().expect("apply set a target");
         assert_eq!(target.host, "127.0.0.1");
         assert_eq!(target.credentials.unwrap().1, "internal-pw");
+    }
+
+    /// The reflector lists' updater follows the config (#741): on by
+    /// default, also for a config without the table, and off when an apply
+    /// says so.
+    #[tokio::test]
+    async fn apply_tells_the_reflector_updater_its_source() {
+        let t = TempLayout::new("reflector-source");
+        let state = State::new(t.paths.clone(), Arc::new(Recorder::default()));
+        let mut rx = state.reflectors.subscribe();
+        assert!(rx.borrow().is_none(), "no config yet: nothing to download");
+        let app = router(state);
+        let (status, _) = call(app.clone(), put_toml(EXAMPLE)).await;
+        assert_eq!(status, StatusCode::OK);
+        let source = rx.borrow_and_update().clone().expect("apply set a source");
+        assert!(source.enabled);
+        assert_eq!(source.url, "https://hostfiles.nz0p.com/reflectors.json");
+
+        let off = format!("{EXAMPLE}\n[hostfiles.reflectors]\nenabled = false\n");
+        let (status, _) = call(app, put_toml(off)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(rx.has_changed().unwrap());
+        assert!(!rx.borrow().as_ref().unwrap().enabled);
     }
 
     #[tokio::test]

@@ -5,6 +5,12 @@
 //!   upstream commits and the CPU architecture. The image sets them as
 //!   `FSP_BUILD_*` variables (Dockerfile, `scripts/upstream-refs.sh`); a
 //!   value that is missing or doesn't look right is left out.
+//! - The version (#420): `FSP_BUILD_VERSION`, which CI derives with
+//!   `git describe` (`0.1.0` from tag `v0.1.0`, `0.1.0-rc.1` from a release
+//!   candidate's, `0.1.0-dev.42+gfbe8c29` on `main`). A build without it
+//!   (`cargo run`) reports the crate version as `0.1.0-dev+unknown`. Its
+//!   channel (`dev`, `rc`, `release`) follows from it. [`current`] is the one
+//!   every endpoint reports: about, health, the stream and the metrics.
 //! - [`Checker`]: the update check. It asks the upstream directly (AGENTS.md:
 //!   no vendor proxy), at `[updates] url` on the GitHub API: the latest
 //!   release, and for a build of a branch such as `main` that branch's newest
@@ -13,15 +19,16 @@
 //!   request carries a `User-Agent` naming FerroSpot and its version and
 //!   nothing else about the station. The answer is kept in memory only.
 //! - `GET /third-party/rust.json`: the crate notices cargo-about wrote during
-//!   the image build (`about.toml`), served from disk like a static file.
+//!   the image build (`about.toml`), served from disk like a static file,
+//!   as its precompressed `rust.json.gz` when the browser accepts gzip.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, body::Bytes};
@@ -86,10 +93,26 @@ pub struct Upstream {
     pub commit: Option<String>,
 }
 
+/// What kind of build this is, from its version (decision 86).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    /// A development build (`0.1.0-dev.42+gfbe8c29`) or one that didn't
+    /// say (`0.1.0-dev+unknown`).
+    Dev,
+    /// A release candidate (`0.1.0-rc.1`).
+    Rc,
+    /// A release (`0.1.0`).
+    Release,
+}
+
 /// What this build is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Build {
-    pub version: &'static str,
+    /// The version (semantic versioning): `0.1.0`, `0.1.0-rc.1` or
+    /// `0.1.0-dev.42+gfbe8c29`.
+    pub version: String,
+    pub channel: Channel,
     /// FerroSpot's git commit.
     pub commit: Option<String>,
     /// The branch or tag it was built from (`main`, `v0.2.0`).
@@ -154,6 +177,42 @@ fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// The version CI passed in (`FSP_BUILD_VERSION`), if it is a semantic
+/// version of this crate's version; otherwise the crate version as an
+/// unnamed development build, `0.1.0-dev+unknown`, so it never claims to be
+/// a release.
+fn build_version(s: Option<&str>) -> String {
+    let crate_version = env!("CARGO_PKG_VERSION");
+    s.map(str::trim)
+        .filter(|s| {
+            s.len() <= 64
+                && s.starts_with(|c: char| c.is_ascii_digit())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
+                && version(s).map(|(major, minor, patch, _)| (major, minor, patch))
+                    == version(crate_version).map(|(major, minor, patch, _)| (major, minor, patch))
+        })
+        .map_or_else(|| format!("{crate_version}-dev+unknown"), str::to_owned)
+}
+
+/// The channel of a version: a pre-release `rc.N` is a candidate, any other
+/// pre-release a development build.
+fn channel(version: &str) -> Channel {
+    let without_build = version.split_once('+').map_or(version, |(v, _)| v);
+    match without_build.split_once('-') {
+        None => Channel::Release,
+        Some((_, pre)) if pre.starts_with("rc.") => Channel::Rc,
+        Some(_) => Channel::Dev,
+    }
+}
+
+/// This process's build, read from the environment once: the version and
+/// commit that every endpoint reports.
+pub fn current() -> &'static Build {
+    static CURRENT: OnceLock<Build> = OnceLock::new();
+    CURRENT.get_or_init(Build::from_env)
+}
+
 /// The image tag CI's metadata step gives a ref: the version of a `v` tag,
 /// the branch name otherwise. Pull-request refs (`123/merge`) publish none.
 fn image_tag(git_ref: &str) -> Option<String> {
@@ -184,8 +243,10 @@ impl Build {
 
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
         let git_ref = get("FSP_BUILD_REF").as_deref().and_then(ref_name);
+        let version = build_version(get("FSP_BUILD_VERSION").as_deref());
         Self {
-            version: env!("CARGO_PKG_VERSION"),
+            channel: channel(&version),
+            version,
             commit: get("FSP_BUILD_COMMIT").as_deref().and_then(commit_id),
             image_tag: git_ref.as_deref().and_then(image_tag),
             git_ref,
@@ -463,7 +524,7 @@ impl Checker {
     fn release(&self, r: &Value) -> Option<Release> {
         let tag = text(&r["tag_name"], 100)?;
         Some(Release {
-            newer: is_newer(&tag, self.build.version),
+            newer: is_newer(&tag, &self.build.version),
             url: link(&r["html_url"]),
             published: r["published_at"].as_str().and_then(timestamp),
             tag,
@@ -517,36 +578,57 @@ pub fn routes<S: Clone + Send + Sync + 'static>(checker: Arc<Checker>) -> Router
 
 /// Build facts, the update settings and the last check. An anonymous viewer
 /// gets the build facts alone (decision 53): the update settings and the
-/// check are for signed-in users.
+/// check are for signed-in users. `version`, `revision` and `channel` sit at
+/// the top as well, for scripts (#420).
 async fn about(
     State(checker): State<Arc<Checker>>,
     principal: Option<axum::Extension<Principal>>,
 ) -> Json<Value> {
+    let b = &checker.build;
+    let mut answer = json!({
+        "version": b.version,
+        "revision": b.commit,
+        "channel": b.channel,
+        "build": b,
+    });
     if crate::auth::viewer::is_viewer(principal.as_ref()) {
-        return Json(json!({ "build": checker.build }));
+        return Json(answer);
     }
     let settings = checker.settings();
-    Json(json!({
-        "build": checker.build,
-        "updates": {
-            "check_daily": settings.check_daily,
-            "url": settings.url,
-            "last": checker.last(),
-        },
-    }))
+    answer["updates"] = json!({
+        "check_daily": settings.check_daily,
+        "url": settings.url,
+        "last": checker.last(),
+    });
+    Json(answer)
 }
 
 async fn check_update(State(checker): State<Arc<Checker>>) -> Json<Check> {
     Json(checker.check(false).await)
 }
 
-async fn notices(State(checker): State<Arc<Checker>>) -> Response {
+/// The notices file, or its gzip copy beside it (`rust.json.gz`, written
+/// by the image build with `scripts/precompress.mjs`) when the browser
+/// accepts gzip: about 40 KB instead of 370 KB, which over a phone's weak
+/// Wi-Fi was most of the Attributions page's first load (#908). The Pi
+/// never compresses at run time.
+async fn notices(State(checker): State<Arc<Checker>>, headers: HeaderMap) -> Response {
+    let mut gz = checker.notices.clone().into_os_string();
+    gz.push(".gz");
+    let copy = if crate::app::accepts_gzip(&headers) {
+        tokio::fs::read(&gz).await.ok()
+    } else {
+        None
+    };
+    // The answer depends on Accept-Encoding whenever a copy exists.
+    let vary = (header::VARY, "accept-encoding");
+    let json = (header::CONTENT_TYPE, "application/json");
+    if let Some(bytes) = copy {
+        let encoding = (header::CONTENT_ENCODING, "gzip");
+        return ([json, encoding, vary], Bytes::from(bytes)).into_response();
+    }
     match tokio::fs::read(&checker.notices).await {
-        Ok(bytes) => (
-            [(header::CONTENT_TYPE, "application/json")],
-            Bytes::from(bytes),
-        )
-            .into_response(),
+        Ok(bytes) => ([json, vary], Bytes::from(bytes)).into_response(),
         Err(_) => (
             StatusCode::NOT_FOUND,
             Json(

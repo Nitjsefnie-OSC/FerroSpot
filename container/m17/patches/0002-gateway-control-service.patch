@@ -1,0 +1,3757 @@
+gateway: live link, relink and unlink over a control socket and MQTT commands
+
+FerroSpot patch for jancona/m17 at 1fdaec9b14e59754e890df3b0535d2b46032cc3b
+(v0.12.3), applied after 0001; see container/m17/README.md and FerroSpot's
+docs/decisions.md (the M17 live link control row). Apply with:
+patch -p1 --fuzz=0
+
+This is gx1400/m17 branch wip/mqtt-commands at a258658b (control-service
+222a43d, gx1400/m17#2, plus the MQTT commands its upstream maintainer
+suggested, off by default and with an optional #<id>), 1fdaec9..a258658b
+without its design note docs/control-service.md. FerroSpot carries it on
+its upstream pin until upstream lands the features, then drops it and
+re-pins (the maintainer's decision, FerroSpot#819). Not offered upstream by
+agents; the maintainer files upstream.
+
+- [Control] (on by default) runs HTTP and JSON on a Unix socket (default
+  /run/m17-gateway/control.sock, mode 0660, optional Group), no TCP:
+  GET /v1/status, GET /v1/reflectors[?q=], PUT /v1/link, DELETE /v1/link,
+  GET /v1/link?wait=. Plus m17-gateway -ctl for the shell.
+- [MQTT] Commands (off by default; needs MQTT on) takes plain-text commands
+  on <Name>/command (link <reflector> [module] [now], unlink [now], status,
+  reflectors [filter]), each with an optional trailing #<id> that comes back
+  as "id" in the answer on <Name>/response, through the same calls as the
+  socket (ctlapi.go). FerroSpot renders Commands=false: it links over the
+  socket only.
+- A change waits until the channel is clear (no RF within RXHoldoff, no
+  reflector stream, no own voice) unless "now"; the newest request wins; an
+  unknown reflector or bad module is refused and changes nothing.
+  m17-gateway doesn't save it ([Reflector] stays its startup link);
+  FerroSpot saves it in its own config without a restart.
+- Reported as a link message with reason "remote" and announced on the air
+  unless AnnounceLinks=false. Host files are re-read when they change.
+
+diff --git a/README.md b/README.md
+index ff4ca93..2d29646 100644
+--- a/README.md
++++ b/README.md
+@@ -40,6 +40,8 @@ Usage of gateway:
+     	Check the configuration file and exit: one problem per line, exit status 1 if it has errors
+   -config string
+     	Configuration file (default "./gateway.ini")
++  -ctl
++    	Send a command to the running gateway's control service and exit: status, reflectors [filter], link <reflector> [module], unlink, wait (see docs/m17-gateway-control.md)
+   -h	Print arguments
+   -in string
+     	M17 symbol input (default stdin)
+@@ -51,6 +53,10 @@ Usage of gateway:
+ 
+ By default, the gateway looks for configuration in `gateway.ini` in the working directory. [`cmd/m17-gateway/packaging/m17-gateway.ini.sample`](cmd/m17-gateway/packaging/m17-gateway.ini.sample) is a starting point, and [docs/m17-gateway-configuration.md](docs/m17-gateway-configuration.md) describes every setting.
+ 
++#### Changing the reflector while it runs
++
++A local program can link, relink and unlink the reflector without restarting the gateway, through the control socket (on by default, for example `m17-gateway -ctl link M17-M17 C`) or MQTT commands (with `[MQTT] Enable=true`). See [docs/m17-gateway-control.md](docs/m17-gateway-control.md).
++
+ #### Radio Commands
+ 
+ Set your radio's destination to `/ECHO` to hear your own transmission back, or `/INFO` to ask which reflector the gateway is linked to. See [docs/m17-gateway-commands.md](docs/m17-gateway-commands.md).
+diff --git a/cmd/m17-gateway/checkconfig.go b/cmd/m17-gateway/checkconfig.go
+index 4b90797..32d7db5 100644
+--- a/cmd/m17-gateway/checkconfig.go
++++ b/cmd/m17-gateway/checkconfig.go
+@@ -3,6 +3,8 @@ package main
+ import (
+ 	"fmt"
+ 	"io"
++	"os"
++	"path/filepath"
+ 	"slices"
+ 	"strings"
+ 
+@@ -18,7 +20,8 @@ var knownKeys = map[string][]string{
+ 	"Radio":     {"RXFrequency", "TXFrequency", "Power", "AFC", "FrequencyCorr", "Duplex", "RXHoldoff", "PacketGap"},
+ 	"Reflector": {"HostFile", "OverrideHostFile", "Name", "Module", "AnnounceLinks"},
+ 	"Log":       {"Level", "Path", "Root"},
+-	"MQTT":      {"Enable", "Host", "Port", "Auth", "Username", "Password", "Keepalive", "Name", "LogLevel"},
++	"MQTT":      {"Enable", "Host", "Port", "Auth", "Username", "Password", "Keepalive", "Name", "LogLevel", "Commands"},
++	"Control":   {"Enable", "Socket", "Group", "Mode"},
+ 	"Modem":     modem.ConfigKeys(),
+ }
+ 
+@@ -63,6 +66,13 @@ func checkConfig(iniFile string, w io.Writer) int {
+ 			status = 1
+ 		}
+ 	}
++	// The control socket's directory: without it the gateway runs, but
++	// without the socket
++	if c, err := parseControl(cfg, false); err == nil && c.enable {
++		if fi, err := os.Stat(filepath.Dir(c.socket)); err != nil || !fi.IsDir() {
++			fmt.Fprintf(w, "warning: [Control] Socket's directory %s doesn't exist, so the gateway would run without the control socket (systemd's RuntimeDirectory= makes it)\n", filepath.Dir(c.socket))
++		}
++	}
+ 	// Then what it would ignore
+ 	for _, sec := range cfg.Sections() {
+ 		name := sec.Name()
+diff --git a/cmd/m17-gateway/checkconfig_test.go b/cmd/m17-gateway/checkconfig_test.go
+index 110585c..6a5c999 100644
+--- a/cmd/m17-gateway/checkconfig_test.go
++++ b/cmd/m17-gateway/checkconfig_test.go
+@@ -15,7 +15,9 @@ func checkIni(t *testing.T, extra ...string) string {
+ 	hosts := filepath.Join(dir, "M17Hosts.txt")
+ 	os.WriteFile(hosts, []byte("M17-M17 192.0.2.1 17000\n"), 0o644)
+ 	ini := strings.Replace(configIni, "Name=\nModule=", "HostFile="+hosts+"\nName=M17-M17\nModule=C", 1) +
+-		"Port=/dev/ttyAMA0\nSpeed=460800\nNRSTPin=21\nBoot0Pin=20\n"
++		"Port=/dev/ttyAMA0\nSpeed=460800\nNRSTPin=21\nBoot0Pin=20\n" +
++		// the control socket is on by default: keep its directory here
++		"[Control]\nSocket=" + filepath.Join(dir, "control.sock") + "\n"
+ 	for i := 0; i+1 < len(extra); i += 2 {
+ 		ini = strings.Replace(ini, extra[i], extra[i+1], 1)
+ 	}
+@@ -62,6 +64,9 @@ func TestCheckConfig(t *testing.T) {
+ 			[]string{"warning: [Radio] Duplx is ignored"}, ""},
+ 		{"unknown section", []string{"[Log]", "[Logs]\nLevel=INFO\n[Log]"}, 0,
+ 			[]string{"warning: section [Logs] is ignored"}, ""},
++		{"control socket directory missing", []string{"[Control]\nSocket=", "[Control]\nSocket=/nonexistent-m17"}, 0,
++			[]string{"warning: [Control] Socket's directory"}, ""},
++		{"control socket off: no directory needed", []string{"[Control]\nSocket=", "[Control]\nEnable=false\nSocket=/nonexistent-m17"}, 0, nil, "warning"},
+ 		{"keys of another modem type are fine", []string{"Boot0Pin=20", "Boot0Pin=20\nLNAGain=24\nTXLevel=50"}, 0, nil, "warning"},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+diff --git a/cmd/m17-gateway/control.go b/cmd/m17-gateway/control.go
+new file mode 100644
+index 0000000..2aa8dab
+--- /dev/null
++++ b/cmd/m17-gateway/control.go
+@@ -0,0 +1,325 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"log"
++	"net"
++	"net/http"
++	"os"
++	"os/user"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// The control service: HTTP with JSON on a Unix domain socket, so that a
++// local program (a dashboard, or `m17-gateway -ctl`) can change the link
++// while the gateway runs. There is no TCP listener. Who may use it is up
++// to the socket's owner, group and mode. See docs/m17-gateway-control.md.
++
++// controlConfig is the [Control] section.
++type controlConfig struct {
++	enable bool
++	socket string
++	group  string // "" leaves the gateway's own group
++	mode   os.FileMode
++}
++
++const defaultControlSocket = "/run/m17-gateway/control.sock"
++
++// maxWait bounds GET /v1/link?wait=.
++const maxWait = time.Minute
++
++// parseControl reads the [Control] section. check: also check that Group
++// exists.
++func parseControl(cfg *ini.File, check bool) (controlConfig, error) {
++	sec := cfg.Section("Control")
++	c := controlConfig{enable: true, socket: defaultControlSocket, mode: 0o660}
++	var errs []error
++	if k := sec.Key("Enable"); k.String() != "" {
++		var err error
++		if c.enable, err = k.Bool(); err != nil {
++			errs = append(errs, keyErr("Control Enable", err))
++		}
++	}
++	if s := sec.Key("Socket").String(); s != "" {
++		c.socket = s
++	}
++	if !filepath.IsAbs(c.socket) {
++		errs = append(errs, fmt.Errorf("configured Control Socket must be an absolute path, got %s", c.socket))
++	}
++	c.group = sec.Key("Group").String()
++	if check && c.enable && c.group != "" {
++		if _, err := user.LookupGroup(c.group); err != nil {
++			errs = append(errs, fmt.Errorf("configured Control Group %s doesn't exist", c.group))
++		}
++	}
++	if s := sec.Key("Mode").String(); s != "" {
++		m, err := strconv.ParseUint(s, 8, 32)
++		if err != nil || m > 0o777 {
++			errs = append(errs, fmt.Errorf("configured Control Mode must be octal permissions such as 0660, got %s", s))
++		} else {
++			c.mode = os.FileMode(m)
++		}
++	}
++	return c, errors.Join(errs...)
++}
++
++// controlServer is the running control service.
++type controlServer struct {
++	g    *Gateway
++	path string
++	ln   net.Listener
++	srv  *http.Server
++}
++
++// startControl starts the control service, if it's on. nil, nil when off.
++func startControl(g *Gateway, c controlConfig) (*controlServer, error) {
++	if !c.enable {
++		return nil, nil
++	}
++	if err := removeStaleSocket(c.socket); err != nil {
++		return nil, err
++	}
++	// Made under a temporary name, given its group and mode, then renamed
++	// into place, so that the socket is never reachable with the mode the
++	// umask would give it.
++	tmp := fmt.Sprintf("%s.%d.tmp", c.socket, os.Getpid())
++	os.Remove(tmp)
++	ln, err := net.Listen("unix", tmp)
++	if err != nil {
++		return nil, fmt.Errorf("control socket %s: %w", c.socket, err)
++	}
++	ln.(*net.UnixListener).SetUnlinkOnClose(false) // Close removes c.socket
++	cs := &controlServer{g: g, path: c.socket, ln: ln}
++	fail := func(err error) (*controlServer, error) {
++		ln.Close()
++		os.Remove(tmp)
++		return nil, err
++	}
++	if c.group != "" {
++		grp, err := user.LookupGroup(c.group)
++		if err != nil {
++			return fail(fmt.Errorf("control socket group %s: %w", c.group, err))
++		}
++		gid, _ := strconv.Atoi(grp.Gid)
++		if err := os.Chown(tmp, -1, gid); err != nil {
++			return fail(fmt.Errorf("control socket group %s: %w", c.group, err))
++		}
++	}
++	if err := os.Chmod(tmp, c.mode); err != nil {
++		return fail(fmt.Errorf("control socket mode: %w", err))
++	}
++	if err := os.Rename(tmp, c.socket); err != nil {
++		return fail(fmt.Errorf("control socket %s: %w", c.socket, err))
++	}
++	cs.srv = &http.Server{
++		Handler:           cs.handler(),
++		ReadHeaderTimeout: 5 * time.Second,
++		ReadTimeout:       10 * time.Second,
++		IdleTimeout:       time.Minute,
++		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
++			return context.WithValue(ctx, peerKey{}, peerOf(conn))
++		},
++		ErrorLog: log.New(logWriter{}, "", 0),
++	}
++	go func() {
++		if err := cs.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
++			log.Printf("[ERROR] Control service stopped: %v", err)
++		}
++	}()
++	log.Printf("[INFO] Control service listening on %s", c.socket)
++	return cs, nil
++}
++
++// removeStaleSocket removes a socket left by a gateway that didn't stop
++// cleanly. It refuses to remove anything else, or a socket that is in use.
++func removeStaleSocket(path string) error {
++	fi, err := os.Lstat(path)
++	if errors.Is(err, os.ErrNotExist) {
++		return nil
++	}
++	if err != nil {
++		return fmt.Errorf("control socket %s: %w", path, err)
++	}
++	if fi.Mode()&os.ModeSocket == 0 {
++		return fmt.Errorf("control socket %s exists and isn't a socket", path)
++	}
++	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
++		conn.Close()
++		return fmt.Errorf("control socket %s is in use by another process", path)
++	}
++	return os.Remove(path)
++}
++
++// Close stops the service and removes its socket.
++func (cs *controlServer) Close() {
++	if cs == nil {
++		return
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	cs.srv.Shutdown(ctx)
++	os.Remove(cs.path)
++}
++
++// logWriter sends the HTTP server's own messages to the log at WARN.
++type logWriter struct{}
++
++func (logWriter) Write(p []byte) (int, error) {
++	log.Printf("[WARN] Control service: %s", strings.TrimSpace(string(p)))
++	return len(p), nil
++}
++
++type peerKey struct{}
++
++func peer(r *http.Request) string {
++	if p, ok := r.Context().Value(peerKey{}).(string); ok && p != "" {
++		return p
++	}
++	return "unknown peer"
++}
++
++// apiError is an error answer.
++type apiError struct {
++	Code    string `json:"code"`
++	Message string `json:"message"`
++}
++
++func writeJSON(w http.ResponseWriter, status int, v any) {
++	w.Header().Set("Content-Type", "application/json")
++	w.Header().Set("Cache-Control", "no-store")
++	w.WriteHeader(status)
++	enc := json.NewEncoder(w)
++	enc.SetIndent("", "  ")
++	enc.Encode(v)
++}
++
++func writeError(w http.ResponseWriter, status int, code, msg string) {
++	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
++}
++
++func (cs *controlServer) status() statusAnswer { return cs.g.ctlStatus() }
++
++// writeAnswer answers an accepted change, or its refusal.
++func writeAnswer(w http.ResponseWriter, a linkAnswer, e *ctlError) {
++	if e != nil {
++		writeError(w, e.Status, e.Code, e.Message)
++		return
++	}
++	writeJSON(w, http.StatusAccepted, a)
++}
++
++func (cs *controlServer) handler() http.Handler {
++	mux := http.NewServeMux()
++	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
++		writeJSON(w, http.StatusOK, cs.status())
++	})
++	mux.HandleFunc("GET /v1/reflectors", cs.listReflectors)
++	mux.HandleFunc("PUT /v1/link", cs.putLink)
++	mux.HandleFunc("DELETE /v1/link", cs.deleteLink)
++	mux.HandleFunc("GET /v1/link", cs.waitLink)
++	allowed := map[string]string{"/v1/status": "GET", "/v1/reflectors": "GET", "/v1/link": "GET, PUT, DELETE"}
++	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
++		if methods, ok := allowed[r.URL.Path]; ok {
++			w.Header().Set("Allow", methods)
++			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", r.URL.Path+" takes "+methods)
++			return
++		}
++		writeError(w, http.StatusNotFound, "not_found", "no such request; see docs/m17-gateway-control.md")
++	})
++	return mux
++}
++
++func (cs *controlServer) listReflectors(w http.ResponseWriter, r *http.Request) {
++	writeJSON(w, http.StatusOK, map[string]any{"reflectors": cs.g.ctlReflectors(r.URL.Query().Get("q"))})
++}
++
++// parseWhen reads "idle" (the default) or "now".
++func parseWhen(s string) (now bool, ok bool) {
++	switch s {
++	case "", "idle":
++		return false, true
++	case "now":
++		return true, true
++	}
++	return false, false
++}
++
++func (cs *controlServer) putLink(w http.ResponseWriter, r *http.Request) {
++	var body struct {
++		Reflector string `json:"reflector"`
++		Module    string `json:"module"`
++		When      string `json:"when"`
++	}
++	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
++	dec.DisallowUnknownFields()
++	err := dec.Decode(&body)
++	if err == nil && dec.Decode(&struct{}{}) != io.EOF {
++		err = errors.New("data after the JSON object")
++	}
++	if err != nil {
++		writeError(w, http.StatusBadRequest, "bad_request", "the body must be one JSON object: {\"reflector\", \"module\", \"when\"}: "+err.Error())
++		return
++	}
++	if strings.TrimSpace(body.Reflector) == "" {
++		writeError(w, http.StatusBadRequest, "bad_request", "reflector is required; to unlink, use DELETE /v1/link")
++		return
++	}
++	now, ok := parseWhen(body.When)
++	if !ok {
++		writeError(w, http.StatusBadRequest, "bad_request", "when must be \"idle\" or \"now\"")
++		return
++	}
++	a, e := cs.g.ctlLink(body.Reflector, body.Module, now, "the control socket, "+peer(r))
++	writeAnswer(w, a, e)
++}
++
++func (cs *controlServer) deleteLink(w http.ResponseWriter, r *http.Request) {
++	now, ok := parseWhen(r.URL.Query().Get("when"))
++	if !ok {
++		writeError(w, http.StatusBadRequest, "bad_request", "when must be \"idle\" or \"now\"")
++		return
++	}
++	a, e := cs.g.ctlUnlink(now, "the control socket, "+peer(r))
++	writeAnswer(w, a, e)
++}
++
++// waitLink answers once no change is under way, or after ?wait= (default
++// at once, at most maxWait), with the status and whether it settled.
++func (cs *controlServer) waitLink(w http.ResponseWriter, r *http.Request) {
++	var wait time.Duration
++	if s := r.URL.Query().Get("wait"); s != "" {
++		d, err := time.ParseDuration(s)
++		if err != nil || d < 0 {
++			writeError(w, http.StatusBadRequest, "bad_request", "wait must be a duration such as 10s")
++			return
++		}
++		wait = min(d, maxWait)
++	}
++	timer := time.NewTimer(wait)
++	defer timer.Stop()
++	for {
++		ch := cs.g.linkChangedCh()
++		s := cs.status()
++		if s.settled() {
++			writeJSON(w, http.StatusOK, map[string]any{"settled": true, "status": s})
++			return
++		}
++		select {
++		case <-ch:
++		case <-timer.C:
++			writeJSON(w, http.StatusOK, map[string]any{"settled": false, "status": cs.status()})
++			return
++		case <-r.Context().Done():
++			return
++		}
++	}
++}
+diff --git a/cmd/m17-gateway/control_test.go b/cmd/m17-gateway/control_test.go
+new file mode 100644
+index 0000000..67bf095
+--- /dev/null
++++ b/cmd/m17-gateway/control_test.go
+@@ -0,0 +1,241 @@
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"io"
++	"net"
++	"net/http"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// startTestControl starts the control service of a controlGateway on a
++// socket in a temporary directory.
++func startTestControl(t *testing.T) (*Gateway, string, *http.Client) {
++	t.Helper()
++	g, _, _ := controlGateway(t)
++	// Unix socket paths are short (108 bytes): t.TempDir() can be too long
++	dir, err := os.MkdirTemp("", "m17ctl")
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { os.RemoveAll(dir) })
++	sock := filepath.Join(dir, "c.sock")
++	cs, err := startControl(g, controlConfig{enable: true, socket: sock, mode: 0o600})
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(cs.Close)
++	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++		var d net.Dialer
++		return d.DialContext(ctx, "unix", sock)
++	}}}
++	return g, sock, client
++}
++
++func call(t *testing.T, c *http.Client, method, path, body string) (int, map[string]any) {
++	t.Helper()
++	var r io.Reader
++	if body != "" {
++		r = strings.NewReader(body)
++	}
++	req, err := http.NewRequest(method, "http://m17-gateway"+path, r)
++	if err != nil {
++		t.Fatal(err)
++	}
++	resp, err := c.Do(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer resp.Body.Close()
++	var v map[string]any
++	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
++		t.Fatalf("%s %s: answer isn't JSON: %v", method, path, err)
++	}
++	return resp.StatusCode, v
++}
++
++func errCode(v map[string]any) string {
++	e, _ := v["error"].(map[string]any)
++	s, _ := e["code"].(string)
++	return s
++}
++
++// TestControlService: status, lookup, link, wait and unlink over the socket.
++func TestControlService(t *testing.T) {
++	g, sock, c := startTestControl(t)
++
++	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
++		t.Fatalf("socket %v %v, want mode 0600", fi, err)
++	}
++	code, v := call(t, c, "GET", "/v1/status", "")
++	if code != 200 || v["state"] != "linked" || v["reflector"] != "M17-AAA" || v["module"] != "C" || v["callsign"] != "N1ADJ G" {
++		t.Errorf("status %d %v", code, v)
++	}
++	code, v = call(t, c, "GET", "/v1/reflectors?q=bbb", "")
++	if l, _ := v["reflectors"].([]any); code != 200 || len(l) != 1 || l[0].(map[string]any)["name"] != "M17-BBB" {
++		t.Errorf("reflectors %d %v", code, v)
++	}
++
++	code, v = call(t, c, "PUT", "/v1/link", `{"reflector":"m17-bbb","module":"d"}`)
++	if code != 202 {
++		t.Fatalf("link %d %v", code, v)
++	}
++	code, v = call(t, c, "GET", "/v1/link?wait=5s", "")
++	st, _ := v["status"].(map[string]any)
++	if code != 200 || v["settled"] != true || st["state"] != "linked" || st["reflector"] != "M17-BBB" || st["module"] != "D" {
++		t.Errorf("wait %d %v", code, v)
++	}
++
++	code, v = call(t, c, "DELETE", "/v1/link", "")
++	if code != 202 {
++		t.Fatalf("unlink %d %v", code, v)
++	}
++	waitLink(t, g, "unlinked", "", "")
++}
++
++// TestControlServiceRefusals: bad requests change nothing and say why.
++func TestControlServiceRefusals(t *testing.T) {
++	g, _, c := startTestControl(t)
++	for _, tc := range []struct {
++		method, path, body string
++		status             int
++		code               string
++	}{
++		{"PUT", "/v1/link", `{"reflector":"M17-ZZZ","module":"C"}`, 404, "unknown_reflector"},
++		{"PUT", "/v1/link", `{"reflector":"M17-BBB","module":"1"}`, 400, "bad_reflector"},
++		{"PUT", "/v1/link", `{"reflector":""}`, 400, "bad_request"},
++		{"PUT", "/v1/link", `{"reflector":"M17-BBB","when":"later"}`, 400, "bad_request"},
++		{"PUT", "/v1/link", `{"reflector":"M17-BBB","extra":1}`, 400, "bad_request"},
++		{"PUT", "/v1/link", `not json`, 400, "bad_request"},
++		{"PUT", "/v1/link", `{"reflector":"` + strings.Repeat("A", 5000) + `"}`, 400, "bad_request"},
++		{"GET", "/v1/link?wait=soon", "", 400, "bad_request"},
++		{"POST", "/v1/status", "", 405, "method_not_allowed"},
++		{"GET", "/v2/status", "", 404, "not_found"},
++	} {
++		req, _ := http.NewRequest(tc.method, "http://m17-gateway"+tc.path, strings.NewReader(tc.body))
++		resp, err := c.Do(req)
++		if err != nil {
++			t.Fatal(err)
++		}
++		var v map[string]any
++		json.NewDecoder(resp.Body).Decode(&v)
++		resp.Body.Close()
++		if resp.StatusCode != tc.status || (tc.code != "" && errCode(v) != tc.code) {
++			t.Errorf("%s %s %.40s: %d %v, want %d %s", tc.method, tc.path, tc.body, resp.StatusCode, v, tc.status, tc.code)
++		}
++	}
++	time.Sleep(3 * linkPoll)
++	if s := g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending != nil || s.Last != nil {
++		t.Errorf("after refusals: %+v", s)
++	}
++}
++
++// TestCtl: the -ctl client against a running service.
++func TestCtl(t *testing.T) {
++	g, sock, _ := startTestControl(t)
++	run := func(args ...string) (int, string) {
++		var out, errOut bytes.Buffer
++		code := runCtl(sock, false, args, &out, &errOut)
++		return code, out.String() + errOut.String()
++	}
++	if code, out := run("status"); code != 0 || !strings.Contains(out, `"M17-AAA"`) {
++		t.Errorf("status: %d %s", code, out)
++	}
++	if code, out := run("link", "M17-BBB", "C"); code != 0 || !strings.Contains(out, `"M17-BBB"`) {
++		t.Errorf("link: %d %s", code, out)
++	}
++	if code, out := run("wait", "5s"); code != 0 || !strings.Contains(out, `"settled": true`) {
++		t.Errorf("wait: %d %s", code, out)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "C")
++	if code, out := run("link", "M17-ZZZ", "C"); code != 1 || !strings.Contains(out, "unknown_reflector") {
++		t.Errorf("unknown reflector: %d %s", code, out)
++	}
++	if code, _ := run("frobnicate"); code != 2 {
++		t.Errorf("bad command: %d, want 2", code)
++	}
++	if code, out := runCtlTo(t, filepath.Join(t.TempDir(), "none.sock")); code != 1 || !strings.Contains(out, "can't reach") {
++		t.Errorf("no service: %d %s", code, out)
++	}
++}
++
++func runCtlTo(t *testing.T, sock string) (int, string) {
++	t.Helper()
++	var out bytes.Buffer
++	code := runCtl(sock, false, []string{"status"}, &out, &out)
++	return code, out.String()
++}
++
++// TestControlStaleSocket: a socket left behind is replaced; a file that
++// isn't a socket, or a socket in use, is not.
++func TestControlStaleSocket(t *testing.T) {
++	dir, err := os.MkdirTemp("", "m17ctl")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer os.RemoveAll(dir)
++	sock := filepath.Join(dir, "c.sock")
++	ln, err := net.Listen("unix", sock)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := removeStaleSocket(sock); err == nil {
++		t.Error("removed a socket in use")
++	}
++	ln.(*net.UnixListener).SetUnlinkOnClose(false)
++	ln.Close()
++	if err := removeStaleSocket(sock); err != nil {
++		t.Errorf("stale socket: %v", err)
++	}
++	plain := filepath.Join(dir, "file")
++	os.WriteFile(plain, nil, 0o600)
++	if err := removeStaleSocket(plain); err == nil {
++		t.Error("removed a plain file")
++	}
++}
++
++// TestControlConfig: [Control] defaults and checks.
++func TestControlConfig(t *testing.T) {
++	load := func(s string) (controlConfig, error) {
++		cfg, err := ini.Load([]byte(s))
++		if err != nil {
++			t.Fatal(err)
++		}
++		return parseControl(cfg, true)
++	}
++	c, err := load("")
++	if err != nil || !c.enable || c.socket != defaultControlSocket || c.mode != 0o660 {
++		t.Errorf("defaults %+v %v", c, err)
++	}
++	c, err = load("[Control]\nEnable=true\nSocket=/tmp/x.sock\nMode=0600\n")
++	if err != nil || !c.enable || c.socket != "/tmp/x.sock" || c.mode != 0o600 {
++		t.Errorf("set %+v %v", c, err)
++	}
++	for _, bad := range []string{
++		"[Control]\nEnable=maybe\n",
++		"[Control]\nSocket=relative.sock\n",
++		"[Control]\nMode=999\n",
++		"[Control]\nEnable=true\nGroup=no-such-group-m17\n",
++	} {
++		if _, err := load(bad); err == nil {
++			t.Errorf("%q accepted", bad)
++		}
++	}
++}
++
++// TestControlOff: with the service off nothing listens.
++func TestControlOff(t *testing.T) {
++	cs, err := startControl(&Gateway{}, controlConfig{})
++	if cs != nil || err != nil {
++		t.Errorf("startControl when off: %v %v", cs, err)
++	}
++	cs.Close() // safe on nil
++}
+diff --git a/cmd/m17-gateway/ctl.go b/cmd/m17-gateway/ctl.go
+new file mode 100644
+index 0000000..2f20bdb
+--- /dev/null
++++ b/cmd/m17-gateway/ctl.go
+@@ -0,0 +1,108 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/url"
++	"strings"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// -ctl: a small client of the control service, for shells and scripts.
++
++// ctlSocket is the socket -ctl talks to: -socket, else [Control] Socket in
++// the configuration file, else the default.
++func ctlSocket(flagSocket, configFile string) string {
++	if flagSocket != "" {
++		return flagSocket
++	}
++	if cfg, err := ini.Load(configFile); err == nil {
++		if s := cfg.Section("Control").Key("Socket").String(); s != "" {
++			return s
++		}
++	}
++	return defaultControlSocket
++}
++
++const ctlUsage = `usage: m17-gateway -ctl [-socket path] [-now] command
++commands:
++  status                    the link, and any change waiting to be made
++  reflectors [filter]       the reflectors the gateway could link to
++  link <reflector> [module] link, or relink, e.g. link M17-M17 C
++  unlink                    drop the link (RF only)
++  wait [duration]           wait for a change to be made (default 30s)
++`
++
++// runCtl sends one command and prints the answer. It returns the exit
++// status: 0 done, 1 refused or failed, 2 usage.
++func runCtl(socket string, now bool, args []string, stdout, stderr io.Writer) int {
++	if len(args) == 0 {
++		fmt.Fprint(stderr, ctlUsage)
++		return 2
++	}
++	client := &http.Client{
++		Timeout: maxWait + 10*time.Second,
++		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
++			var d net.Dialer
++			return d.DialContext(ctx, "unix", socket)
++		}},
++	}
++	when := "idle"
++	if now {
++		when = "now"
++	}
++	var method, path string
++	var body io.Reader
++	switch cmd := strings.ToLower(args[0]); {
++	case cmd == "status" && len(args) == 1:
++		method, path = http.MethodGet, "/v1/status"
++	case cmd == "reflectors" && len(args) <= 2:
++		method, path = http.MethodGet, "/v1/reflectors"
++		if len(args) == 2 {
++			path += "?q=" + url.QueryEscape(args[1])
++		}
++	case cmd == "link" && (len(args) == 2 || len(args) == 3):
++		module := ""
++		if len(args) == 3 {
++			module = args[2]
++		}
++		b, _ := json.Marshal(map[string]string{"reflector": args[1], "module": module, "when": when})
++		method, path, body = http.MethodPut, "/v1/link", strings.NewReader(string(b))
++	case cmd == "unlink" && len(args) == 1:
++		method, path = http.MethodDelete, "/v1/link?when="+when
++	case cmd == "wait" && len(args) <= 2:
++		d := "30s"
++		if len(args) == 2 {
++			d = args[1]
++		}
++		method, path = http.MethodGet, "/v1/link?wait="+url.QueryEscape(d)
++	default:
++		fmt.Fprint(stderr, ctlUsage)
++		return 2
++	}
++	req, err := http.NewRequest(method, "http://m17-gateway"+path, body)
++	if err != nil {
++		fmt.Fprintln(stderr, err)
++		return 1
++	}
++	if body != nil {
++		req.Header.Set("Content-Type", "application/json")
++	}
++	resp, err := client.Do(req)
++	if err != nil {
++		fmt.Fprintf(stderr, "can't reach the gateway's control service at %s: %v\n(is [Control] Enable on, and may this user use the socket?)\n", socket, err)
++		return 1
++	}
++	defer resp.Body.Close()
++	io.Copy(stdout, resp.Body)
++	if resp.StatusCode >= 300 {
++		return 1
++	}
++	return 0
++}
+diff --git a/cmd/m17-gateway/ctlapi.go b/cmd/m17-gateway/ctlapi.go
+new file mode 100644
+index 0000000..642d03c
+--- /dev/null
++++ b/cmd/m17-gateway/ctlapi.go
+@@ -0,0 +1,102 @@
++package main
++
++import (
++	"errors"
++	"fmt"
++	"log"
++	"strings"
++)
++
++// The link control API that every control front end calls: the Unix
++// socket service (control.go) and MQTT commands (mqttcontrol.go). Each
++// front end only parses its own request format and encodes the answers;
++// what a request means, what it may do and how it is logged live here, so
++// the front ends can't drift apart.
++
++// ctlError is a refused request. Code names it for programs; Status is the
++// HTTP status the socket service answers with.
++type ctlError struct {
++	Code    string `json:"code"`
++	Message string `json:"message"`
++	Status  int    `json:"-"`
++}
++
++func (e *ctlError) Error() string { return e.Code + ": " + e.Message }
++
++func badRequest(msg string) *ctlError {
++	return &ctlError{Code: "bad_request", Message: msg, Status: 400}
++}
++
++// statusAnswer is the status: the link, any change waiting, whether busy.
++type statusAnswer struct {
++	Callsign string `json:"callsign"`
++	linkState
++}
++
++// linkAnswer is the answer to an accepted link change.
++type linkAnswer struct {
++	Request linkRequest  `json:"request"`
++	Status  statusAnswer `json:"status"`
++}
++
++// ctlStatus is the current status.
++func (g *Gateway) ctlStatus() statusAnswer {
++	return statusAnswer{Callsign: g.callsign, linkState: g.linkSnapshot()}
++}
++
++// ctlReflectors lists the reflectors the gateway could link to, those whose
++// names contain q (any case) when q isn't empty.
++func (g *Gateway) ctlReflectors(q string) []listedReflector {
++	q = strings.ToUpper(strings.TrimSpace(q))
++	list := g.reflectors()
++	if q == "" {
++		return list
++	}
++	kept := list[:0]
++	for _, refl := range list {
++		if strings.Contains(strings.ToUpper(refl.Name), q) {
++			kept = append(kept, refl)
++		}
++	}
++	return kept
++}
++
++// ctlLink asks to link to reflector name, module module (empty name: use
++// ctlUnlink). via names the front end and the caller, for the log.
++func (g *Gateway) ctlLink(name, module string, now bool, via string) (linkAnswer, *ctlError) {
++	name = strings.ToUpper(strings.TrimSpace(name))
++	module = strings.ToUpper(strings.TrimSpace(module))
++	if name == "" {
++		return linkAnswer{}, badRequest("a reflector is required; to unlink, ask to unlink")
++	}
++	return g.ctlRequest(name, module, now, via)
++}
++
++// ctlUnlink asks to drop the link, leaving the gateway RF only.
++func (g *Gateway) ctlUnlink(now bool, via string) (linkAnswer, *ctlError) {
++	return g.ctlRequest("", "", now, via)
++}
++
++func (g *Gateway) ctlRequest(name, module string, now bool, via string) (linkAnswer, *ctlError) {
++	what := "unlink"
++	if name != "" {
++		what = "link to " + reflectorName(name, moduleByte(module))
++	}
++	when := "when idle"
++	if now {
++		when = "now"
++	}
++	req, err := g.requestLink(name, module, now, reasonRemote)
++	switch {
++	case errors.Is(err, errUnknownReflector):
++		log.Printf("[INFO] Control: refused %s from %s: not in the host files", what, via)
++		return linkAnswer{}, &ctlError{Code: "unknown_reflector", Message: fmt.Sprintf("%s isn't in the host files", name), Status: 404}
++	case errors.Is(err, errBadReflector):
++		log.Printf("[INFO] Control: refused %s from %s: bad name or module", what, via)
++		return linkAnswer{}, &ctlError{Code: "bad_reflector", Message: fmt.Sprintf("%q module %q isn't a valid reflector name and module (A-Z)", name, module), Status: 400}
++	case err != nil:
++		return linkAnswer{}, &ctlError{Code: "failed", Message: err.Error(), Status: 500}
++	}
++	log.Printf("[INFO] Control: request %d, %s %s, from %s", req.ID, what, when, via)
++	return linkAnswer{Request: req, Status: g.ctlStatus()}, nil
++}
+diff --git a/cmd/m17-gateway/gateway.go b/cmd/m17-gateway/gateway.go
+index 5f406db..95cf291 100644
+--- a/cmd/m17-gateway/gateway.go
++++ b/cmd/m17-gateway/gateway.go
+@@ -54,9 +54,13 @@ type config struct {
+ 	symbolsOut       *os.File
+ 	hostfile         *inet.Hostfile
+ 	overrideHostfile *inet.Hostfile
++	hostfilePath     string
++	overridePath     string
+ 	audioDir         string
+ 	announceLinks    bool
+ 	mqtt             *mqttstatus.Publisher // nil when [MQTT] Enable is off
++	mqttCommands     bool                  // [MQTT] Commands: listen on <Name>/command
++	control          controlConfig         // [Control]
+ }
+ 
+ // keyErr names a [Radio] key in its parse error; nil stays nil.
+@@ -208,6 +212,14 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+ 	}
+ 
+ 	mqttPub, mqttErr := loadMQTT(cfg)
++	// Off by default, unlike MMDVMHost: an upgrade mustn't give an existing
++	// MQTT setup a way to change the link (docs/control-service.md#defaults)
++	mqttCommands, mqttCommandsErr := false, error(nil)
++	if k := cfg.Section("MQTT").Key("Commands"); k.String() != "" {
++		mqttCommands, mqttCommandsErr = k.Bool()
++		mqttCommandsErr = keyErr("MQTT Commands", mqttCommandsErr)
++	}
++	control, controlErr := parseControl(cfg, check)
+ 
+ 	// The modem's own settings, which it otherwise checks when it opens
+ 	var modemErr error
+@@ -258,6 +270,8 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+ 		reflectorHostfileErr,
+ 		reflectorOverrideHostfileErr,
+ 		mqttErr,
++		mqttCommandsErr,
++		controlErr,
+ 		modemErr,
+ 	)
+ 
+@@ -287,9 +301,13 @@ func parseConfig(cfg *ini.File, inFile string, outFile string, check bool) (conf
+ 		dashboardLogger:  dashboardLogger,
+ 		hostfile:         reflectorHostfile,
+ 		overrideHostfile: reflectorOverrideHostfile,
++		hostfilePath:     hostFile,
++		overridePath:     overrideHostFile,
+ 		audioDir:         audioDir,
+ 		announceLinks:    announceLinks,
+ 		mqtt:             mqttPub,
++		mqttCommands:     mqttCommands,
++		control:          control,
+ 	}, err
+ }
+ 
+@@ -299,6 +317,9 @@ var (
+ 	configFile *string = flag.String("config", "./gateway.ini", "Configuration file")
+ 	reset      *bool   = flag.Bool("reset", false, "Reset modem and exit")
+ 	checkArg   *bool   = flag.Bool("check-config", false, "Check the configuration file and exit: one problem per line, exit status 1 if it has errors")
++	ctlArg     *bool   = flag.Bool("ctl", false, "Send a command to the running gateway's control service and exit: status, reflectors [filter], link <reflector> [module], unlink, wait (see docs/m17-gateway-control.md)")
++	socketArg  *string = flag.String("socket", "", "Control socket for -ctl (default: [Control] Socket in -config, else "+defaultControlSocket+")")
++	nowArg     *bool   = flag.Bool("now", false, "With -ctl link or unlink: change the link now, even during a transmission")
+ 	helpArg    *bool   = flag.Bool("h", false, "Print arguments")
+ )
+ 
+@@ -314,6 +335,9 @@ func main() {
+ 	if *checkArg {
+ 		os.Exit(checkConfig(*configFile, os.Stdout))
+ 	}
++	if *ctlArg {
++		os.Exit(runCtl(ctlSocket(*socketArg, *configFile), *nowArg, flag.Args(), os.Stdout, os.Stderr))
++	}
+ 	cfg, err := loadConfig(*configFile, *inArg, *outArg)
+ 	if err != nil {
+ 		log.Fatalf("[ERROR] Bad configuration: %v", err)
+@@ -375,6 +399,14 @@ func main() {
+ 		log.Fatalf("[ERROR] Error creating Gateway: %v", err)
+ 	}
+ 	defer g.Close()
++	startMQTTCommands(g, cfg)
++	cs, err := startControl(g, cfg.control)
++	if err != nil {
++		// On by default, so a missing directory (run outside systemd, say)
++		// mustn't stop the gateway
++		log.Printf("[WARN] Running without the control socket: %v", err)
++	}
++	defer cs.Close() // before g.Close (deferred earlier)
+ 	g.Run()
+ }
+ 
+@@ -426,9 +458,16 @@ type Gateway struct {
+ 	modem            modem.Modem
+ 	in               *os.File
+ 	out              *os.File
+-	inetClient       *inet.Client
++	inetClient       atomic.Pointer[inet.Client] // the current link; nil for none (link.go)
++	linkSetMu        sync.Mutex                  // serialises link changes (link.go)
++	lc               linkControl                 // link changes asked for while running (linkctl.go)
++	hostfilePath     string                      // [Reflector] HostFile, re-read when it changes
++	overridePath     string                      // [Reflector] OverrideHostFile, likewise
++	hostsMutex       sync.Mutex                  // guards the host files and their stamps
++	hostfileStamp    fileStamp
++	overrideStamp    fileStamp
+ 	duplex           bool
+-	done             bool
++	done             bool     // stopping: no more link changes; guarded by linkSetMu
+ 	rep              reporter // dashboard.log and MQTT
+ 	hostfile         *inet.Hostfile
+ 	overrideHostfile *inet.Hostfile
+@@ -456,6 +495,7 @@ type Gateway struct {
+ 	ownReport       *ownReport   // the gateway's own transmission being reported as network voice
+ 	ownTX           atomic.Int32 // the gateway's own transmissions under way: announcements and echoes
+ 	rfToLegacy      bool         // the current RF stream is going to a legacy reflector
++	rfClient        *inet.Client // the client the current RF stream goes to; nil for none
+ 	rfDirectLogged  bool         // and a warning that it will probably be dropped was logged
+ 	rfHeld          bool         // the current RF stream's repeat is being held back
+ 	// The echo being recorded; only the decoder's goroutine uses it
+@@ -509,40 +549,9 @@ func NewGateway(cfg config, modem modem.Modem) (*Gateway, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if g.Name == "" {
+-		// No reflector: RF only. Nothing is sent to or received from the
+-		// network; local RF works as usual, and a duplex hotspot repeats.
+-		log.Printf("[INFO] No reflector configured: RF only")
+-		g.report().link(linkUnlinked, reasonStartup, "", 0)
+-	} else {
+-		var h inet.Host
+-		var ok bool
+-		if g.overrideHostfile != nil {
+-			h, ok = g.overrideHostfile.Hosts[g.Name]
+-		}
+-		if !ok && g.hostfile != nil {
+-			h, ok = g.hostfile.Hosts[g.Name]
+-		}
+-		if !ok {
+-			return nil, fmt.Errorf("reflector %s not found", g.Name)
+-		}
+-		g.Server = h.Server
+-		g.Port = h.Port
+-		log.Printf("[INFO] Linking to reflector %s module %s at %s:%d", g.Name, g.Module, g.Server, g.Port)
+-		g.report().link(linkLinking, reasonStartup, g.Name, moduleByte(g.Module))
+-		if err := inet.ValidateReflector(g.Name, g.Module); err != nil {
+-			return nil, fmt.Errorf("error creating client: bad name/module: %v", err)
+-		}
+-		g.inetClient, err = inet.NewClient(g.Name, g.Server, g.Port, g.Module, cfg.callsign, g.linkEvent,
+-			g.queuePacket, g.TransmitVoiceStream)
+-		if err != nil {
+-			return nil, fmt.Errorf("error creating client: %v", err)
+-		}
+-		g.inetClient.ProbeReflector = true
+-		err = g.inetClient.Connect()
+-		if err != nil {
+-			return nil, fmt.Errorf("error connecting to %s %s:%d %s: %v", g.Name, g.Server, g.Port, g.Module, err)
+-		}
++	g.setHostfiles(cfg.hostfilePath, cfg.overridePath)
++	if err := g.setLink(g.Name, g.Module, reasonStartup); err != nil {
++		return nil, err
+ 	}
+ 
+ 	modem.Start()
+@@ -556,7 +565,7 @@ func (g *Gateway) transmitNetPacket(p m17.Packet) error {
+ 	lsf := *p.LSF
+ 	// Replace META with Extended Callsign Data
+ 	// Don't swap Src for Packet
+-	p.LSF.SetECD(&g.encodedCallsign, g.inetClient.EncodedName)
++	p.LSF.SetECD(&g.encodedCallsign, g.reflectorAddress())
+ 	//	p.LSF.Src = g.encodedCallsign
+ 	err := g.modem.TransmitPacket(p)
+ 	if err != nil {
+@@ -575,7 +584,7 @@ func (g *Gateway) TransmitVoiceStream(sd m17.StreamDatagram) error {
+ 	// Shouldn't need the next line with modern reflectors
+ 	// sd.LSF.Dst = *callsignAll
+ 	// Replace META with Extended Callsign Data
+-	sd.LSF.SetECD(&sd.LSF.Src, g.inetClient.EncodedName)
++	sd.LSF.SetECD(&sd.LSF.Src, g.reflectorAddress())
+ 	sd.LSF.Src = g.encodedCallsign
+ 	sd.LSF.CalcCRC()
+ 	// Local RF takes precedence, and so does the gateway's own voice. While
+@@ -745,7 +754,12 @@ func (g *Gateway) receivedRFLSF(lsf m17.LSF, ber float64) error {
+ 		default:
+ 			// Decided once per stream, so that the probe finishing
+ 			// mid-stream cannot readdress it partway through.
+-			g.rfToLegacy = g.inetClient != nil && g.inetClient.Legacy()
++			// The stream goes to the client linked when it started: after a
++			// switch mid-stream the rest of it isn't sent to the new
++			// reflector, which may want it addressed differently.
++			c := g.inetClient.Load()
++			g.rfClient = c
++			g.rfToLegacy = c != nil && c.Legacy()
+ 			g.rfDirectLogged = false
+ 			g.rfHeld = false
+ 			g.setState(RFStreamRX)
+@@ -771,8 +785,8 @@ func (g *Gateway) receivedRFStreamFrame(lsf m17.LSF, payload []byte, sid, fn uin
+ 	case Echo:
+ 		g.echoStreamRecord(sd)
+ 	case RFStreamRX:
+-		if g.inetClient != nil {
+-			err = g.inetClient.SendStream(g.streamForReflector(sd))
++		if c := g.inetClient.Load(); c != nil && c == g.rfClient {
++			err = c.SendStream(g.streamForReflector(c, sd))
+ 		}
+ 		// The gateway's own voice, once started, isn't interrupted: as with
+ 		// reflector voice, hold the repeat back and join it once the
+@@ -855,10 +869,10 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
+ 	case infoCommand:
+ 		go g.infoPacket(p)
+ 	default:
+-		if g.inetClient != nil && g.inetClient.Legacy() {
+-			log.Printf("[INFO] Not sending packet to %s: legacy reflectors don't support packet mode", g.inetClient.Name)
+-		} else if g.inetClient != nil {
+-			err = g.inetClient.SendPacket(p)
++		if c := g.inetClient.Load(); c != nil && c.Legacy() {
++			log.Printf("[INFO] Not sending packet to %s: legacy reflectors don't support packet mode", c.Name)
++		} else if c != nil {
++			err = c.SendPacket(p)
+ 		}
+ 		if g.duplex {
+ 			// Repeat whether or not the reflector send worked, as for voice.
+@@ -879,20 +893,20 @@ func (g *Gateway) receivedRFPacket(lsf m17.LSF, payload []byte, ber float64) err
+ // stream (to PARROT, or a callsign) is sent unchanged, though the
+ // reflector will probably drop it. The LSF is copied, not changed in
+ // place: in duplex, sd is repeated on RF as received.
+-func (g *Gateway) streamForReflector(sd m17.StreamDatagram) m17.StreamDatagram {
++func (g *Gateway) streamForReflector(c *inet.Client, sd m17.StreamDatagram) m17.StreamDatagram {
+ 	if !g.rfToLegacy {
+ 		return sd
+ 	}
+ 	if !m17.IsBroadcast(sd.LSF.Dst) {
+ 		if !g.rfDirectLogged {
+ 			log.Printf("[INFO] Legacy reflector %s will probably drop stream %04x to %s: it forwards only broadcasts",
+-				g.inetClient.Name, sd.StreamID, sd.LSF.Dst.Callsign())
++				c.Name, sd.StreamID, sd.LSF.Dst.Callsign())
+ 			g.rfDirectLogged = true
+ 		}
+ 		return sd
+ 	}
+ 	lsf := *sd.LSF
+-	lsf.Dst = *g.inetClient.EncodedName
++	lsf.Dst = *c.EncodedName
+ 	lsf.CalcCRC()
+ 	sd.LSF = &lsf
+ 	return sd
+@@ -909,6 +923,7 @@ func (g *Gateway) Run() {
+ 	)
+ 	g.modem.StartDecoding(d.DecodeFrame)
+ 	g.startAnnouncing()
++	go g.runLinkRequests()
+ 	// Run until we're terminated then clean up
+ 	log.Print("[INFO] Gateway running")
+ 	// wait for a close signal then clean up
+@@ -924,10 +939,14 @@ func (g *Gateway) Run() {
+ }
+ 
+ func (g *Gateway) Close() {
+-	g.done = true
++	g.stopLinkRequests()
++	g.linkSetMu.Lock()
++	g.done = true // setLink refuses from now on
++	c := g.inetClient.Load()
++	g.linkSetMu.Unlock()
+ 	g.report().stopping()
+-	if g.inetClient != nil {
+-		g.inetClient.Close()
++	if c != nil {
++		c.Close()
+ 	}
+ 	if g.modem != nil {
+ 		g.modem.Close()
+diff --git a/cmd/m17-gateway/legacy_test.go b/cmd/m17-gateway/legacy_test.go
+index fa65ee5..13738b3 100644
+--- a/cmd/m17-gateway/legacy_test.go
++++ b/cmd/m17-gateway/legacy_test.go
+@@ -117,16 +117,17 @@ func linkedGateway(t *testing.T, parrot bool) (*Gateway, *lsfModem, *fakeReflect
+ 	go g.sendPackets()
+ 	t.Cleanup(func() { close(g.packetQueue) })
+ 
+-	g.inetClient, err = inet.NewClient("M17-QTC", "127.0.0.1", uint(refl.conn.LocalAddr().(*net.UDPAddr).Port), "A",
++	c, err := inet.NewClient("M17-QTC", "127.0.0.1", uint(refl.conn.LocalAddr().(*net.UDPAddr).Port), "A",
+ 		g.callsign, nil, g.queuePacket, g.TransmitVoiceStream)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	g.inetClient.ProbeReflector = true
+-	if err := g.inetClient.Connect(); err != nil {
++	c.ProbeReflector = true
++	g.inetClient.Store(c)
++	if err := c.Connect(); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	t.Cleanup(func() { g.inetClient.Close() })
++	t.Cleanup(func() { c.Close() })
+ 
+ 	deadline := time.Now().Add(2 * time.Second)
+ 	for {
+@@ -135,7 +136,7 @@ func linkedGateway(t *testing.T, parrot bool) (*Gateway, *lsfModem, *fakeReflect
+ 			time.Sleep(50 * time.Millisecond) // for the reply
+ 			break
+ 		}
+-		if !parrot && g.inetClient.Legacy() {
++		if !parrot && c.Legacy() {
+ 			break
+ 		}
+ 		if time.Now().After(deadline) {
+@@ -143,7 +144,7 @@ func linkedGateway(t *testing.T, parrot bool) (*Gateway, *lsfModem, *fakeReflect
+ 		}
+ 		time.Sleep(10 * time.Millisecond)
+ 	}
+-	if g.inetClient.Legacy() == parrot {
++	if c.Legacy() == parrot {
+ 		t.Fatalf("Legacy() = %v for a reflector that answers PARROT: %v", !parrot, parrot)
+ 	}
+ 	return g, m, refl
+@@ -201,7 +202,7 @@ func TestLegacyBroadcastReaddressed(t *testing.T) {
+ 		t.Run(dst, func(t *testing.T) {
+ 			g, m, refl := linkedGateway(t, false)
+ 			rfStream(t, g, dst)
+-			want := *g.inetClient.EncodedName
++			want := *g.inetClient.Load().EncodedName
+ 			for i, got := range waitStreams(t, refl, 3) {
+ 				if got != want {
+ 					t.Errorf("frame %d to reflector: DST %s, want %s", i, got.Callsign(), want.Callsign())
+diff --git a/cmd/m17-gateway/link.go b/cmd/m17-gateway/link.go
+new file mode 100644
+index 0000000..1f4881a
+--- /dev/null
++++ b/cmd/m17-gateway/link.go
+@@ -0,0 +1,242 @@
++package main
++
++import (
++	"errors"
++	"fmt"
++	"log"
++	"os"
++	"sort"
++	"time"
++
++	"github.com/jancona/m17"
++	"github.com/jancona/m17/inet"
++)
++
++// The link to the reflector. Every change goes through setLink, whoever
++// asks for it (startup, the control service): it resolves the name, makes a
++// new client, swaps it in and closes the old one. Everything else reads the
++// current client with g.inetClient.Load(), once per use, so a frame
++// arriving during a switch goes to one client or the other, never to a
++// closed one. A client that has been replaced is ignored: its events,
++// packets and streams are dropped.
++
++// errStopping refuses a link change once the gateway is stopping.
++var errStopping = errors.New("the gateway is stopping")
++
++// reflectorAddress is the current reflector's M17 address (its name and
++// module), or nil when the gateway isn't linked.
++func (g *Gateway) reflectorAddress() *m17.EncodedCallsign {
++	if c := g.inetClient.Load(); c != nil {
++		return c.EncodedName
++	}
++	return nil
++}
++
++// checkReflector checks a reflector name and module: the module is empty
++// or one letter A-Z, and together they make a valid M17 address.
++func checkReflector(name, module string) error {
++	if len(module) > 1 || (len(module) == 1 && (module[0] < 'A' || module[0] > 'Z')) {
++		return fmt.Errorf("module must be A-Z or empty, got %q", module)
++	}
++	return inet.ValidateReflector(name, module)
++}
++
++// fileStamp tells whether a file has changed since it was read.
++type fileStamp struct {
++	mod  time.Time
++	size int64
++}
++
++func stampOf(path string) (fileStamp, error) {
++	fi, err := os.Stat(path)
++	if err != nil {
++		return fileStamp{}, err
++	}
++	return fileStamp{fi.ModTime(), fi.Size()}, nil
++}
++
++// setHostfiles records where the host files are, and stamps the copies
++// already read, so that refreshHostfiles re-reads only changed files.
++func (g *Gateway) setHostfiles(hostfile, override string) {
++	g.hostsMutex.Lock()
++	defer g.hostsMutex.Unlock()
++	g.hostfilePath, g.overridePath = hostfile, override
++	if hostfile != "" {
++		g.hostfileStamp, _ = stampOf(hostfile)
++	}
++	if override != "" {
++		g.overrideStamp, _ = stampOf(override)
++	}
++}
++
++// refreshHostfiles re-reads a host file that has changed on disk since it
++// was read, as installers and dashboards update them while the gateway
++// runs. A file that can't be read now keeps its last good copy. It never
++// changes the current link. Must be called with hostsMutex held.
++func (g *Gateway) refreshHostfiles() {
++	reload := func(path string, stamp *fileStamp, hf **inet.Hostfile) {
++		if path == "" {
++			return
++		}
++		s, err := stampOf(path)
++		if err != nil || s == *stamp {
++			return
++		}
++		n, err := inet.NewHostfile(path)
++		if err != nil {
++			log.Printf("[WARN] Keeping the last copy of host file %s: %v", path, err)
++			*stamp = s // don't retry until it changes again
++			return
++		}
++		log.Printf("[INFO] Host file %s changed: %d reflectors", path, len(n.Hosts))
++		*stamp, *hf = s, n
++	}
++	reload(g.hostfilePath, &g.hostfileStamp, &g.hostfile)
++	reload(g.overridePath, &g.overrideStamp, &g.overrideHostfile)
++}
++
++// lookupReflector finds a reflector by name, in the override host file
++// first.
++func (g *Gateway) lookupReflector(name string) (inet.Host, bool) {
++	g.hostsMutex.Lock()
++	defer g.hostsMutex.Unlock()
++	g.refreshHostfiles()
++	if g.overrideHostfile != nil {
++		if h, ok := g.overrideHostfile.Hosts[name]; ok {
++			return h, true
++		}
++	}
++	if g.hostfile != nil {
++		if h, ok := g.hostfile.Hosts[name]; ok {
++			return h, true
++		}
++	}
++	return inet.Host{}, false
++}
++
++// listedReflector is a reflector the gateway could link to.
++type listedReflector struct {
++	Name     string `json:"name"`
++	Server   string `json:"server"`
++	Port     uint   `json:"port"`
++	Override bool   `json:"override,omitempty"` // from the override host file
++}
++
++// reflectors lists the reflectors in the host files, by name, an entry in
++// the override file replacing one of the same name in the host file.
++func (g *Gateway) reflectors() []listedReflector {
++	g.hostsMutex.Lock()
++	defer g.hostsMutex.Unlock()
++	g.refreshHostfiles()
++	byName := map[string]listedReflector{}
++	if g.hostfile != nil {
++		for n, h := range g.hostfile.Hosts {
++			byName[n] = listedReflector{Name: n, Server: h.Server, Port: h.Port}
++		}
++	}
++	if g.overrideHostfile != nil {
++		for n, h := range g.overrideHostfile.Hosts {
++			byName[n] = listedReflector{Name: n, Server: h.Server, Port: h.Port, Override: true}
++		}
++	}
++	list := make([]listedReflector, 0, len(byName))
++	for _, r := range byName {
++		list = append(list, r)
++	}
++	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
++	return list
++}
++
++// clientHandlers are the handlers of the client *c: they pass its events,
++// packets and streams on only while it's the current client, so that a
++// replaced client can neither change the link state nor key the radio.
++func (g *Gateway) clientHandlers(c **inet.Client) (inet.EventFunc, func(m17.Packet) error, func(m17.StreamDatagram) error) {
++	current := func() bool { return *c != nil && g.inetClient.Load() == *c }
++	return func(event, name string, module byte) {
++			if current() {
++				g.linkEvent(event, name, module)
++			}
++		},
++		func(p m17.Packet) error {
++			if !current() {
++				return nil
++			}
++			return g.queuePacket(p)
++		},
++		func(sd m17.StreamDatagram) error {
++			if !current() {
++				return nil
++			}
++			return g.TransmitVoiceStream(sd)
++		}
++}
++
++// setLink links to reflector name, module module, replacing the current
++// link, or unlinks when name is empty. reason is reported with the change:
++// reasonStartup when the gateway starts, else why it was asked for. It
++// returns an error, and changes nothing, when the name isn't in a host file
++// or the name and module aren't a valid reflector address. Asking for the
++// link the gateway already has, or is making, changes nothing.
++func (g *Gateway) setLink(name, module, reason string) error {
++	g.linkSetMu.Lock()
++	defer g.linkSetMu.Unlock()
++	if g.done {
++		return errStopping
++	}
++	startup := reason == reasonStartup
++	old := g.inetClient.Load()
++	if name == "" {
++		if startup {
++			// No reflector: RF only. Nothing is sent to or received from
++			// the network; local RF works as usual, and a duplex hotspot
++			// repeats.
++			log.Printf("[INFO] No reflector configured: RF only")
++			g.report().link(linkUnlinked, reason, "", 0)
++			return nil
++		}
++		if old == nil {
++			return nil
++		}
++		g.inetClient.Store(nil)
++		log.Printf("[INFO] Unlinking from reflector %s (%s): RF only", reflectorName(old.Name, old.Module), reason)
++		g.report().link(linkUnlinked, reason, old.Name, old.Module)
++		g.linkSwitched(false)
++		old.Close() // replaced, so its Closed event is ignored
++		return nil
++	}
++	h, ok := g.lookupReflector(name)
++	if !ok {
++		return fmt.Errorf("reflector %s not found", name)
++	}
++	if err := checkReflector(name, module); err != nil {
++		return fmt.Errorf("error creating client: bad name/module: %v", err)
++	}
++	if old != nil && old.Name == name && old.Module == moduleByte(module) && g.linkStatus() != statusUnlinked {
++		log.Printf("[INFO] Already linked or linking to reflector %s", reflectorName(name, old.Module))
++		return nil
++	}
++	if old != nil {
++		log.Printf("[INFO] Unlinking from reflector %s (%s)", reflectorName(old.Name, old.Module), reason)
++		g.report().link(linkUnlinked, reason, old.Name, old.Module)
++	}
++	log.Printf("[INFO] Linking to reflector %s module %s at %s:%d", name, module, h.Server, h.Port)
++	g.report().link(linkLinking, reason, name, moduleByte(module))
++	var c *inet.Client
++	events, packets, streams := g.clientHandlers(&c)
++	c, err := inet.NewClient(name, h.Server, h.Port, module, g.callsign, events, packets, streams)
++	if err != nil {
++		return fmt.Errorf("error creating client: %v", err)
++	}
++	c.ProbeReflector = true
++	g.inetClient.Store(c)
++	if !startup {
++		g.linkSwitched(true)
++	}
++	if old != nil {
++		old.Close() // replaced, so its Closed event is ignored
++	}
++	if err := c.Connect(); err != nil {
++		return fmt.Errorf("error connecting to %s %s:%d %s: %v", name, h.Server, h.Port, module, err)
++	}
++	return nil
++}
+diff --git a/cmd/m17-gateway/linkctl.go b/cmd/m17-gateway/linkctl.go
+new file mode 100644
+index 0000000..2012f0b
+--- /dev/null
++++ b/cmd/m17-gateway/linkctl.go
+@@ -0,0 +1,248 @@
++package main
++
++import (
++	"errors"
++	"log"
++	"sync"
++	"time"
++)
++
++// Link changes asked for while the gateway runs (the control service).
++// A request is checked at once, then held until the channel is clear and
++// applied by one goroutine (runLinkRequests) through setLink. A newer
++// request replaces a held one. An immediate request doesn't wait.
++
++// Errors for a request that is refused; nothing changes.
++var (
++	errUnknownReflector = errors.New("reflector not found in the host files")
++	errBadReflector     = errors.New("not a valid reflector name and module")
++)
++
++// linkPoll is how often a held request rechecks the channel.
++const linkPoll = 100 * time.Millisecond
++
++// linkRequest is a requested link change. name "" unlinks.
++type linkRequest struct {
++	ID     uint64 `json:"id"`
++	Name   string `json:"reflector,omitempty"`
++	Module string `json:"module,omitempty"`
++	Now    bool   `json:"now"`
++	Reason string `json:"-"`
++}
++
++// linkResult is how the latest applied request ended.
++type linkResult struct {
++	ID    uint64    `json:"id"`
++	Error string    `json:"error,omitempty"`
++	At    time.Time `json:"at"`
++}
++
++// linkControl holds the requests. The zero value is ready to use.
++type linkControl struct {
++	mu      sync.Mutex
++	seq     uint64
++	pending *linkRequest
++	last    *linkResult
++	wake    chan struct{} // a request is waiting; buffered, one slot
++	changed chan struct{} // closed, and replaced, on each change
++	stop    chan struct{}
++}
++
++// init makes the channels; must be called with mu held.
++func (lc *linkControl) init() {
++	if lc.wake == nil {
++		lc.wake = make(chan struct{}, 1)
++		lc.changed = make(chan struct{})
++		lc.stop = make(chan struct{})
++	}
++}
++
++// notifyLocked wakes everyone waiting for a change; mu is held.
++func (lc *linkControl) notifyLocked() {
++	lc.init()
++	close(lc.changed)
++	lc.changed = make(chan struct{})
++}
++
++// linkChangedCh returns a channel that is closed at the next change of the
++// link or of the requests.
++func (g *Gateway) linkChangedCh() <-chan struct{} {
++	g.lc.mu.Lock()
++	defer g.lc.mu.Unlock()
++	g.lc.init()
++	return g.lc.changed
++}
++
++// notifyLink wakes those waiting for a change.
++func (g *Gateway) notifyLink() {
++	g.lc.mu.Lock()
++	defer g.lc.mu.Unlock()
++	g.lc.notifyLocked()
++}
++
++// checkLink checks a requested link: the reflector must be in a host file
++// and the name and module a valid reflector address. name "" (unlink)
++// always passes.
++func (g *Gateway) checkLink(name, module string) error {
++	if name == "" {
++		return nil
++	}
++	if _, ok := g.lookupReflector(name); !ok {
++		return errUnknownReflector
++	}
++	if err := checkReflector(name, module); err != nil {
++		return errBadReflector
++	}
++	return nil
++}
++
++// requestLink asks for a link change, checked at once. The change is made
++// when the channel is next clear, or at once if now. It returns the
++// request, as held.
++func (g *Gateway) requestLink(name, module string, now bool, reason string) (linkRequest, error) {
++	if err := g.checkLink(name, module); err != nil {
++		return linkRequest{}, err
++	}
++	g.lc.mu.Lock()
++	defer g.lc.mu.Unlock()
++	g.lc.init()
++	g.lc.seq++
++	r := linkRequest{ID: g.lc.seq, Name: name, Module: module, Now: now, Reason: reason}
++	if p := g.lc.pending; p != nil {
++		log.Printf("[INFO] Link request %d replaces request %d, not yet made", r.ID, p.ID)
++	}
++	g.lc.pending = &r
++	select {
++	case g.lc.wake <- struct{}{}:
++	default:
++	}
++	g.lc.notifyLocked()
++	return r, nil
++}
++
++// busy reports whether a link change now would cut something off: a local
++// radio is transmitting (or only just stopped), a reflector stream is being
++// relayed, or the gateway is transmitting something of its own. Timers, not
++// the gateway state, so that a missed EOT can't hold a change forever.
++func (g *Gateway) busy() bool {
++	if g.localRFActive() || g.ownTX.Load() > 0 {
++		return true
++	}
++	g.netStreamMutex.Lock()
++	defer g.netStreamMutex.Unlock()
++	return g.netStreamActive
++}
++
++// runLinkRequests applies held requests until stopLinkRequests.
++func (g *Gateway) runLinkRequests() {
++	g.lc.mu.Lock()
++	g.lc.init()
++	wake, stop := g.lc.wake, g.lc.stop
++	g.lc.mu.Unlock()
++	poll := time.NewTicker(linkPoll)
++	defer poll.Stop()
++	for {
++		select {
++		case <-stop:
++			return
++		case <-wake:
++		case <-poll.C:
++		}
++		g.applyLinkRequest()
++	}
++}
++
++// stopLinkRequests ends runLinkRequests. A held request is dropped.
++func (g *Gateway) stopLinkRequests() {
++	g.lc.mu.Lock()
++	defer g.lc.mu.Unlock()
++	g.lc.init()
++	select {
++	case <-g.lc.stop:
++	default:
++		close(g.lc.stop)
++	}
++}
++
++// applyLinkRequest makes the held change, if there is one and it may be
++// made now.
++func (g *Gateway) applyLinkRequest() {
++	g.lc.mu.Lock()
++	r := g.lc.pending
++	g.lc.mu.Unlock()
++	if r == nil || (!r.Now && g.busy()) {
++		return
++	}
++	g.lc.mu.Lock()
++	if g.lc.pending != r { // replaced meanwhile; the next round takes it
++		g.lc.mu.Unlock()
++		return
++	}
++	g.lc.pending = nil
++	g.lc.mu.Unlock()
++
++	err := g.setLink(r.Name, r.Module, r.Reason)
++	res := &linkResult{ID: r.ID, At: time.Now()}
++	if err != nil {
++		res.Error = err.Error()
++		log.Printf("[WARN] Link request %d failed: %v", r.ID, err)
++	}
++	g.lc.mu.Lock()
++	g.lc.last = res
++	g.lc.notifyLocked()
++	g.lc.mu.Unlock()
++}
++
++// linkState is the link as the control service reports it.
++type linkState struct {
++	State     string       `json:"state"` // linked, linking, refused, unlinked
++	Reflector string       `json:"reflector,omitempty"`
++	Module    string       `json:"module,omitempty"`
++	Legacy    *bool        `json:"legacy,omitempty"` // known once the probe has finished
++	Pending   *linkRequest `json:"pending"`
++	Last      *linkResult  `json:"last"`
++	Busy      bool         `json:"busy"`
++}
++
++// linkSnapshot reports the link and the requests.
++func (g *Gateway) linkSnapshot() linkState {
++	g.lc.mu.Lock()
++	var s linkState
++	if g.lc.pending != nil {
++		p := *g.lc.pending
++		s.Pending = &p
++	}
++	if g.lc.last != nil {
++		l := *g.lc.last
++		s.Last = &l
++	}
++	g.lc.mu.Unlock()
++	s.Busy = g.busy()
++	c := g.inetClient.Load()
++	if c == nil {
++		s.State = "unlinked"
++		return s
++	}
++	s.Reflector = c.Name
++	if c.Module != 0 {
++		s.Module = string(c.Module)
++	}
++	switch g.linkStatus() {
++	case statusLinked:
++		s.State = "linked"
++		if known, legacy := c.Kind(); known {
++			s.Legacy = &legacy
++		}
++	case statusLinking:
++		s.State = "linking"
++	default:
++		s.State = "refused"
++	}
++	return s
++}
++
++// settled reports whether s has no change under way: no request held, and
++// the link is up, refused or off.
++func (s linkState) settled() bool {
++	return s.Pending == nil && s.State != "linking"
++}
+diff --git a/cmd/m17-gateway/linkctl_test.go b/cmd/m17-gateway/linkctl_test.go
+new file mode 100644
+index 0000000..f3afe45
+--- /dev/null
++++ b/cmd/m17-gateway/linkctl_test.go
+@@ -0,0 +1,296 @@
++package main
++
++import (
++	"errors"
++	"fmt"
++	"net"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/jancona/m17"
++	"github.com/jancona/m17/inet"
++)
++
++// linkReporter records link reports as "action reason reflector module".
++type linkReporter struct {
++	nopReporter
++	mu    sync.Mutex
++	links []string
++}
++
++func (r *linkReporter) link(action, reason, refl string, m byte) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	mod := ""
++	if m != 0 {
++		mod = " " + string(m)
++	}
++	r.links = append(r.links, strings.TrimSpace(fmt.Sprintf("%s %s %s%s", action, reason, refl, mod)))
++}
++
++func (r *linkReporter) got() []string {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	return slices.Clone(r.links)
++}
++
++func (r *linkReporter) has(s string) bool { return slices.Contains(r.got(), s) }
++
++func reflectorPort(r *fakeReflector) uint { return uint(r.conn.LocalAddr().(*net.UDPAddr).Port) }
++
++// controlGateway is a gateway that runs link requests, with M17-AAA and
++// M17-BBB (two fake reflectors) in its host file, linked to M17-AAA C.
++func controlGateway(t *testing.T) (*Gateway, *linkReporter, string) {
++	t.Helper()
++	a, b := newFakeReflector(t, true), newFakeReflector(t, true)
++	hf := filepath.Join(t.TempDir(), "M17Hosts.txt")
++	writeFile(t, hf, fmt.Sprintf("M17-AAA 127.0.0.1 %d\nM17-BBB 127.0.0.1 %d\n", reflectorPort(a), reflectorPort(b)))
++	hosts, err := inet.NewHostfile(hf)
++	if err != nil {
++		t.Fatal(err)
++	}
++	r := &linkReporter{}
++	g := &Gateway{modem: &capturingModem{}, state: Idle, callsign: "N1ADJ G", rep: r,
++		rxHoldoff: 200 * time.Millisecond, hostfile: hosts,
++		packetQueue: make(chan func() error, packetQueueLen)}
++	cs, err := m17.EncodeCallsign(g.callsign)
++	if err != nil {
++		t.Fatal(err)
++	}
++	g.encodedCallsign = *cs
++	g.setHostfiles(hf, "")
++	go g.sendPackets()
++	go g.runLinkRequests()
++	t.Cleanup(func() {
++		g.stopLinkRequests()
++		if c := g.inetClient.Load(); c != nil {
++			c.Close()
++		}
++		close(g.packetQueue)
++	})
++	if err := g.setLink("M17-AAA", "C", reasonStartup); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-AAA", "C")
++	return g, r, hf
++}
++
++func writeFile(t *testing.T, path, s string) {
++	t.Helper()
++	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}
++
++// waitLink waits until the link is in state, to reflector and module.
++func waitLink(t *testing.T, g *Gateway, state, refl, module string) linkState {
++	t.Helper()
++	deadline := time.Now().Add(5 * time.Second)
++	for {
++		s := g.linkSnapshot()
++		if s.State == state && s.Reflector == refl && s.Module == module && s.Pending == nil {
++			return s
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("link is %+v, want %s %s %s", s, state, refl, module)
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++}
++
++// keepRFBusy has a local radio transmitting for d.
++func keepRFBusy(g *Gateway, d time.Duration) {
++	end := time.Now().Add(d)
++	for time.Now().Before(end) {
++		g.rxHeard()
++		time.Sleep(20 * time.Millisecond)
++	}
++}
++
++// TestLinkRequestRelinks: a request moves the link to another reflector,
++// reports the old link's end and the new one's start, and the old client's
++// close isn't reported as the gateway stopping.
++func TestLinkRequestRelinks(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	if _, err := g.requestLink("M17-BBB", "D", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "D")
++	for _, want := range []string{"unlinked remote M17-AAA C", "linking remote M17-BBB D", "linking established M17-BBB D"} {
++		if !r.has(want) {
++			t.Errorf("no %q report in %q", want, r.got())
++		}
++	}
++	if r.has("unlinked shutdown M17-AAA C") {
++		t.Errorf("replaced client reported as stopping: %q", r.got())
++	}
++	if s := g.linkSnapshot(); s.Last == nil || s.Last.Error != "" {
++		t.Errorf("last result %+v, want success", s.Last)
++	}
++}
++
++// TestLinkRequestWaitsForIdle: a request made while a radio transmits is
++// held until the channel is clear.
++func TestLinkRequestWaitsForIdle(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	done := make(chan struct{})
++	go func() { keepRFBusy(g, 500*time.Millisecond); close(done) }()
++	time.Sleep(50 * time.Millisecond)
++	if _, err := g.requestLink("M17-BBB", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	time.Sleep(200 * time.Millisecond)
++	if s := g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending == nil || !s.Busy {
++		t.Errorf("during RF: link %+v, want M17-AAA, the request held, busy", s)
++	}
++	<-done
++	waitLink(t, g, "linked", "M17-BBB", "C")
++}
++
++// TestLinkRequestNow: an immediate request doesn't wait for the channel.
++func TestLinkRequestNow(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	go keepRFBusy(g, time.Second)
++	time.Sleep(50 * time.Millisecond)
++	if _, err := g.requestLink("M17-BBB", "C", true, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	start := time.Now()
++	waitLink(t, g, "linked", "M17-BBB", "C")
++	if time.Since(start) > 700*time.Millisecond {
++		t.Errorf("immediate request waited for the channel")
++	}
++}
++
++// TestLinkRequestLatestWins: of two requests held at once, only the later
++// is made.
++func TestLinkRequestLatestWins(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	done := make(chan struct{})
++	go func() { keepRFBusy(g, 400*time.Millisecond); close(done) }()
++	time.Sleep(50 * time.Millisecond)
++	if _, err := g.requestLink("M17-BBB", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	second, err := g.requestLink("M17-AAA", "D", false, reasonRemote)
++	if err != nil {
++		t.Fatal(err)
++	}
++	<-done
++	s := waitLink(t, g, "linked", "M17-AAA", "D")
++	if r.has("linking remote M17-BBB C") {
++		t.Errorf("replaced request was made: %q", r.got())
++	}
++	if s.Last == nil || s.Last.ID != second.ID {
++		t.Errorf("last result %+v, want request %d", s.Last, second.ID)
++	}
++}
++
++// TestLinkRequestRefused: an unknown reflector or a bad module is refused
++// at once, and the link stays as it was.
++func TestLinkRequestRefused(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	for _, c := range []struct {
++		name, module string
++		want         error
++	}{
++		{"M17-ZZZ", "C", errUnknownReflector},
++		{"M17-BBB", "c", errBadReflector},
++		{"M17-BBB", "CC", errBadReflector},
++	} {
++		if _, err := g.requestLink(c.name, c.module, false, reasonRemote); !errors.Is(err, c.want) {
++			t.Errorf("request %s %s: %v, want %v", c.name, c.module, err, c.want)
++		}
++	}
++	time.Sleep(3 * linkPoll)
++	if s := g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending != nil || s.Last != nil {
++		t.Errorf("after refused requests: %+v, want M17-AAA, nothing held or made", s)
++	}
++}
++
++// TestUnlinkRequest: unlinking leaves the gateway RF only, and is reported.
++func TestUnlinkRequest(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	if _, err := g.requestLink("", "", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "unlinked", "", "")
++	if g.inetClient.Load() != nil {
++		t.Error("a client is left after unlinking")
++	}
++	if !r.has("unlinked remote M17-AAA C") {
++		t.Errorf("no unlink report in %q", r.got())
++	}
++	// and links again from there
++	if _, err := g.requestLink("M17-AAA", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-AAA", "C")
++}
++
++// TestSameLinkRequest: asking for the current link changes nothing.
++func TestSameLinkRequest(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	before := len(r.got())
++	c := g.inetClient.Load()
++	if _, err := g.requestLink("M17-AAA", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-AAA", "C")
++	if g.inetClient.Load() != c || len(r.got()) != before {
++		t.Errorf("relinked to the same reflector: %q", r.got()[before:])
++	}
++}
++
++// TestHostfileReload: a reflector added to the host file while the gateway
++// runs can be linked to, without a restart.
++func TestHostfileReload(t *testing.T) {
++	g, _, hf := controlGateway(t)
++	if _, err := g.requestLink("M17-CCC", "A", false, reasonRemote); !errors.Is(err, errUnknownReflector) {
++		t.Fatalf("M17-CCC before it's listed: %v", err)
++	}
++	c := newFakeReflector(t, true)
++	data, err := os.ReadFile(hf)
++	if err != nil {
++		t.Fatal(err)
++	}
++	writeFile(t, hf, string(data)+fmt.Sprintf("M17-CCC 127.0.0.1 %d\n", reflectorPort(c)))
++	if _, err := g.requestLink("M17-CCC", "A", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-CCC", "A")
++	names := []string{}
++	for _, r := range g.reflectors() {
++		names = append(names, r.Name)
++	}
++	if !slices.Equal(names, []string{"M17-AAA", "M17-BBB", "M17-CCC"}) {
++		t.Errorf("reflectors %q", names)
++	}
++}
++
++// TestSwitchAnnouncements: after a switch the new link is announced even
++// when the old one ended with the same event, and an unlink is announced.
++func TestSwitchAnnouncements(t *testing.T) {
++	g, m := announcingGateway(t)
++	g.startAnnouncing()
++	g.linkEvent(inet.EventConnect, "M17-M17", 'C')
++	waitAnnounced(t, g)
++	g.linkSwitched(true)
++	g.linkEvent(inet.EventConnect, "M17-M17", 'C')
++	waitAnnounced(t, g)
++	g.linkSwitched(false)
++	waitAnnounced(t, g)
++	want := []string{
++		"callsign is_linked_to m17-m17 c",
++		"callsign is_linked_to m17-m17 c",
++		"callsign is_unlinked",
++	}
++	if got := spoken(m); !slices.Equal(got, want) {
++		t.Errorf("spoke %q, want %q", got, want)
++	}
++}
+diff --git a/cmd/m17-gateway/linkstatus.go b/cmd/m17-gateway/linkstatus.go
+index 21cb8d5..9fcdf7f 100644
+--- a/cmd/m17-gateway/linkstatus.go
++++ b/cmd/m17-gateway/linkstatus.go
+@@ -35,7 +35,7 @@ func reflectorName(name string, module byte) string {
+ // linkStatus returns the state of the link, statusUnlinked if no reflector
+ // is configured.
+ func (g *Gateway) linkStatus() linkStatus {
+-	if g.inetClient == nil {
++	if g.inetClient.Load() == nil {
+ 		return statusUnlinked
+ 	}
+ 	g.linkMutex.Lock()
+@@ -64,6 +64,7 @@ func (g *Gateway) linkChanged(event, name string, module byte) {
+ 	default:
+ 		return
+ 	}
++	defer g.notifyLink()
+ 	g.linkMutex.Lock()
+ 	defer g.linkMutex.Unlock()
+ 	g.link = status
+@@ -75,6 +76,27 @@ func (g *Gateway) linkChanged(event, name string, module byte) {
+ 	g.queueAnnouncement()
+ }
+ 
++// linkSwitched notes a change of link made while running (setLink), rather
++// than a client event. A new link's events are announced afresh, even if
++// the last link ended with the same event; an unlink is announced now.
++func (g *Gateway) linkSwitched(linked bool) {
++	defer g.notifyLink()
++	g.linkMutex.Lock()
++	defer g.linkMutex.Unlock()
++	if linked {
++		g.link = statusLinking
++		g.lastLinkEvent = ""
++		return
++	}
++	g.link = statusUnlinked
++	g.lastLinkEvent = eventUnlinked
++	g.announcement = []string{"callsign", "is_unlinked"}
++	g.queueAnnouncement()
++}
++
++// eventUnlinked stands for an unlink in lastLinkEvent: not a client event.
++const eventUnlinked = "Unlinked"
++
+ // startAnnouncing allows announcements, once the modem is running, unless
+ // they're turned off. A link made before then is announced now.
+ func (g *Gateway) startAnnouncing() {
+@@ -118,10 +140,11 @@ func (g *Gateway) announce() error {
+ 
+ // infoMessage is the spoken reply to /INFO.
+ func (g *Gateway) infoMessage() []string {
+-	if g.inetClient == nil {
++	c := g.inetClient.Load()
++	if c == nil {
+ 		return []string{"welcome", "callsign", "is_unlinked"}
+ 	}
+-	refl := reflectorName(g.inetClient.Name, g.inetClient.Module)
++	refl := reflectorName(c.Name, c.Module)
+ 	switch g.linkStatus() {
+ 	case statusLinked:
+ 		return []string{"welcome", "callsign", "is_linked_to", refl}
+@@ -133,10 +156,11 @@ func (g *Gateway) infoMessage() []string {
+ 
+ // infoText is the reply to an /INFO packet.
+ func (g *Gateway) infoText() string {
+-	if g.inetClient == nil {
++	c := g.inetClient.Load()
++	if c == nil {
+ 		return g.callsign + " is not linked to a reflector"
+ 	}
+-	refl := reflectorName(g.inetClient.Name, g.inetClient.Module)
++	refl := reflectorName(c.Name, c.Module)
+ 	switch g.linkStatus() {
+ 	case statusLinked:
+ 		return g.callsign + " is linked to " + refl
+diff --git a/cmd/m17-gateway/linkstatus_test.go b/cmd/m17-gateway/linkstatus_test.go
+index 65bf137..6894a55 100644
+--- a/cmd/m17-gateway/linkstatus_test.go
++++ b/cmd/m17-gateway/linkstatus_test.go
+@@ -25,7 +25,7 @@ func announcingGateway(t *testing.T) (*Gateway, *airModem) {
+ 	m.frameTime = time.Millisecond
+ 	g.callsign = "N1ADJ G"
+ 	g.announceLinks = true
+-	g.inetClient = &inet.Client{Name: "M17-M17", Module: 'C'}
++	g.inetClient.Store(&inet.Client{Name: "M17-M17", Module: 'C'})
+ 	for name, tag := range testClips {
+ 		clip := make([]byte, 16)
+ 		clip[0] = tag
+@@ -183,7 +183,7 @@ func TestInfoLinkStatus(t *testing.T) {
+ // TestInfoNoReflector: with no reflector, /INFO says only that it isn't linked.
+ func TestInfoNoReflector(t *testing.T) {
+ 	g, m := announcingGateway(t)
+-	g.inetClient = nil
++	g.inetClient.Store(nil)
+ 	rfOver(t, g, "N1ADJ", "/INFO", 3, 0, 1)
+ 	waitOwnVoice(t, g)
+ 	if got, want := spoken(m), []string{"welcome callsign is_unlinked"}; !slices.Equal(got, want) {
+diff --git a/cmd/m17-gateway/mqttcontrol.go b/cmd/m17-gateway/mqttcontrol.go
+new file mode 100644
+index 0000000..bab090c
+--- /dev/null
++++ b/cmd/m17-gateway/mqttcontrol.go
+@@ -0,0 +1,170 @@
++package main
++
++import (
++	"encoding/json"
++	"log"
++	"strings"
++)
++
++// MQTT commands: with [MQTT] Enable and Commands on (Commands is off by
++// default, see docs/control-service.md#defaults), the gateway listens on
++// <Name>/command, as MMDVMHost and the G4KLX gateways do, and answers each
++// command with one JSON message on <Name>/response. A command is plain
++// text, words separated by spaces, with an optional #<id> at the end that
++// the answer echoes:
++//
++//	link <reflector> [module] [now] [#id]
++//	unlink [now] [#id]
++//	status [#id]
++//	reflectors [filter] [#id]
++//
++// They do what the control socket's requests do, through the same calls
++// (ctlapi.go), and their link changes are reported on <Name>/json like any
++// other. Anyone who may publish to <Name>/command can change the link, so
++// restrict it in the broker's ACL. See docs/m17-gateway-control-mqtt.md.
++
++// mqttResponse is the answer on <Name>/response: the sender's id if it gave
++// a valid one, the command it answers, then either the result or an error.
++type mqttResponse struct {
++	ID      string    `json:"id,omitempty"`
++	Command string    `json:"command"`
++	OK      bool      `json:"ok"`
++	Result  any       `json:"result,omitempty"`
++	Error   *ctlError `json:"error,omitempty"`
++}
++
++// mqttCommands answers commands with respond. Split from the MQTT client,
++// so tests can drive it.
++type mqttCommands struct {
++	g       *Gateway
++	respond func(payload []byte)
++}
++
++// mqttClient is the part of the MQTT publisher the commands use.
++type mqttClient interface {
++	Subscribe(suffix string, handler func(payload []byte))
++	Publish(suffix string, payload []byte)
++}
++
++func startMQTTCommands(g *Gateway, c config) {
++	if c.mqtt == nil {
++		return
++	}
++	subscribeMQTTCommands(g, c.mqttCommands, c.mqtt)
++}
++
++// subscribeMQTTCommands listens on <Name>/command if on.
++func subscribeMQTTCommands(g *Gateway, on bool, m mqttClient) {
++	if !on {
++		return
++	}
++	mc := &mqttCommands{g: g, respond: func(b []byte) { m.Publish("response", b) }}
++	m.Subscribe("command", mc.handle)
++}
++
++const mqttUsage = "commands: link <reflector> [module] [now], unlink [now], status, reflectors [filter], each with an optional #<id>"
++
++// maxMQTTIDLen bounds the #<id> a sender may add to a command.
++const maxMQTTIDLen = 64
++
++// validMQTTID: 1 to 64 characters from A-Z, a-z, 0-9, '.', '_' and '-'.
++func validMQTTID(id string) bool {
++	if len(id) == 0 || len(id) > maxMQTTIDLen {
++		return false
++	}
++	for i := 0; i < len(id); i++ {
++		c := id[i]
++		switch {
++		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '.', c == '_', c == '-':
++		default:
++			return false
++		}
++	}
++	return true
++}
++
++func (mc *mqttCommands) handle(payload []byte) {
++	text := strings.TrimSpace(string(payload))
++	if text == "" {
++		// An empty message is how a retained one is cleared: not a
++		// command, so no answer
++		log.Printf("[DEBUG] MQTT: ignoring an empty command")
++		return
++	}
++	r := mc.run(text)
++	b, err := json.Marshal(r)
++	if err != nil {
++		log.Printf("[ERROR] MQTT: encoding the answer to %q: %v", text, err)
++		return
++	}
++	mc.respond(b)
++}
++
++func (mc *mqttCommands) run(text string) mqttResponse {
++	args := strings.Fields(text)
++	// An optional #<id> is only ever the last word. It comes off before
++	// the "now" check, so "link M17-M17 C now #x" works, and the answer
++	// names the command without it.
++	id := ""
++	if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "#") {
++		tok := args[n-1]
++		args = args[:n-1]
++		text = strings.Join(args, " ")
++		if !validMQTTID(tok[1:]) {
++			// Not echoed: the gateway can't trust it
++			log.Printf("[INFO] Control: invalid MQTT command id in %q", text)
++			return mqttResponse{Command: text, Error: badRequest("invalid id: #<id> is 1 to 64 characters from A-Z, a-z, 0-9, '.', '_' and '-'")}
++		}
++		id = tok[1:]
++	}
++	r := mqttResponse{ID: id, Command: text}
++	fail := func(e *ctlError) mqttResponse {
++		r.Error = e
++		return r
++	}
++	if len(args) == 0 {
++		return fail(badRequest("empty command; " + mqttUsage))
++	}
++	verb := strings.ToLower(args[0])
++	args = args[1:]
++	// A trailing "now" changes the link at once, cutting a call off
++	now := false
++	if (verb == "link" || verb == "unlink") && len(args) > 0 && strings.EqualFold(args[len(args)-1], "now") {
++		now = true
++		args = args[:len(args)-1]
++	}
++	via := "MQTT"
++	if id != "" {
++		via = "MQTT #" + id
++	}
++	switch {
++	case verb == "status" && len(args) == 0:
++		r.OK, r.Result = true, mc.g.ctlStatus()
++	case verb == "reflectors" && len(args) <= 1:
++		q := ""
++		if len(args) == 1 {
++			q = args[0]
++		}
++		r.OK, r.Result = true, map[string]any{"reflectors": mc.g.ctlReflectors(q)}
++	case verb == "link" && (len(args) == 1 || len(args) == 2):
++		module := ""
++		if len(args) == 2 {
++			module = args[1]
++		}
++		a, e := mc.g.ctlLink(args[0], module, now, via)
++		if e != nil {
++			return fail(e)
++		}
++		r.OK, r.Result = true, a
++	case verb == "unlink" && len(args) == 0:
++		a, e := mc.g.ctlUnlink(now, via)
++		if e != nil {
++			return fail(e)
++		}
++		r.OK, r.Result = true, a
++	default:
++		log.Printf("[INFO] Control: invalid MQTT command %q from %s", text, via)
++		return fail(badRequest("invalid command; " + mqttUsage))
++	}
++	return r
++}
+diff --git a/cmd/m17-gateway/mqttcontrol_test.go b/cmd/m17-gateway/mqttcontrol_test.go
+new file mode 100644
+index 0000000..43fc176
+--- /dev/null
++++ b/cmd/m17-gateway/mqttcontrol_test.go
+@@ -0,0 +1,221 @@
++package main
++
++import (
++	"encoding/json"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// mqttHarness drives MQTT commands on a controlGateway and collects the
++// answers that would go to <Name>/response.
++type mqttHarness struct {
++	g    *Gateway
++	mc   *mqttCommands
++	mu   sync.Mutex
++	sent [][]byte
++}
++
++func newMQTTHarness(t *testing.T) *mqttHarness {
++	t.Helper()
++	g, _, _ := controlGateway(t)
++	h := &mqttHarness{g: g}
++	h.mc = &mqttCommands{g: g, respond: func(b []byte) {
++		h.mu.Lock()
++		h.sent = append(h.sent, b)
++		h.mu.Unlock()
++	}}
++	return h
++}
++
++// send runs one command and returns the decoded answer.
++func (h *mqttHarness) send(t *testing.T, cmd string) map[string]any {
++	t.Helper()
++	h.mc.handle([]byte(cmd))
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if len(h.sent) == 0 {
++		t.Fatalf("%q: no answer", cmd)
++	}
++	var v map[string]any
++	if err := json.Unmarshal(h.sent[len(h.sent)-1], &v); err != nil {
++		t.Fatalf("%q: answer isn't JSON: %v", cmd, err)
++	}
++	if v["command"] != strings.TrimSpace(cmd) {
++		t.Errorf("%q: answer names command %v", cmd, v["command"])
++	}
++	return v
++}
++
++func result(v map[string]any) map[string]any { r, _ := v["result"].(map[string]any); return r }
++
++func mqttErrCode(v map[string]any) string {
++	e, _ := v["error"].(map[string]any)
++	s, _ := e["code"].(string)
++	return s
++}
++
++// TestMQTTCommands: status, lookup, link, unlink and relink as MQTT
++// commands, through the same link calls as the control socket.
++func TestMQTTCommands(t *testing.T) {
++	h := newMQTTHarness(t)
++	v := h.send(t, "status")
++	if v["ok"] != true || result(v)["state"] != "linked" || result(v)["reflector"] != "M17-AAA" {
++		t.Errorf("status: %v", v)
++	}
++	v = h.send(t, "reflectors bbb")
++	l, _ := result(v)["reflectors"].([]any)
++	if v["ok"] != true || len(l) != 1 || l[0].(map[string]any)["name"] != "M17-BBB" {
++		t.Errorf("reflectors: %v", v)
++	}
++	v = h.send(t, "Link m17-bbb d")
++	if v["ok"] != true {
++		t.Fatalf("link: %v", v)
++	}
++	req, _ := result(v)["request"].(map[string]any)
++	if req["reflector"] != "M17-BBB" || req["module"] != "D" || req["now"] != false {
++		t.Errorf("link request %v", req)
++	}
++	waitLink(t, h.g, "linked", "M17-BBB", "D")
++	if v = h.send(t, "unlink"); v["ok"] != true {
++		t.Fatalf("unlink: %v", v)
++	}
++	waitLink(t, h.g, "unlinked", "", "")
++	if v = h.send(t, "  LINK M17-AAA C  "); v["ok"] != true {
++		t.Fatalf("relink: %v", v)
++	}
++	waitLink(t, h.g, "linked", "M17-AAA", "C")
++}
++
++// TestMQTTCommandNow: a trailing "now" doesn't wait for the channel.
++func TestMQTTCommandNow(t *testing.T) {
++	h := newMQTTHarness(t)
++	go keepRFBusy(h.g, time.Second)
++	time.Sleep(50 * time.Millisecond)
++	v := h.send(t, "link M17-BBB C now")
++	if req, _ := result(v)["request"].(map[string]any); v["ok"] != true || req["now"] != true {
++		t.Fatalf("link now: %v", v)
++	}
++	start := time.Now()
++	waitLink(t, h.g, "linked", "M17-BBB", "C")
++	if time.Since(start) > 700*time.Millisecond {
++		t.Error("link now waited for the channel")
++	}
++	if v = h.send(t, "unlink now"); v["ok"] != true {
++		t.Fatalf("unlink now: %v", v)
++	}
++	waitLink(t, h.g, "unlinked", "", "")
++}
++
++// TestMQTTCommandRefusals: bad commands are answered with an error and
++// change nothing; the codes are the control socket's.
++func TestMQTTCommandRefusals(t *testing.T) {
++	h := newMQTTHarness(t)
++	for cmd, code := range map[string]string{
++		"link M17-ZZZ C":  "unknown_reflector",
++		"link M17-BBB 1":  "bad_reflector",
++		"link M17-BBB CC": "bad_reflector",
++		"link":            "bad_request",
++		"link now":        "bad_request",
++		"link A B C D":    "bad_request",
++		"unlink please":   "bad_request",
++		"status now":      "bad_request",
++		"reflectors a b":  "bad_request",
++		"frobnicate":      "bad_request",
++		"mode m17":        "bad_request",
++	} {
++		v := h.send(t, cmd)
++		if v["ok"] != false || mqttErrCode(v) != code {
++			t.Errorf("%q: %v, want error %s", cmd, v, code)
++		}
++	}
++	time.Sleep(3 * linkPoll)
++	if s := h.g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending != nil || s.Last != nil {
++		t.Errorf("after refusals: %+v", s)
++	}
++}
++
++// TestMQTTEmptyIgnored: an empty message (clearing a retained one) gets no
++// answer.
++func TestMQTTEmptyIgnored(t *testing.T) {
++	h := newMQTTHarness(t)
++	h.mc.handle(nil)
++	h.mc.handle([]byte("  \n"))
++	if len(h.sent) != 0 {
++		t.Errorf("answered an empty message: %q", h.sent)
++	}
++}
++
++// TestMQTTAndSocketAgree: the same request gets the same answer from both
++// front ends, since both call the same link API.
++func TestMQTTAndSocketAgree(t *testing.T) {
++	g, _, c := startTestControl(t)
++	h := &mqttHarness{g: g}
++	h.mc = &mqttCommands{g: g, respond: func(b []byte) { h.sent = append(h.sent, b) }}
++	for _, tc := range []struct{ mqtt, body string }{
++		{"link M17-ZZZ C", `{"reflector":"M17-ZZZ","module":"C"}`},
++		{"link M17-BBB 9", `{"reflector":"M17-BBB","module":"9"}`},
++	} {
++		_, sv := call(t, c, "PUT", "/v1/link", tc.body)
++		se, _ := sv["error"].(map[string]any)
++		// T8: an id on the MQTT side changes neither code nor message
++		for _, suffix := range []string{"", " #agree-1"} {
++			h.mc.handle([]byte(tc.mqtt + suffix))
++			var mv map[string]any
++			if err := json.Unmarshal(h.sent[len(h.sent)-1], &mv); err != nil {
++				t.Fatal(err)
++			}
++			me, _ := mv["error"].(map[string]any)
++			if se["code"] != me["code"] || se["message"] != me["message"] || mv["command"] != tc.mqtt {
++				t.Errorf("%s%s: socket %v, MQTT %v", tc.mqtt, suffix, se, mv)
++			}
++		}
++	}
++}
++
++// TestMQTTCommandsConfig: [MQTT] Commands is off by default.
++func TestMQTTCommandsConfig(t *testing.T) {
++	for _, tc := range []struct {
++		extra string
++		want  bool
++		bad   bool
++	}{
++		{"", false, false},
++		{"Commands=false\n", false, false},
++		{"Commands=true\n", true, false},
++		{"Commands=perhaps\n", false, true},
++	} {
++		cfg, err := ini.Load([]byte(validConfigForCommands + tc.extra))
++		if err != nil {
++			t.Fatal(err)
++		}
++		c, err := parseConfig(cfg, "", "", true)
++		if tc.bad {
++			if err == nil || !strings.Contains(err.Error(), "MQTT Commands") {
++				t.Errorf("%q: error %v, want one naming MQTT Commands", tc.extra, err)
++			}
++			continue
++		}
++		if c.mqttCommands != tc.want {
++			t.Errorf("%q: Commands %v, want %v (error %v)", tc.extra, c.mqttCommands, tc.want, err)
++		}
++	}
++}
++
++const validConfigForCommands = `[General]
++Callsign=N1ADJ G
++[Radio]
++RXFrequency=433475000
++TXFrequency=433475000
++FrequencyCorr=0
++Duplex=false
++[Modem]
++Type=dummy
++[Log]
++Level=INFO
++[MQTT]
++Enable=true
++`
+diff --git a/cmd/m17-gateway/mqttid_test.go b/cmd/m17-gateway/mqttid_test.go
+new file mode 100644
+index 0000000..8500036
+--- /dev/null
++++ b/cmd/m17-gateway/mqttid_test.go
+@@ -0,0 +1,315 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"reflect"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"gopkg.in/ini.v1"
++)
++
++// fakeMQTTClient records what the commands subscribe to and publish.
++type fakeMQTTClient struct {
++	mu       sync.Mutex
++	subs     []string
++	handlers map[string]func([]byte)
++	pubs     []string
++}
++
++func (f *fakeMQTTClient) Subscribe(suffix string, h func([]byte)) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.subs = append(f.subs, suffix)
++	if f.handlers == nil {
++		f.handlers = map[string]func([]byte){}
++	}
++	f.handlers[suffix] = h
++}
++
++func (f *fakeMQTTClient) Publish(suffix string, _ []byte) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	f.pubs = append(f.pubs, suffix)
++}
++
++// T1 TestMQTTCommandsDefaultOff: [MQTT] Enable=true with no Commands key
++// takes no commands (no subscription to <Name>/command); Commands=true
++// subscribes.
++func TestMQTTCommandsDefaultOff(t *testing.T) {
++	for _, tc := range []struct {
++		extra string
++		want  []string
++	}{
++		{"", nil},
++		{"Commands=false\n", nil},
++		{"Commands=true\n", []string{"command"}},
++	} {
++		cfg, err := ini.Load([]byte(validConfigForCommands + tc.extra))
++		if err != nil {
++			t.Fatal(err)
++		}
++		c, err := parseConfig(cfg, "", "", true)
++		if err != nil {
++			t.Fatalf("%q: %v", tc.extra, err)
++		}
++		f := &fakeMQTTClient{}
++		subscribeMQTTCommands(&Gateway{}, c.mqttCommands, f)
++		if !reflect.DeepEqual(f.subs, tc.want) {
++			t.Errorf("%q: subscribed to %v, want %v", tc.extra, f.subs, tc.want)
++		}
++		if tc.want != nil {
++			// The subscription answers on <Name>/response
++			f.handlers["command"]([]byte("frobnicate #t1"))
++			if !reflect.DeepEqual(f.pubs, []string{"response"}) {
++				t.Errorf("%q: published to %v, want response", tc.extra, f.pubs)
++			}
++		}
++	}
++}
++
++// sendRaw runs one command and returns the raw answer bytes.
++func (h *mqttHarness) sendRaw(t *testing.T, cmd string) []byte {
++	t.Helper()
++	h.mu.Lock()
++	n := len(h.sent)
++	h.mu.Unlock()
++	h.mc.handle([]byte(cmd))
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if len(h.sent) != n+1 {
++		t.Fatalf("%q: %d answers, want 1", cmd, len(h.sent)-n)
++	}
++	return h.sent[n]
++}
++
++// topKeys decodes the top level of an answer, so a nested "id" (the link
++// request's own number) isn't mistaken for the sender's.
++func topKeys(t *testing.T, raw []byte) map[string]json.RawMessage {
++	t.Helper()
++	var m map[string]json.RawMessage
++	if err := json.Unmarshal(raw, &m); err != nil {
++		t.Fatalf("answer %s isn't JSON: %v", raw, err)
++	}
++	return m
++}
++
++func decode(t *testing.T, raw []byte) map[string]any {
++	t.Helper()
++	var v map[string]any
++	if err := json.Unmarshal(raw, &v); err != nil {
++		t.Fatalf("answer %s isn't JSON: %v", raw, err)
++	}
++	return v
++}
++
++// waitSettled waits until no link change is pending or in progress.
++func waitSettled(t *testing.T, g *Gateway) {
++	t.Helper()
++	deadline := time.Now().Add(5 * time.Second)
++	for {
++		s := g.linkSnapshot()
++		if s.Pending == nil && s.State != "linking" {
++			return
++		}
++		if time.Now().After(deadline) {
++			t.Fatalf("link didn't settle: %+v", s)
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++}
++
++// sameAnswer: the parts of an answer that don't change between two runs
++// of the same command (link answers carry a fresh request number).
++func sameAnswer(v map[string]any) map[string]any {
++	out := map[string]any{"ok": v["ok"], "code": mqttErrCode(v)}
++	r := result(v)
++	if req, ok := r["request"].(map[string]any); ok {
++		out["request"] = []any{req["reflector"], req["module"], req["now"]}
++	} else if r != nil {
++		out["result"] = r
++	}
++	return out
++}
++
++// T2 TestMQTTCommandID: every verb with a valid id is answered with that
++// id, names the command without it, and does what it does without one.
++func TestMQTTCommandID(t *testing.T) {
++	h := newMQTTHarness(t)
++	const id = "a.b_c-1"
++	// Each command starts from the link start and ends at end
++	type link struct{ state, refl, mod string }
++	aaa, bbb, none := link{"linked", "M17-AAA", "C"}, link{"linked", "M17-BBB", "C"}, link{"unlinked", "", ""}
++	setLink := func(l link) {
++		t.Helper()
++		if s := h.g.linkSnapshot(); s.State == l.state && s.Reflector == l.refl && s.Module == l.mod {
++			return
++		}
++		if _, err := h.g.requestLink(l.refl, l.mod, true, reasonRemote); err != nil {
++			t.Fatal(err)
++		}
++		waitLink(t, h.g, l.state, l.refl, l.mod)
++	}
++	for _, tc := range []struct {
++		cmd        string
++		start, end link
++	}{
++		{"status", aaa, aaa},
++		{"reflectors", aaa, aaa},
++		{"reflectors M17-", aaa, aaa},
++		{"link M17-BBB C", aaa, bbb},
++		{"link M17-AAA C now", bbb, aaa},
++		{"unlink", aaa, none},
++		{"unlink now", aaa, none},
++	} {
++		cmd := tc.cmd
++		setLink(tc.start)
++		plain := decode(t, h.sendRaw(t, cmd))
++		waitLink(t, h.g, tc.end.state, tc.end.refl, tc.end.mod)
++		setLink(tc.start)
++		withID := decode(t, h.sendRaw(t, cmd+" #"+id))
++		waitLink(t, h.g, tc.end.state, tc.end.refl, tc.end.mod)
++		if withID["id"] != id {
++			t.Errorf("%q #%s: id %v, want %q", cmd, id, withID["id"], id)
++		}
++		if withID["command"] != cmd {
++			t.Errorf("%q #%s: command %v, want it without the id", cmd, id, withID["command"])
++		}
++		if a, b := sameAnswer(plain), sameAnswer(withID); !reflect.DeepEqual(a, b) || plain["ok"] != true {
++			t.Errorf("%q: without id %v, with id %v", cmd, a, b)
++		}
++	}
++}
++
++// T3 TestMQTTCommandNoID: without a token the answer has no "id" key at
++// all.
++func TestMQTTCommandNoID(t *testing.T) {
++	h := newMQTTHarness(t)
++	for _, cmd := range []string{"status", "reflectors M17-", "link M17-BBB D", "link M17-ZZZ C", "unlink now", "frobnicate"} {
++		raw := h.sendRaw(t, cmd)
++		if _, ok := topKeys(t, raw)["id"]; ok {
++			t.Errorf("%q: answer %s has an id", cmd, raw)
++		}
++		if !strings.HasPrefix(string(raw), `{"command":`) {
++			t.Errorf("%q: answer %s doesn't start with command", cmd, raw)
++		}
++		waitSettled(t, h.g)
++	}
++}
++
++// T4 TestMQTTCommandBadID: a badly formed id is bad_request, echoes no id
++// and changes nothing.
++func TestMQTTCommandBadID(t *testing.T) {
++	h := newMQTTHarness(t)
++	for _, tok := range []string{"#", "#" + strings.Repeat("x", 65), "#bad/id", "#ünï", "#a#b", "#a+b"} {
++		for _, cmd := range []string{"status", "link M17-BBB D", "unlink now"} {
++			raw := h.sendRaw(t, cmd+" "+tok)
++			v := decode(t, raw)
++			if v["ok"] != false || mqttErrCode(v) != "bad_request" {
++				t.Errorf("%q %q: %s, want bad_request", cmd, tok, raw)
++			}
++			if _, ok := topKeys(t, raw)["id"]; ok {
++				t.Errorf("%q %q: answer %s echoes an id", cmd, tok, raw)
++			}
++			if v["command"] != cmd {
++				t.Errorf("%q %q: command %v", cmd, tok, v["command"])
++			}
++		}
++	}
++	// 64 characters is still fine
++	long := strings.Repeat("y", 64)
++	if v := decode(t, h.sendRaw(t, "status #"+long)); v["id"] != long || v["ok"] != true {
++		t.Errorf("64-character id: %v", v)
++	}
++	time.Sleep(3 * linkPoll)
++	if s := h.g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Module != "C" || s.Pending != nil || s.Last != nil {
++		t.Errorf("after bad ids: %+v", s)
++	}
++}
++
++// T5 TestMQTTCommandIDOnRefusal: a valid id is echoed on refusals too.
++func TestMQTTCommandIDOnRefusal(t *testing.T) {
++	h := newMQTTHarness(t)
++	for cmd, code := range map[string]string{
++		"link M17-ZZZ C #r1":     "unknown_reflector",
++		"link M17-BBB 1 #r1":     "bad_reflector",
++		"unlink please #r1":      "bad_request",
++		"frobnicate #r1":         "bad_request",
++		"#r1":                    "bad_request",
++		"link M17-ZZZ C now #r1": "unknown_reflector",
++	} {
++		v := decode(t, h.sendRaw(t, cmd))
++		if v["ok"] != false || mqttErrCode(v) != code || v["id"] != "r1" {
++			t.Errorf("%q: %v, want %s with id r1", cmd, v, code)
++		}
++	}
++}
++
++// T6 TestMQTTHandleDoesNotBlock: while the channel is busy, a link command
++// is answered at once and the change waits until the channel is idle.
++func TestMQTTHandleDoesNotBlock(t *testing.T) {
++	h := newMQTTHarness(t)
++	busy := 600 * time.Millisecond
++	go keepRFBusy(h.g, busy)
++	time.Sleep(50 * time.Millisecond)
++	start := time.Now()
++	raw := h.sendRaw(t, "link M17-BBB C #w1")
++	if d := time.Since(start); d > 100*time.Millisecond {
++		t.Errorf("handle took %v while the channel was busy", d)
++	}
++	v := decode(t, raw)
++	if v["ok"] != true || v["id"] != "w1" {
++		t.Fatalf("answer %s", raw)
++	}
++	if s := h.g.linkSnapshot(); s.Reflector != "M17-AAA" || s.Pending == nil {
++		t.Errorf("while busy: %+v, want still M17-AAA with the change pending", s)
++	}
++	waitLink(t, h.g, "linked", "M17-BBB", "C")
++}
++
++// T7 TestMQTTConcurrentIDs: 20 commands with ids at once get exactly one
++// answer each.
++func TestMQTTConcurrentIDs(t *testing.T) {
++	h := newMQTTHarness(t)
++	const n = 20
++	var wg sync.WaitGroup
++	for i := range n {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			cmd := fmt.Sprintf("status #g%d", i)
++			switch i % 3 {
++			case 1:
++				cmd = fmt.Sprintf("link M17-BBB D #g%d", i)
++			case 2:
++				cmd = fmt.Sprintf("reflectors M17- #g%d", i)
++			}
++			h.mc.handle([]byte(cmd))
++		}()
++	}
++	wg.Wait()
++	h.mu.Lock()
++	sent := append([][]byte(nil), h.sent...)
++	h.mu.Unlock()
++	seen := map[string]int{}
++	for _, raw := range sent {
++		v := decode(t, raw)
++		id, _ := v["id"].(string)
++		seen[id]++
++		if v["ok"] != true {
++			t.Errorf("%s: not ok", raw)
++		}
++	}
++	if len(sent) != n {
++		t.Errorf("%d answers, want %d", len(sent), n)
++	}
++	for i := range n {
++		if id := fmt.Sprintf("g%d", i); seen[id] != 1 {
++			t.Errorf("id %s answered %d times", id, seen[id])
++		}
++	}
++	waitLink(t, h.g, "linked", "M17-BBB", "D")
++}
+diff --git a/cmd/m17-gateway/ownqueue_test.go b/cmd/m17-gateway/ownqueue_test.go
+index a4bd6cf..d517072 100644
+--- a/cmd/m17-gateway/ownqueue_test.go
++++ b/cmd/m17-gateway/ownqueue_test.go
+@@ -59,7 +59,7 @@ func airGateway(t *testing.T, duplex bool) (*Gateway, *airModem, *eventReporter)
+ 	g, _, r := ownTXGateway(t)
+ 	m := &airModem{g: g, frameTime: 10 * time.Millisecond}
+ 	g.modem = m
+-	g.inetClient = nil
++	g.inetClient.Store(nil)
+ 	g.duplex = duplex
+ 	g.audioClips = map[string][]byte{}
+ 	return g, m, r
+diff --git a/cmd/m17-gateway/owntx_test.go b/cmd/m17-gateway/owntx_test.go
+index 50c8026..3d0d0b8 100644
+--- a/cmd/m17-gateway/owntx_test.go
++++ b/cmd/m17-gateway/owntx_test.go
+@@ -46,7 +46,7 @@ func (r *eventReporter) packet(source string, lsf *m17.LSF, _ *m17.Packet, _ flo
+ func ownTXGateway(t *testing.T) (*Gateway, *recordingModem, *eventReporter) {
+ 	t.Helper()
+ 	g, m := testGateway(t, 10*time.Millisecond, 10*time.Millisecond)
+-	g.inetClient = &inet.Client{}
++	g.inetClient.Store(&inet.Client{})
+ 	cs, err := m17.EncodeCallsign("N1ADJ G")
+ 	if err != nil {
+ 		t.Fatal(err)
+diff --git a/cmd/m17-gateway/packaging/debian/postinst b/cmd/m17-gateway/packaging/debian/postinst
+index cae95bf..13bf50d 100644
+--- a/cmd/m17-gateway/packaging/debian/postinst
++++ b/cmd/m17-gateway/packaging/debian/postinst
+@@ -15,6 +15,10 @@ if ! getent passwd m17-gateway >/dev/null; then
+     useradd --system --gid m17-gateway --groups dialout,gpio --home-dir /opt/m17/m17-gateway --shell /bin/false m17-gateway
+ fi
+ 
++# The sample ini's [Control] Group is m17-gateway-control; the gateway can
++# give its control socket that group only as a member
++usermod -aG m17-gateway-control m17-gateway
++
+ # Create directories
+ mkdir -p /opt/m17/m17-gateway
+ 
+diff --git a/cmd/m17-gateway/packaging/m17-gateway.ini.sample b/cmd/m17-gateway/packaging/m17-gateway.ini.sample
+index 21201fc..3aebedf 100644
+--- a/cmd/m17-gateway/packaging/m17-gateway.ini.sample
++++ b/cmd/m17-gateway/packaging/m17-gateway.ini.sample
+@@ -60,6 +60,19 @@ Level=INFO
+ ;Name=m17-gateway
+ ; Lowest log level sent to <Name>/log: NONE, ERROR, WARN, INFO or DEBUG
+ ;LogLevel=INFO
++; Take link commands on <Name>/command (docs/m17-gateway-control-mqtt.md).
++; Off by default: anyone who may publish there can change the link, so
++; restrict it in the broker's ACL before turning this on
++;Commands=false
++
++[Control]
++; Link, relink and unlink the reflector while the gateway runs, from this
++; machine only (docs/m17-gateway-control-socket.md): m17-gateway -ctl status
++;Enable=true
++;Socket=/run/m17-gateway/control.sock
++; Members of this group may use it
++Group=m17-gateway-control
++;Mode=0660
+ 
+ [Modem]
+ ; Change Type to mmdvm or sx1255 for MMDVM or SX1255 hardware
+diff --git a/cmd/m17-gateway/packaging/m17-gateway.service b/cmd/m17-gateway/packaging/m17-gateway.service
+index 1ca5929..4ec95a1 100644
+--- a/cmd/m17-gateway/packaging/m17-gateway.service
++++ b/cmd/m17-gateway/packaging/m17-gateway.service
+@@ -9,6 +9,9 @@ User=m17-gateway
+ Group=m17-gateway
+ WorkingDirectory=/opt/m17/m17-gateway
+ ExecStart=/opt/m17/m17-gateway/m17-gateway -config /etc/m17-gateway.ini
++# /run/m17-gateway, for the control socket ([Control] in the ini)
++RuntimeDirectory=m17-gateway
++RuntimeDirectoryMode=0755
+ Restart=on-failure
+ RestartSec=10
+ StandardOutput=journal
+diff --git a/cmd/m17-gateway/peer_linux.go b/cmd/m17-gateway/peer_linux.go
+new file mode 100644
+index 0000000..5d7b845
+--- /dev/null
++++ b/cmd/m17-gateway/peer_linux.go
+@@ -0,0 +1,29 @@
++//go:build linux
++
++package main
++
++import (
++	"fmt"
++	"net"
++	"syscall"
++)
++
++// peerOf names the process at the other end of a Unix socket connection.
++func peerOf(conn net.Conn) string {
++	uc, ok := conn.(*net.UnixConn)
++	if !ok {
++		return ""
++	}
++	raw, err := uc.SyscallConn()
++	if err != nil {
++		return ""
++	}
++	var cred *syscall.Ucred
++	raw.Control(func(fd uintptr) {
++		cred, err = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
++	})
++	if err != nil || cred == nil {
++		return ""
++	}
++	return fmt.Sprintf("uid %d pid %d", cred.Uid, cred.Pid)
++}
+diff --git a/cmd/m17-gateway/peer_other.go b/cmd/m17-gateway/peer_other.go
+new file mode 100644
+index 0000000..b633699
+--- /dev/null
++++ b/cmd/m17-gateway/peer_other.go
+@@ -0,0 +1,9 @@
++//go:build !linux
++
++package main
++
++import "net"
++
++// peerOf names the process at the other end of a connection; only Linux
++// reports it.
++func peerOf(net.Conn) string { return "" }
+diff --git a/cmd/m17-gateway/radiopath_test.go b/cmd/m17-gateway/radiopath_test.go
+new file mode 100644
+index 0000000..04339b1
+--- /dev/null
++++ b/cmd/m17-gateway/radiopath_test.go
+@@ -0,0 +1,268 @@
++package main
++
++import (
++	"fmt"
++	"net/http"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/jancona/m17"
++	"github.com/jancona/m17/inet"
++)
++
++// Tests of the radio-path guards: each fails when its guard is removed
++// (see the comment on each).
++
++func voiceFrame(t *testing.T, src string, sid, fn uint16) m17.StreamDatagram {
++	t.Helper()
++	lsf, err := m17.NewLSF(m17.DestinationAll, src, m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return m17.NewStreamDatagram(sid, fn, &lsf, make([]byte, 16))
++}
++
++// heldFor checks that the request stays held (the link unchanged) for d.
++func heldFor(t *testing.T, g *Gateway, d time.Duration, what string) {
++	t.Helper()
++	end := time.Now().Add(d)
++	for time.Now().Before(end) {
++		if s := g.linkSnapshot(); s.Pending == nil || s.Reflector != "M17-AAA" {
++			t.Fatalf("%s: request made while busy: %+v", what, s)
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++}
++
++// TestLinkRequestWaitsForReflectorStream: a request is held while a
++// reflector stream is relayed, and goes through once the frames stop, even
++// without a last frame (the 1 s backstop). Guard: netStreamActive in busy.
++func TestLinkRequestWaitsForReflectorStream(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	stop := make(chan struct{})
++	go func() {
++		for fn := uint16(0); ; fn++ {
++			select {
++			case <-stop:
++				return
++			default:
++			}
++			g.TransmitVoiceStream(voiceFrame(t, "W1AW", 0x4242, fn))
++			time.Sleep(40 * time.Millisecond)
++		}
++	}()
++	time.Sleep(100 * time.Millisecond)
++	if _, err := g.requestLink("M17-BBB", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	heldFor(t, g, 400*time.Millisecond, "during a reflector stream")
++	close(stop) // no last frame
++	stopped := time.Now()
++	waitLink(t, g, "linked", "M17-BBB", "C")
++	if d := time.Since(stopped); d < 800*time.Millisecond || d > 3*time.Second {
++		t.Errorf("made %v after the stream stopped, want about 1 s (the backstop)", d)
++	}
++}
++
++// TestLinkRequestWaitsForOwnVoice: a request is held while the gateway
++// transmits something of its own, and goes through after. Guard: ownTX in
++// busy.
++func TestLinkRequestWaitsForOwnVoice(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	release := g.holdVoice()
++	if _, err := g.requestLink("M17-BBB", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	heldFor(t, g, 400*time.Millisecond, "during the gateway's own voice")
++	release()
++	waitLink(t, g, "linked", "M17-BBB", "C")
++}
++
++// TestReplacedClientSilenced: after a switch, what the old client's
++// handlers deliver reaches neither the modem nor the link state. Guard: the
++// current() check in clientHandlers.
++func TestReplacedClientSilenced(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	old := g.inetClient.Load()
++	events, packets, streams := g.clientHandlers(&old)
++	if _, err := g.requestLink("M17-BBB", "C", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "C")
++	before := len(r.got())
++	m := g.modem.(*capturingModem)
++	for fn := uint16(0); fn < 3; fn++ {
++		streams(voiceFrame(t, "W1AW", 0x5151, fn))
++	}
++	p, err := m17.NewPacket("@ALL", "W1AW", m17.PacketTypeSMS, []byte("hi\x00"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	packets(*p)
++	events(inet.EventDisconnect, old.Name, old.Module)
++	time.Sleep(500 * time.Millisecond)
++	m.mu.Lock()
++	voice := len(m.voice)
++	m.mu.Unlock()
++	if voice != 0 || len(m.sent()) != 0 {
++		t.Errorf("old client keyed the radio: %d voice frames, %d packets", voice, len(m.sent()))
++	}
++	if got := r.got()[before:]; len(got) != 0 {
++		t.Errorf("old client's event reported: %q", got)
++	}
++	if s := g.linkSnapshot(); s.State != "linked" || s.Reflector != "M17-BBB" {
++		t.Errorf("old client's event changed the link: %+v", s)
++	}
++}
++
++// TestSwitchAnnouncedOnce: a switch and an unlink made through requestLink
++// are each announced once, with the new link. Guard: linkSwitched(true)
++// (not false) on a switch, and filtering the old client's close.
++func TestSwitchAnnouncedOnce(t *testing.T) {
++	g, m := announcingGateway(t)
++	a, b := newFakeReflector(t, true), newFakeReflector(t, true)
++	hf := filepath.Join(t.TempDir(), "M17Hosts.txt")
++	writeFile(t, hf, fmt.Sprintf("M17-AAA 127.0.0.1 %d\nM17-BBB 127.0.0.1 %d\n", reflectorPort(a), reflectorPort(b)))
++	hosts, err := inet.NewHostfile(hf)
++	if err != nil {
++		t.Fatal(err)
++	}
++	g.hostfile = hosts
++	g.setHostfiles(hf, "")
++	g.inetClient.Store(nil)
++	for name, tag := range map[string]byte{"m17-aaa c": 0x20, "m17-bbb d": 0x21} {
++		clip := make([]byte, 16)
++		clip[0] = tag
++		g.audioClips[name] = clip
++	}
++	testClips["m17-aaa c"], testClips["m17-bbb d"] = 0x20, 0x21
++	t.Cleanup(func() { delete(testClips, "m17-aaa c"); delete(testClips, "m17-bbb d") })
++	go g.runLinkRequests()
++	t.Cleanup(func() {
++		g.stopLinkRequests()
++		if c := g.inetClient.Load(); c != nil {
++			c.Close()
++		}
++	})
++	if err := g.setLink("M17-AAA", "C", reasonStartup); err != nil {
++		t.Fatal(err)
++	}
++	g.startAnnouncing()
++	waitLink(t, g, "linked", "M17-AAA", "C")
++	waitSpoken := func(n int) []string {
++		t.Helper()
++		deadline := time.Now().Add(5 * time.Second)
++		for len(spoken(m)) < n {
++			if time.Now().After(deadline) {
++				t.Fatalf("spoke %q, want %d announcements", spoken(m), n)
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		time.Sleep(300 * time.Millisecond) // and no more
++		waitOwnVoice(t, g)
++		return spoken(m)
++	}
++	start := waitSpoken(1)
++	if !slices.Equal(start, []string{"callsign is_linked_to m17-aaa c"}) {
++		t.Fatalf("at start spoke %q", start)
++	}
++
++	if _, err := g.requestLink("M17-BBB", "D", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "D")
++	if got := waitSpoken(2)[1:]; !slices.Equal(got, []string{"callsign is_linked_to m17-bbb d"}) {
++		t.Errorf("switch spoke %q, want once is_linked_to m17-bbb d", got)
++	}
++
++	if _, err := g.requestLink("", "", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "unlinked", "", "")
++	if got := waitSpoken(3)[2:]; !slices.Equal(got, []string{"callsign is_unlinked"}) {
++		t.Errorf("unlink spoke %q, want once is_unlinked", got)
++	}
++}
++
++// TestSwitchMidOverStaysOnOldReflector: a switch made during a local over
++// (with now) doesn't send the rest of that over to the new reflector. Guard:
++// rfClient in receivedRFStreamFrame.
++func TestSwitchMidOverStaysOnOldReflector(t *testing.T) {
++	a, b := newFakeReflector(t, true), newFakeReflector(t, true)
++	g, _, hf := controlGateway(t)
++	// a different size, so the change is seen whatever the clock resolution
++	writeFile(t, hf, fmt.Sprintf("# new reflectors\nM17-AAA 127.0.0.1 %d\nM17-BBB 127.0.0.1 %d\n", reflectorPort(a), reflectorPort(b)))
++	if err := g.setLink("M17-AAA", "D", reasonRemote); err != nil { // the new AAA
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-AAA", "D")
++	lsf, err := m17.NewLSF(m17.DestinationAll, "N1ADJ", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	payload := make([]byte, 16)
++	g.receivedRFLSF(lsf, 0)
++	for fn := uint16(0); fn < 3; fn++ {
++		g.receivedRFStreamFrame(lsf, payload, 0x1111, fn, 0)
++	}
++	if _, err := g.requestLink("M17-BBB", "C", true, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "C")
++	for fn := uint16(3); fn < 6; fn++ {
++		g.receivedRFStreamFrame(lsf, payload, 0x1111, fn, 0)
++	}
++	g.receivedRFStreamEOT(lsf, 0x1111, 5|0x8000, 0)
++	time.Sleep(200 * time.Millisecond)
++	if sa, _, _ := a.received(); len(sa) != 3 {
++		t.Errorf("old reflector got %d frames, want the 3 before the switch", len(sa))
++	}
++	if sb, _, _ := b.received(); len(sb) != 0 {
++		t.Errorf("new reflector got %d frames of the over that started before the switch", len(sb))
++	}
++	// the next over goes to the new reflector
++	g.receivedRFLSF(lsf, 0)
++	g.receivedRFStreamFrame(lsf, payload, 0x2222, 0x8000, 0)
++	g.receivedRFStreamEOT(lsf, 0x2222, 0x8000, 0)
++	deadline := time.Now().Add(2 * time.Second)
++	for {
++		if sb, _, _ := b.received(); len(sb) == 1 {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("next over didn't reach the new reflector")
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++}
++
++// TestNoLinkChangeAfterClose: once the gateway is stopping, a link change
++// is refused, so no client outlives the modem.
++func TestNoLinkChangeAfterClose(t *testing.T) {
++	g, _, _ := controlGateway(t)
++	g.Close()
++	if err := g.setLink("M17-BBB", "C", reasonRemote); err != errStopping {
++		t.Errorf("setLink after Close: %v, want errStopping", err)
++	}
++	if c := g.inetClient.Load(); c != nil && c.Name == "M17-BBB" {
++		t.Error("a new client was made after Close")
++	}
++}
++
++// TestPutLinkTrailingData: a body with anything after the JSON object is
++// refused.
++func TestPutLinkTrailingData(t *testing.T) {
++	_, _, c := startTestControl(t)
++	req, _ := http.NewRequest("PUT", "http://m17-gateway/v1/link", strings.NewReader(`{"reflector":"M17-BBB","module":"C"} junk`))
++	resp, err := c.Do(req)
++	if err != nil {
++		t.Fatal(err)
++	}
++	resp.Body.Close()
++	if resp.StatusCode != 400 {
++		t.Errorf("trailing data: %d, want 400", resp.StatusCode)
++	}
++}
+diff --git a/cmd/m17-gateway/reporter.go b/cmd/m17-gateway/reporter.go
+index 7841af2..50b5bda 100644
+--- a/cmd/m17-gateway/reporter.go
++++ b/cmd/m17-gateway/reporter.go
+@@ -45,6 +45,7 @@ const (
+ 	reasonTimer       = "timer"
+ 	reasonRejected    = "rejected"
+ 	reasonShutdown    = "shutdown"
++	reasonRemote      = "remote" // asked for through the control service
+ )
+ 
+ // report returns the gateway's reporter, or one that does nothing (tests
+@@ -139,7 +140,7 @@ func (d dashReporter) link(action, reason, reflector string, module byte) {
+ 	case action == linkLinking && reason == reasonEstablished:
+ 		d.l.Log("Reflector", "Connect", "name", reflector, "module", string(module))
+ 	case action == linkRelinking, action == linkFailed && reason == reasonRejected,
+-		action == linkUnlinked && reason == reasonShutdown:
++		action == linkUnlinked && (reason == reasonShutdown || reason == reasonRemote):
+ 		d.l.Log("Reflector", "Disconnect", "name", reflector, "module", string(module))
+ 	}
+ }
+diff --git a/cmd/m17-gateway/voice_test.go b/cmd/m17-gateway/voice_test.go
+index 8e033e5..a39d0b4 100644
+--- a/cmd/m17-gateway/voice_test.go
++++ b/cmd/m17-gateway/voice_test.go
+@@ -15,7 +15,7 @@ import (
+ func TestNetVoiceWaitsForRF(t *testing.T) {
+ 	holdoff := 100 * time.Millisecond
+ 	g, m := testGateway(t, holdoff, 10*time.Millisecond)
+-	g.inetClient = &inet.Client{}
++	g.inetClient.Store(&inet.Client{})
+ 	lsf, err := m17.NewLSF("@ALL", "W2JJT C", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -56,7 +56,7 @@ func TestNetVoiceWaitsForRF(t *testing.T) {
+ // once the last hold is released.
+ func TestNetVoiceWaitsForSpeaking(t *testing.T) {
+ 	g, m := testGateway(t, 10*time.Millisecond, 10*time.Millisecond)
+-	g.inetClient = &inet.Client{}
++	g.inetClient.Store(&inet.Client{})
+ 	lsf, err := m17.NewLSF("@ALL", "W7GKB D", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -107,7 +107,7 @@ func TestOwnVoiceNotInterrupted(t *testing.T) {
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			g, m := testGateway(t, 10*time.Millisecond, 10*time.Millisecond)
+-			g.inetClient = &inet.Client{}
++			g.inetClient.Store(&inet.Client{})
+ 			cs, err := m17.EncodeCallsign("N1ADJ G")
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -150,7 +150,7 @@ func TestOwnVoiceNotInterrupted(t *testing.T) {
+ // voice waits only rfTurnaround, not the full rxHoldoff.
+ func TestNetVoiceAfterRFStreamEnd(t *testing.T) {
+ 	g, m := testGateway(t, 5*rfTurnaround, 10*time.Millisecond)
+-	g.inetClient = &inet.Client{}
++	g.inetClient.Store(&inet.Client{})
+ 	lsf, err := m17.NewLSF("@ALL", "PARROT", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -212,7 +212,7 @@ func TestNetVoiceAfterRFLastFrame(t *testing.T) {
+ // its last.
+ func TestNetVoiceStreamIDFFFF(t *testing.T) {
+ 	g, m := testGateway(t, 10*time.Millisecond, 10*time.Millisecond)
+-	g.inetClient = &inet.Client{}
++	g.inetClient.Store(&inet.Client{})
+ 	lsf, err := m17.NewLSF("@ALL", "W2JJT C", m17.LSFTypeStream, m17.LSFDataTypeVoice, 0)
+ 	if err != nil {
+ 		t.Fatal(err)
+diff --git a/docs/m17-gateway-commands.md b/docs/m17-gateway-commands.md
+index f801f9d..8c60ccd 100644
+--- a/docs/m17-gateway-commands.md
++++ b/docs/m17-gateway-commands.md
+@@ -7,7 +7,7 @@ You can test the gateway, and ask what it's linked to, from your radio. Set the
+ | `/ECHO` or `#ECHO` | Records your transmission and plays it back when you stop. | Sends your message back to you. |
+ | `/INFO` or `#INFO` | Says "You're listening to", the gateway's callsign, and then "is linked to" or "is linking to" (the link isn't up, and the gateway is trying) and the reflector and module, or "is not linked". If that's because the reflector refused the link, it says so. | Replies `N1ADJ G is linked to M17-M17 C`, `N1ADJ G is not linked; trying to link to M17-M17 C`, `N1ADJ G is not linked; M17-M17 C refused the link` or `N1ADJ G is not linked to a reflector`, with your gateway's callsign and reflector. What you write in the message doesn't matter. |
+ 
+-There are no other commands. In particular, you can't link or unlink a reflector from the radio: set it in the [`[Reflector]` section](m17-gateway-configuration.md) of the configuration file.
++There are no other commands. In particular, you can't link or unlink a reflector from the radio: set it in the [`[Reflector]` section](m17-gateway-configuration.md) of the configuration file, or change it while the gateway runs through the [control service](m17-gateway-control.md).
+ 
+ ## Link announcements
+ 
+diff --git a/docs/m17-gateway-configuration.md b/docs/m17-gateway-configuration.md
+index d8b8e48..495725c 100644
+--- a/docs/m17-gateway-configuration.md
++++ b/docs/m17-gateway-configuration.md
+@@ -103,11 +103,25 @@ Status over MQTT, in the format MMDVMHost and G4KLX's gateway programs use. [mqt
+ | `Keepalive` | `60` | Seconds, at least 5 | How often the connection is checked. |
+ | `Name` | `m17-gateway` | Text without `/`, `#` or `+` | The topic prefix: events on `<Name>/json`, log lines on `<Name>/log`, current state (retained) on `<Name>/state/<type>`. |
+ | `LogLevel` | `INFO` | `NONE`, `ERROR`, `WARN`, `INFO` or `DEBUG` | The lowest level sent to `<Name>/log`. It's separate from `[Log] Level`. |
++| `Commands` | `false` | Boolean | Take link commands on `<Name>/command` while MQTT is on, answering on `<Name>/response`; see [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md). Anyone who may publish to that topic can change the link, so restrict it in the broker before setting `true`. |
+ 
+ MQTT is off unless `Enable` is set, and the gateway needs no broker otherwise. To use it on Raspberry Pi OS, install a broker (`sudo apt install mosquitto`, which listens on localhost), set `Enable=true` and restart the gateway. m17-hotspot-os runs Mosquitto and turns it on.
+ 
+ A value outside these ranges is a configuration error when `Enable` is on. The gateway starts even if the broker can't be reached, and keeps trying in the background. While it's unreachable, messages wait in a small queue, and once that's full the newest are dropped.
+ 
++## [Control]
++
++The control socket, one of the two ways to link, relink and unlink the reflector while the gateway runs; see [m17-gateway-control.md](m17-gateway-control.md) and [m17-gateway-control-socket.md](m17-gateway-control-socket.md). Every key is optional.
++
++| Key | Default | Values | What it does |
++|---|---|---|---|
++| `Enable` | `true` | Boolean | Listen on the control socket. |
++| `Socket` | `/run/m17-gateway/control.sock` | An absolute path | The Unix socket it listens on. Its directory must exist and be writable by the gateway (the packaged service has systemd create `/run/m17-gateway`). A socket left there by a gateway that didn't stop cleanly is replaced; anything else at the path is an error. |
++| `Group` | empty: the gateway's own | A group name | The socket's group. The sample ini sets `m17-gateway-control`, the group the package creates and puts the service user in. A group that doesn't exist is a configuration error. |
++| `Mode` | `0660` | Octal permissions | The socket's mode. Whoever can open the socket can change the link. |
++
++If the socket can't be made (the directory is missing, say), the gateway logs a warning and runs without it; `-check-config` warns about a missing directory.
++
+ ## [Modem]
+ 
+ `Type` selects the modem; the other keys apply to one modem type each.
+@@ -182,5 +196,6 @@ No `[Modem]` keys. Symbols are read from standard input and written to standard
+ | `-config FILE` | The configuration file (default `./gateway.ini`). |
+ | `-check-config` | Check the configuration file and exit, without opening the modem, the network or the dashboard log. Prints one problem per line, `error: ` or `warning: ` then the message, and exits 1 if there are errors. Errors are what would stop the gateway starting, including the modem's own settings and a reflector missing from the host files; warnings are settings it would ignore, such as a mistyped key. |
+ | `-reset` | Reset the modem and exit. |
++| `-ctl COMMAND`, `-socket PATH`, `-now` | Send a command to the running gateway's control service and exit; see [m17-gateway-control.md](m17-gateway-control.md#from-the-shell). |
+ | `-in FILE`, `-out FILE` | Symbol input and output for the `dummy` modem (default standard input and output). |
+ | `-h` | List the options. |
+diff --git a/docs/m17-gateway-control-mqtt.md b/docs/m17-gateway-control-mqtt.md
+new file mode 100644
+index 0000000..1de788a
+--- /dev/null
++++ b/docs/m17-gateway-control-mqtt.md
+@@ -0,0 +1,83 @@
++# m17-gateway control: MQTT commands
++
++The [control interface](m17-gateway-control.md) over MQTT, the way MMDVMHost and the G4KLX gateways take remote commands: plain-text commands on `<Name>/command`, an answer for each on `<Name>/response`. `<Name>` is `[MQTT] Name`, `m17-gateway` by default.
++
++## Turning it on and off
++
++MQTT commands are off by default, even with MQTT on. To take commands, set `[MQTT] Commands=true` as well as `[MQTT] Enable=true`, and restrict the broker first (below). This differs from MMDVMHost on purpose: an upgrade shouldn't give existing MQTT setups a way to change the link that nobody turned on ([control-service.md](control-service.md#defaults)).
++
++| `[MQTT]` key | Default | What it does |
++|---|---|---|
++| `Commands` | `false` | Listen on `<Name>/command` while MQTT is on |
++
++The gateway subscribes again whenever it reconnects to the broker, so commands keep working after a broker restart.
++
++## Who may use it
++
++Anyone who can publish to `<Name>/command` can change the link. A broker that allows anonymous clients on localhost, the usual setup, lets every local program do that. Restrict it in the broker's ACL: let only your controller publish to `<Name>/command`, and the gateway's own login read it. For example, in Mosquitto:
++
++```
++user m17-gateway
++topic write m17-gateway/#
++topic read m17-gateway/command
++
++user dashboard
++topic read m17-gateway/#
++topic write m17-gateway/command
++```
++
++If you can't restrict the broker, leave `Commands` off and use the [Unix socket](m17-gateway-control-socket.md).
++
++The gateway can't tell who published a command: MQTT 3.1.1 doesn't pass the sender on to subscribers, so its log says only `from MQTT`. The broker's ACL decides who may send commands, and the broker's own log records who did.
++
++## Commands
++
++One command per message, words separated by spaces, the command word in any case. Any command may end with an optional id, `#<id>`, described under [Matching answers to commands](#matching-answers-to-commands):
++
++| Command | Operation |
++|---|---|
++| `link <reflector> [module] [now]` | link, e.g. `link M17-M17 C`; `now` changes at once, cutting a call off |
++| `unlink [now]` | unlink |
++| `status` | status |
++| `reflectors [filter]` | reflectors, e.g. `reflectors M17-` |
++
++```
++mosquitto_pub -t m17-gateway/command -m 'link M17-M17 C #dash-42'
++mosquitto_sub -v -t m17-gateway/response -t m17-gateway/json
++```
++
++The outcome of a link or unlink arrives as `link` messages on `<Name>/json`, with reason `remote`, as for any other link change ([mqtt-design.md](mqtt-design.md)).
++
++## Answers
++
++Each command gets one message on `<Name>/response`, not retained:
++
++```
++{"command": "link M17-M17 C", "ok": true, "result": {"request": {…}, "status": {…}}}
++{"command": "link M17-ZZZ C", "ok": false, "error": {"code": "unknown_reflector", "message": "M17-ZZZ isn't in the host files"}}
++```
++
++`command` is the command answered, `result` the answer as described in the [control interface](m17-gateway-control.md#answers), and `error` a refusal. An unknown command, or the wrong arguments, is `bad_request`, and its message lists the commands.
++
++### Matching answers to commands
++
++Every answer goes to the same `<Name>/response` topic, so two controllers sending commands at the same time can't tell whose answer is whose from the topic alone. To match them up, end a command with `#<id>`: one to 64 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, chosen by the sender. The answer then carries the same id:
++
++```
++link M17-M17 C #dash-42
++{"id": "dash-42", "command": "link M17-M17 C", "ok": true, "result": {…}}
++```
++
++- The id is optional. A command without one gets an answer without an `id` field, so plain MMDVMHost-style commands work unchanged.
++- The id is only ever the last word, and only if it starts with `#`. Reflector names, modules and filters never contain `#`.
++- A badly formed id (empty, too long, other characters) is refused as `bad_request` and nothing changes. The answer echoes no id then, because the gateway can't trust it.
++- The gateway doesn't check that ids are unique; use a fresh one per command. It logs the id with the request (`from MQTT #dash-42`), so a log line can be matched to the sender's own records.
++- The `request.id` in a link or unlink answer is a different number: the gateway's own count of link requests.
++
++MQTT v5 has a standard way to do this (Correlation Data and a Response Topic), but it needs a v5 broker and a different client library, so the gateway uses the id suffix, which works with any broker. Moving to v5 properties is possible later without dropping the suffix.
++
++## Messages that are ignored
++
++- **Retained messages.** A retained command would be acted on again every time the gateway connects, so the gateway ignores a message the broker delivers as retained, and logs a warning. Publish commands without the retain flag. MQTT clears the flag when it delivers a message to a client that is already subscribed, so a retained command published while the gateway is connected is still acted on, once.
++- **Empty messages**, which is how a retained message is cleared: no answer.
++- **Messages over 4096 bytes.**
+diff --git a/docs/m17-gateway-control-socket.md b/docs/m17-gateway-control-socket.md
+new file mode 100644
+index 0000000..e47b26d
+--- /dev/null
++++ b/docs/m17-gateway-control-socket.md
+@@ -0,0 +1,56 @@
++# m17-gateway control: Unix socket
++
++The [control interface](m17-gateway-control.md) over a Unix domain socket: HTTP with JSON bodies, on the gateway's own machine only. There's no network port.
++
++## Turning it on and off
++
++It's on by default, on `/run/m17-gateway/control.sock`. The packaged systemd unit creates `/run/m17-gateway` (`RuntimeDirectory=`), and the sample ini gives the socket the group `m17-gateway-control`. Run some other way, the gateway needs that directory to exist and be writable; if it isn't, the gateway logs a warning and runs without the socket. To turn it off, set `[Control] Enable=false`.
++
++| `[Control]` key | Default | What it does |
++|---|---|---|
++| `Enable` | `true` | Listen on the socket |
++| `Socket` | `/run/m17-gateway/control.sock` | Its path (absolute). A socket left there by a gateway that didn't stop cleanly is replaced; anything else at the path, or a socket another process is using, is an error and the gateway runs without it. |
++| `Group` | empty: the gateway's own | The socket's group. The sample ini sets `m17-gateway-control`. A group that doesn't exist is a configuration error. |
++| `Mode` | `0660` | The socket's permissions |
++
++The socket is created under a temporary name, given its group and mode, then renamed into place, so it is never reachable with looser permissions. It's removed when the gateway stops.
++
++## Who may use it
++
++Whoever can open the socket can change the link. With the sample settings that is root and members of `m17-gateway-control`, the group the package already lets start, stop and restart the service. Add a user with `sudo usermod -aG m17-gateway-control <user>` (they need to log in again). Each request is logged at INFO with the caller's uid and pid.
++
++## From the shell
++
++```
++m17-gateway -ctl status
++m17-gateway -ctl reflectors M17-        # names containing "M17-"
++m17-gateway -ctl link M17-M17 C         # waits for the channel to be clear
++m17-gateway -ctl -now link M17-XOR A    # changes at once, cutting a call off
++m17-gateway -ctl unlink
++m17-gateway -ctl wait 15s               # until the change has been made
++```
++
++`-ctl` finds the socket from `-config` (default `./gateway.ini`) or `-socket`, and puts its options before the command. It prints the JSON answer and exits 0 when the request was accepted, 1 when it was refused or the socket can't be reached, 2 for a usage mistake.
++
++## Requests
++
++For example `curl --unix-socket /run/m17-gateway/control.sock http://localhost/v1/status`. Paths start with `/v1`; an incompatible later version would use `/v2`.
++
++| Request | Operation | Answer |
++|---|---|---|
++| `GET /v1/status` | status | `200`, the status |
++| `GET /v1/reflectors[?q=text]` | reflectors | `200` |
++| `PUT /v1/link` with `{"reflector": "M17-M17", "module": "C", "when": "idle"}` | link | `202`, the accepted request. `when` is `idle` (default) or `now`; `module` may be empty. |
++| `DELETE /v1/link[?when=now]` | unlink | `202`, the accepted request |
++| `GET /v1/link?wait=15s` | wait | `200`, `{"settled": true\|false, "status": …}` once no change is waiting and the link isn't still being made, or when the wait (at most a minute) runs out. Without `wait`, at once. |
++
++The answers' JSON is described in the [control interface](m17-gateway-control.md#answers). A refusal is `{"error": {"code", "message"}}` with an HTTP status:
++
++| Status | `code` |
++|---|---|
++| `400` | `bad_request` (a body that isn't one JSON object of those fields, an unknown field, a missing reflector, a bad `when` or `wait`), `bad_reflector` |
++| `404` | `unknown_reflector`, or `not_found` for a path that doesn't exist |
++| `405` | `method_not_allowed`: a path that exists, with the wrong method |
++| `500` | `failed` |
++
++Bodies are at most 4096 bytes.
+diff --git a/docs/m17-gateway-control.md b/docs/m17-gateway-control.md
+new file mode 100644
+index 0000000..3833930
+--- /dev/null
++++ b/docs/m17-gateway-control.md
+@@ -0,0 +1,69 @@
++# Controlling m17-gateway while it runs
++
++A local program (a dashboard, a script, `m17-gateway -ctl`) can link, relink and unlink the reflector while the gateway runs, without restarting it. The modem stays open, so RF carries on throughout. [control-service.md](control-service.md) is the design behind it.
++
++There is one control interface with two ways in. Both offer the same operations, through the same code, with the same answers and errors:
++
++| Way in | Default | Access control | Reference |
++|---|---|---|---|
++| **Unix socket**: HTTP with JSON on `/run/m17-gateway/control.sock` | **On** | File permissions: root and the `m17-gateway-control` group | [m17-gateway-control-socket.md](m17-gateway-control-socket.md) |
++| **MQTT commands**: text commands on `<Name>/command`, JSON answers on `<Name>/response` | **Off**; `[MQTT] Commands=true` | The broker's ACLs: whoever may publish to `<Name>/command` | [m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md) |
++
++Use the socket on the gateway's own machine. Use MQTT where the controller already talks to the broker, as MMDVMHost-style dashboards do, and the broker restricts who may publish.
++
++## Operations
++
++| Operation | Takes | Does |
++|---|---|---|
++| **status** | | The link, any change waiting to be made, and whether the gateway is busy |
++| **reflectors** | an optional filter | The reflectors the gateway could link to: the names in the host files (`OverrideHostFile` first), with address and port, those containing the filter (any case) |
++| **link** | reflector, module (`A`–`Z`, may be empty), when (`idle` or `now`) | Link, or relink to another reflector or module |
++| **unlink** | when (`idle` or `now`) | Drop the link; the gateway carries on RF only |
++
++The socket also has **wait**, which answers once a change has been made (or a time runs out). Over MQTT, watch the `link` messages on `<Name>/json` instead.
++
++## What a change does, and doesn't
++
++- **Only the link.** Frequencies, the modem, the callsign and the rest still come from the configuration file and need a restart.
++- **Not saved.** `[Reflector]` stays the reflector the gateway links to at startup. After a restart it links there again. To make a change last, edit the file as well.
++- **Calls aren't cut off.** With `idle` (the default), a change asked for while a local radio is transmitting, a reflector stream is being relayed, or the gateway is speaking (an echo, an announcement) waits until the channel is clear. `now` changes at once and cuts the call off.
++- **A local over stays with the reflector it started on.** After a change made during it, the rest of that over isn't sent to the new reflector; the next over is.
++- **The last request wins.** A request made while another is still waiting replaces it.
++- **Asking for the current link changes nothing,** so a controller can send its whole intended state without causing a relink.
++- **Mistakes change nothing.** A reflector that isn't in the host files, or a bad module, is refused at once and the link stays as it was. (A reflector that has dropped out of the host files by the time the change is made is refused then, the same way.)
++- **Host files are re-read when they change on disk,** so a reflector added to `M17Hosts.txt` or `OverrideHosts.txt` can be linked to without a restart.
++- **A change is reported like any other link change:** in the log, in `dashboard.log`, as MQTT `link` messages with reason `remote`, and on the air unless `AnnounceLinks=false`: "… is linked to …" for a new link, "… is unlinked" for an unlink, once each.
++- **Each request is logged** at INFO with how it came in and, for the socket, the user and process that sent it.
++
++## Answers
++
++Both ways in answer with the same JSON.
++
++**Status:**
++
++| Field | Meaning |
++|---|---|
++| `callsign` | The gateway's callsign |
++| `state` | `linked`, `linking` (waiting for the reflector to answer), `refused` (the reflector refused the link; the gateway doesn't try again) or `unlinked` |
++| `reflector`, `module` | The current link, when there is one |
++| `legacy` | Once linked and probed: whether the reflector is a legacy one, which forwards only broadcasts and no packets (see the README) |
++| `pending` | The request waiting for the channel, `{"id", "reflector", "module", "now"}`, or `null` |
++| `last` | `{"id", "error", "at"}`: how the last request that was made went; `error` is there only if it failed |
++| `busy` | Whether a change now would cut something off |
++
++**An accepted link or unlink:** `{"request": {"id", "reflector", "module", "now"}, "status": …}`. Accepted means checked and either made or waiting for the channel: the outcome follows in the status and the `link` messages, because linking takes a few seconds.
++
++**Reflectors:** `{"reflectors": [{"name", "server", "port", "override"}]}`, by name; `override` is true for an entry from `OverrideHostFile`.
++
++**A refusal** is `{"code", "message"}`:
++
++| `code` | When |
++|---|---|
++| `unknown_reflector` | The reflector isn't in the host files |
++| `bad_reflector` | The name and module aren't a valid reflector address (the module must be `A`–`Z`) |
++| `bad_request` | The request isn't one the interface takes; the message says what is |
++| `failed` | Something else went wrong; the message says what |
++
++## Security
++
++Whoever can use a way in can change what the gateway links to, and so what it transmits. Neither way in authenticates the caller itself: the socket relies on file permissions, MQTT on the broker. Keep the socket's group to the people and programs that should control the gateway, and restrict publishing to `<Name>/command` before turning MQTT commands on (`[MQTT] Commands=true`).
+diff --git a/docs/mqtt-design.md b/docs/mqtt-design.md
+index 3f63050..4f85be4 100644
+--- a/docs/mqtt-design.md
++++ b/docs/mqtt-design.md
+@@ -17,7 +17,7 @@ m17-gateway publishes what it's doing over MQTT, in the formats MMDVMHost and G4
+ From M17-Project/MMDVMHost `master` (its `schema.json`, `MQTTConnection.cpp`, `Log.cpp`, `MMDVM-Host.cpp` and `M17Control.cpp`):
+ 
+ - **Connection:** `[MQTT]` `Host` (127.0.0.1), `Port` (1883), `Auth` (0/1), `Username`, `Password`, `Keepalive` (60 s), `Name`. It reconnects in the background. There's no will message and no retained message.
+-- **Topics:** `<Name>/json` for events and `<Name>/log` for log lines. QoS 2 (exactly once), not retained. MMDVMHost also subscribes to `<Name>/command`, `display-in` and `qso-info` for remote control; the gateway doesn't need those.
++- **Topics:** `<Name>/json` for events and `<Name>/log` for log lines. QoS 2 (exactly once), not retained. MMDVMHost also subscribes to `<Name>/command`, `display-in` and `qso-info` for remote control. The gateway subscribes to `<Name>/command` too, for its link commands, and answers on `<Name>/response` ([m17-gateway-control-mqtt.md](m17-gateway-control-mqtt.md)); it doesn't need the other two.
+ - **`<Name>/json`:** each message is one object with a single key naming its type, e.g. `{"M17": {...}}`. Every object has a `timestamp` in UTC with milliseconds: `2026-11-20T01:23:45.678Z`.
+ - **`<Name>/log`:** `L: YYYY-MM-DD HH:MM:SS.mmm text` in UTC, where `L` is the level letter. `[Log] MQTTLevel` sets the lowest level sent; 0 sends nothing.
+ - **Types it publishes that matter here:**
+@@ -175,7 +175,7 @@ The gateway programs' `link` object, published **retained**, with `"protocol": "
+ 
+ - `reflector` and `module` are separate fields, so a consumer doesn't have to split `M17-M17 C`. `module` is left out when there is none.
+ - Publishing `unlinked` at startup with no reflector, and at shutdown, keeps the retained message true. Otherwise a gateway that's stopped, or reconfigured to RF only, would leave "established" retained on the broker indefinitely.
+-- m17-gateway has no RF link or unlink commands or remote commands today, so it never sends `user`, `remote` or `timer` on a successful change. M17Gateway would. The values are in the table only so both programs share one list.
++- m17-gateway sends `remote` for a change asked for through its [control interface](m17-gateway-control.md), the socket or MQTT commands. It has no RF link or unlink commands and no hang-time return, so it never sends `user` or `timer` on a successful change; M17Gateway would. Those values are in the table only so both programs share one list.
+ - `rejected` and `shutdown` are additions to the gateway programs' `reason` list. M17's NACK is a definite refusal, unlike a reflector that just doesn't answer, so it's worth telling apart. `shutdown` is needed because the link is retained.
+ 
+ ### GNSS placement
+diff --git a/inet/client.go b/inet/client.go
+index c5c9cd5..19447a7 100644
+--- a/inet/client.go
++++ b/inet/client.go
+@@ -455,6 +455,14 @@ func (r *Client) Legacy() bool {
+ 	return r.kind == reflectorLegacy
+ }
+ 
++// Kind reports whether the probe has found out what kind of reflector this
++// is (known), and if so whether it is a legacy one.
++func (r *Client) Kind() (known, legacy bool) {
++	r.probeMu.Lock()
++	defer r.probeMu.Unlock()
++	return r.kind != reflectorUnknown, r.kind == reflectorLegacy
++}
++
+ // startProbe sends the reflector a new Probe. A current reflector sends
+ // it back; a legacy one does not.
+ func (r *Client) startProbe() {
+diff --git a/mqttstatus/publisher.go b/mqttstatus/publisher.go
+index 158bd4f..e04a12f 100644
+--- a/mqttstatus/publisher.go
++++ b/mqttstatus/publisher.go
+@@ -15,6 +15,7 @@ import (
+ 	"fmt"
+ 	"log"
+ 	"os"
++	"slices"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -87,6 +88,13 @@ type Publisher struct {
+ 	mu        sync.Mutex
+ 	onConnect func()
+ 	connects  int
++	subs      []subscription // subscribed again on every connection
++}
++
++// subscription is a topic under <Name>/ the publisher listens on.
++type subscription struct {
++	topic   string // the full topic
++	handler func(payload []byte)
+ }
+ 
+ // New creates a Publisher. Nothing is sent until Start.
+@@ -116,7 +124,13 @@ func New(cfg Config) (*Publisher, error) {
+ 			p.connects++
+ 			f := p.onConnect
+ 			reconnect := p.connects > 1
++			subs := slices.Clone(p.subs)
+ 			p.mu.Unlock()
++			// A clean session forgets subscriptions, so each connection
++			// subscribes again. Not here: the handler mustn't block.
++			if len(subs) > 0 {
++				go p.subscribe(subs)
++			}
+ 			// The first time, the queue still holds everything published
+ 			// so far. After a reconnection the broker may have restarted
+ 			// and consumers may be new, so the state goes out again.
+@@ -156,6 +170,57 @@ func (p *Publisher) OnConnect(f func()) {
+ 	p.mu.Unlock()
+ }
+ 
++// maxCommandLen bounds a message received on a subscribed topic; longer
++// ones are dropped.
++const maxCommandLen = 4096
++
++// Subscribe has the publisher listen on <Name>/<suffix> and call handler
++// with each message's payload, in a goroutine of its own per message. It
++// may be called before or after Start. Retained messages are ignored: a
++// command left retained on the broker would otherwise be acted on again at
++// every connection.
++func (p *Publisher) Subscribe(suffix string, handler func(payload []byte)) {
++	s := subscription{topic: p.cfg.Name + "/" + suffix, handler: handler}
++	p.mu.Lock()
++	p.subs = append(p.subs, s)
++	p.mu.Unlock()
++	// Already connected: the connect handler has run without it.
++	// Subscribing twice to a topic is harmless.
++	if p.client.IsConnected() {
++		go p.subscribe([]subscription{s})
++	}
++}
++
++func (p *Publisher) subscribe(subs []subscription) {
++	for _, s := range subs {
++		h := s.handler
++		topic := s.topic
++		t := p.client.Subscribe(topic, qos, func(_ mqtt.Client, m mqtt.Message) {
++			switch {
++			case m.Retained():
++				log.Printf("[WARN] MQTT: ignoring a retained message on %s; publish commands without retain", topic)
++			case len(m.Payload()) > maxCommandLen:
++				log.Printf("[WARN] MQTT: ignoring a %d-byte message on %s (at most %d)", len(m.Payload()), topic, maxCommandLen)
++			default:
++				go h(slices.Clone(m.Payload()))
++			}
++		})
++		if !t.WaitTimeout(10*time.Second) || t.Error() != nil {
++			log.Printf("[WARN] MQTT: couldn't subscribe to %s: %v", topic, t.Error())
++			continue
++		}
++		log.Printf("[INFO] MQTT: listening for commands on %s", topic)
++	}
++}
++
++// Publish publishes payload on <Name>/<suffix>, not retained.
++func (p *Publisher) Publish(suffix string, payload []byte) {
++	if p == nil {
++		return
++	}
++	p.enqueue(message{topic: p.cfg.Name + "/" + suffix, payload: payload})
++}
++
+ // Start connects in the background and starts sending. It doesn't wait
+ // for the broker.
+ func (p *Publisher) Start() {
