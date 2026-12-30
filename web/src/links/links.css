@@ -226,3 +226,9 @@
 .link-slot-line {
   margin: 0;
 }
+
+/* The M17 row on Networks: a refused link's (i) opens its tip above the
+ * row's state, as wide as it (#847). */
+.networks-m17-state {
+  position: relative;
+}

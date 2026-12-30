@@ -426,3 +426,72 @@ describe('after 20 seconds without a result', () => {
     expect(within(progress()).getByRole('link', { name: 'System → Logs' })).toBeInTheDocument()
   })
 })
+
+describe('where the link returns (#610)', () => {
+  const RECONNECT = { startup: 'XRF757 C', found: null, quiet: { minutes: 15, to: 'startup' }, fixed: false }
+  const kept = (returns: unknown, actions = ['link', 'unlink', 'keep']) => ({ ...provider({ actions }), returns })
+  const line = () => screen.findByTestId('link-returns-line-dstar')
+  const keepButton = () => screen.findByRole('button', { name: 'Keep after restart' })
+  const status = () => screen.getByTestId('link-keep-status-dstar')
+
+  beforeEach(() => {
+    conn.snapshot = { dstar_links: [link('XRF012 A')] }
+    providers = [kept(RECONNECT)]
+  })
+
+  it('says it goes back to the default link on restart or after the reconnect minutes, before the search', async () => {
+    ui()
+    expect(await line()).toHaveTextContent('Returns to XRF757 C on restart or after 15 min without traffic.')
+    const button = await keepButton()
+    expect(button).toHaveAccessibleDescription('Returns to XRF757 C on restart or after 15 min without traffic.')
+    expect(button.compareDocumentPosition(await reflector())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+  })
+
+  it('has no line on the default link, and only the restart while a link is still being made', async () => {
+    conn.snapshot = { dstar_links: [link('XRF757 C')] }
+    const { rerender } = ui()
+    await reflector()
+    expect(screen.queryByTestId('link-returns-dstar')).not.toBeInTheDocument()
+    // Not answered yet: nothing is linked, so there is nothing to keep.
+    feed(rerender, [link('XRF012 A', false)])
+    expect(await line()).toHaveTextContent(/^Returns to XRF757 C on restart\.$/)
+    expect(screen.queryByRole('button', { name: 'Keep after restart' })).not.toBeInTheDocument()
+  })
+
+  it('says a fixed gateway always goes back, with no Keep', async () => {
+    providers = [kept({ ...RECONNECT, quiet: undefined, fixed: true })]
+    ui()
+    expect(await line()).toHaveTextContent('Always returns to XRF757 C.')
+    expect(screen.queryByRole('button', { name: 'Keep after restart' })).not.toBeInTheDocument()
+  })
+
+  it('makes the link of the moment the default link, holding the link buttons meanwhile', async () => {
+    ui()
+    replies.push({ body: { valid: true, current: 'valid', changes: [], more: 0, busy: [], restarts: ['dstargateway'] } })
+    fireEvent.click(await keepButton())
+    const question = await screen.findByRole('group', { name: 'Start on XRF012 A?' })
+    expect(posts).toEqual([{ action: 'keep', target: 'XRF012 A', preview: true }])
+    expect(question).toHaveTextContent('Default link: XRF757 C → XRF012 A.')
+    expect(question).toHaveTextContent('The DStarGateway restarts once no call is on air; the link drops for a few seconds.')
+    let answer!: (r: Response) => void
+    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((r) => (answer = r)))
+    fireEvent.click(within(question).getByRole('button', { name: 'Keep after restart' }))
+    await waitFor(() => expect(status()).toHaveTextContent('Saving XRF012 A as the default link…'))
+    expect(linkButton()).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeDisabled()
+    expect(screen.getByLabelText('Find a reflector')).toBeDisabled()
+    providers = [kept({ ...RECONNECT, startup: 'XRF012 A' })]
+    await act(async () => answer(json({ applied: true, report: { restarted: ['dstargateway'], restart_errors: [] } })))
+    await waitFor(() => expect(status()).toHaveTextContent('XRF012 A is now the default link.'))
+    expect(status()).toHaveFocus()
+    expect(screen.queryByTestId('link-returns-line-dstar')).not.toBeInTheDocument()
+    expect(linkButton()).toBeEnabled()
+  })
+
+  it('shows nothing of it to someone signed out', async () => {
+    resetAuth({ status: 'viewer' })
+    ui()
+    expect(await screen.findByTestId('link-sign-in-dstar')).toBeInTheDocument()
+    expect(screen.queryByTestId('link-returns-dstar')).not.toBeInTheDocument()
+  })
+})

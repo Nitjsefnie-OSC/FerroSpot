@@ -26,8 +26,10 @@ let closeOpen: (() => void) | undefined
 
 const canHover = () => typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover)').matches
 
-/** `text` is words, or words with links (Host files' credit, #571). */
-export default function Toggletip({ label, text }: { label: string; text: ReactNode }) {
+/** `text` is words, or words with links (Host files' credit, #571).
+ * `name` is the button's whole name, in place of "About {label}", when the
+ * words already say what the tip is about (#847). */
+export default function Toggletip({ label, text, name }: { label: string; text: ReactNode; name?: string }) {
   const id = useId()
   const [open, setOpen] = useState<false | 'press' | 'hover'>(false)
   const wrap = useRef<HTMLSpanElement>(null)
@@ -93,7 +95,7 @@ export default function Toggletip({ label, text }: { label: string; text: ReactN
         ref={button}
         type="button"
         className="toggletip-button"
-        aria-label={t('help.about', { label })}
+        aria-label={name ?? t('help.about', { label })}
         aria-expanded={!!open}
         aria-controls={id}
         onClick={() => {

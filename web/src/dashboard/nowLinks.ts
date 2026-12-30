@@ -180,7 +180,8 @@ function m17Row(s: NowLinksSnapshot): LinkRow {
     case 'unlinked':
       return { ...base, value: notLinked(), settled: '' }
     case 'failed':
-      return { ...base, value: { kind: 'chip', tone: 'error', text: t('dashboard.now.linkFailed') }, settled: '' }
+      // Refused (#847) in the row's word: the hotspot is now not linked.
+      return { ...base, value: { kind: 'chip', tone: 'error', text: link.reason === 'rejected' ? t('dashboard.m17.refused') : t('dashboard.now.linkFailed') }, settled: '' }
     default:
       return { ...base, value: notReported() }
   }

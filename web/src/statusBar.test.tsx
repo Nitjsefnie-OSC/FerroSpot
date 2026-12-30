@@ -457,7 +457,7 @@ describe('the healthy chip never gives a false all-clear (#514)', () => {
     expect(screen.queryByTestId('sb-link-m17')).toBeNull()
     expect(health()).toHaveTextContent('1 problem')
     fireEvent.click(health())
-    expect(sheetRow('M17')).toHaveTextContent('Link failed')
+    expect(sheetRow('M17')).toHaveTextContent('Link refused')
     unmount()
     // Linked, it is fine, so it stays hidden.
     conn.feed = m17({ action: 'linking', reason: 'established', reflector: 'M17-M17', module: 'C', since: 't' })

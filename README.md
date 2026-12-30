@@ -43,10 +43,6 @@ container: the G4KLX MMDVM stack (MMDVM-Host, DMRGateway, YSFGateway, …)
 plus a config API, web dashboard and host-file updater. It runs on a Raspberry
 Pi or any other Linux box, without a flashed OS image, vendor cloud or account.
 
-**New here? Start with the [quick start](docs/quick-start.md):** from a
-blank SD card to a first call on the air with a Raspberry Pi and an MMDVM
-hat.
-
 > **Status: pre-alpha.** The image builds and its services start. The config
 > schema, validation, INI rendering (MMDVM-Host, DMRGateway, YSFGateway) and
 > applying config with targeted service restarts (`PUT /api/v1/config`) exist,
@@ -58,6 +54,37 @@ hat.
 > (renewed by acme.sh, certbot or similar, picked up without a restart) or a
 > self-signed certificate; built-in Let's Encrypt and host-file updates are
 > still to come (see the roadmap and issues).
+
+## Quick start: a Raspberry Pi with an MMDVM hat
+
+**New here?** The [quick start](docs/quick-start.md) goes from a blank SD
+card to a first call on the air, with every command. In short:
+
+1. **Prepare the host** ([step 3](docs/quick-start.md#3-prepare-the-host)):
+   64-bit Raspberry Pi OS Lite, the UART given to the hat with the serial
+   console off, Podman, and a `ferrospot` account whose only extra group
+   is `dialout`, with linger on. Other boards and USB modems:
+   [host preparation](docs/host-prep.md).
+2. **Install** ([step 4](docs/quick-start.md#4-install-ferrospot)): the
+   `config`, `data` and `backup` folders with a first `ferrospot.toml` from
+   [`examples/ferrospot.toml`](examples/ferrospot.toml), then the quadlet
+   [`deploy/ferrospot.container`](deploy/ferrospot.container) with a
+   drop-in for your settings. The quadlet starts at boot, updates by itself
+   and goes back when an update doesn't turn healthy.
+   [`compose.example.yaml`](compose.example.yaml) works too, without those.
+3. **First-run setup** ([step 5](docs/quick-start.md#5-first-start-and-login)):
+   the setup code from `podman logs ferrospot`, the admin password, then the
+   [commissioning checklist](docs/quick-start.md#6-commissioning-checklist)
+   and a parrot call.
+4. **Pick the image tag to follow**
+   ([section 8](docs/quick-start.md#8-updates-backups-and-going-back)):
+   `:main` today. Once v0.1.0 is out, `:0.1` gets releases and their fixes
+   only; a candidate such as `:0.1.0-rc.1` is for testing.
+
+**My radio doesn't key up:** if TRX says *Off air*, the modem isn't open;
+if it says *Listening*, check the radio's channel, then calibrate the hat
+(offsets and BER). Both are in
+[troubleshooting](docs/quick-start.md#7-troubleshooting).
 
 ## Design
 

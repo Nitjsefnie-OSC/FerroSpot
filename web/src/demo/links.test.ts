@@ -108,4 +108,23 @@ describe('demo link control', () => {
     expect(dmr.status).toBe(422)
     expect((await dmr.json()).error).toMatch(/^DMR has no startup link/)
   })
+
+  it("says where D-Star returns, and keeps the link of the moment as its default (#610)", async () => {
+    vi.useFakeTimers()
+    const dstarReturns = async () =>
+      (await demoLinksResponse('GET', '/api/v1/links', quiet)!.json()).providers.find((p: { mode: string }) => p.mode === 'dstar').returns
+    expect(await dstarReturns()).toEqual({ startup: 'XRF757 C', found: null, quiet: { minutes: 15, to: 'startup' }, fixed: false })
+    const dstar = (body: unknown) => keep(body, '/api/v1/links/dstar')
+    const preview = await (await dstar({ action: 'keep', target: 'xrf012a', preview: true }))!.json()
+    expect(preview).toMatchObject({ valid: true, restarts: ['dstargateway'], changes: [{ path: 'dstar.startup', old: 'XRF757 C', new: 'XRF012 A' }] })
+    expect((await dstar({ action: 'keep', target: 'REF001 C', preview: true }))!.status).toBe(422)
+    const saving = dstar({ action: 'keep', target: 'XRF012 A' })
+    await vi.advanceTimersByTimeAsync(DEMO_LINK_DELAY_MS - 1)
+    expect((await dstarReturns()).startup).toBe('XRF757 C')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await (await saving)!.json()).toMatchObject({ applied: true, report: { restarted: ['dstargateway'] } })
+    expect((await dstarReturns()).startup).toBe('XRF012 A')
+    resetDemoLinks()
+    expect((await dstarReturns()).startup).toBe('XRF757 C')
+  })
 })

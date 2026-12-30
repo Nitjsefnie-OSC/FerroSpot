@@ -318,12 +318,109 @@ describe('checking before anything is sent', () => {
     submit()
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
     // The failure from before the request isn't its result.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Unlink' })).toBeDisabled())
+    await waitFor(() => expect(screen.getByTestId('link-m17-link')).toBeDisabled())
     expect(progress()).toHaveTextContent('Linking to M17-DEMO C…')
     feed(rerender, { m17_gateway: { ...linked('M17-DEMO', 'C', '2026-12-20T20:01:00Z'), action: 'failed', reason: 'rejected' }, last_heard: [] })
-    expect(progress()).toHaveTextContent('M17-DEMO C refused the link. Check the reflector and module.')
+    // Refused (#847): the row says it; here it is only read out.
+    expect(progress()).toHaveTextContent("M17-DEMO C refused the link. The hotspot isn't linked.")
     expect(progress()).toHaveAttribute('data-phase', 'failed')
+    expect(progress()).toHaveClass('visually-hidden')
+    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+    // Nothing is linked, so there is nothing to unlink.
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
+  })
+})
+
+describe('a refused link (#847)', () => {
+  const refusedB = (previous?: { reflector: string; module: string }, since = '2026-12-20T20:01:00Z'): M17GatewayLink => ({
+    action: 'failed',
+    reason: 'rejected',
+    reflector: 'M17-DEMO',
+    module: 'B',
+    since,
+    ...(previous && { previous }),
+  })
+  const relink = () => screen.queryByTestId('link-m17-relink')
+
+  it('offers Relink to the link that was up, first and primary, with Link secondary and no Unlink', async () => {
+    conn.snapshot = { m17_gateway: refusedB({ reflector: 'M17-DEMO', module: 'C' }), last_heard: [] }
+    ui()
+    await reflector()
+    const back = relink()!
+    expect(back).toHaveAccessibleName('Relink to M17-DEMO C')
+    expect(back).toHaveClass('primary')
+    expect(back.querySelector('bdi')).toHaveAttribute('translate', 'no')
+    expect(back).toHaveAttribute('aria-describedby', expect.stringContaining('networks-m17-detail'))
+    const link = screen.getByTestId('link-m17-link')
+    expect(link).not.toHaveClass('primary')
+    expect(back.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
+    // A refusal from before this page asked for anything moves no focus.
+    expect(document.activeElement).not.toBe(back)
+  })
+
+  it('shows no Relink without a previous link, or when it is the one refused', async () => {
+    for (const previous of [undefined, { reflector: 'M17-DEMO', module: 'B' }]) {
+      conn.snapshot = { m17_gateway: refusedB(previous), last_heard: [] }
+      const { unmount } = ui()
+      await reflector()
+      expect(relink()).toBeNull()
+      expect(screen.getByTestId('link-m17-link')).toHaveClass('primary')
+      unmount()
+      resetLinks()
+    }
+  })
+
+  it('Relink sends link <previous> and settles like any link, which clears the refusal', async () => {
+    conn.snapshot = { m17_gateway: refusedB({ reflector: 'M17-DEMO', module: 'C' }), last_heard: [] }
+    const { rerender } = ui()
+    await reflector()
+    fireEvent.click(relink()!)
+    await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
+    expect(progress()).toHaveTextContent('Linking to M17-DEMO C…')
+    expect(relink()).toBeDisabled()
+    feed(rerender, { m17_gateway: linked('M17-DEMO', 'C', '2026-12-20T20:02:00Z'), last_heard: [] })
+    expect(progress()).toHaveTextContent('Linked to M17-DEMO C.')
+    expect(relink()).toBeNull()
     expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+  })
+
+  it('moves focus to Relink when your own Link press is refused, else to Link', async () => {
+    for (const previous of [{ reflector: 'M17-DEMO', module: 'C' }, undefined]) {
+      conn.snapshot = { m17_gateway: previous ? linked('M17-DEMO', 'C') : { action: 'unlinked', since: '2026-12-20T19:50:00Z' }, last_heard: [] }
+      const { rerender, unmount } = ui()
+      type(await reflector(), 'm17-demo b')
+      submit()
+      await waitFor(() => expect(posts.at(-1)).toEqual({ action: 'link', target: 'M17-DEMO B' }))
+      await waitFor(() => expect(progress()).toHaveTextContent('Linking to M17-DEMO B…'))
+      feed(rerender, { m17_gateway: refusedB(previous), last_heard: [] })
+      const want = previous ? relink() : screen.getByTestId('link-m17-link')
+      await waitFor(() => expect(document.activeElement).toBe(want))
+      expect(progress()).toHaveTextContent(previous ? 'M17-DEMO B refused the link. The hotspot is now not linked.' : "M17-DEMO B refused the link. The hotspot isn't linked.")
+      // The fields keep what was typed, so the module can be fixed.
+      expect(moduleField()).toHaveValue('B')
+      unmount()
+      resetLinks()
+    }
+  })
+
+  it("keeps a refusal FerroSpot makes before sending as it was: Nothing was changed, and no Relink", async () => {
+    replies = [{ status: 422, body: { error: 'M17-DEMO has no module B; it lists C. Nothing was changed: choose one of its modules.' } }]
+    ui()
+    type(await reflector(), 'm17-demo b')
+    submit()
+    await waitFor(() => expect(progress()).toHaveTextContent('Nothing was changed'))
+    expect(progress()).not.toHaveClass('visually-hidden')
+    expect(relink()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+  })
+
+  it('shows a viewer no Relink', async () => {
+    resetAuth({ status: 'viewer' })
+    conn.snapshot = { m17_gateway: refusedB({ reflector: 'M17-DEMO', module: 'C' }), last_heard: [] }
+    ui()
+    await screen.findByTestId('link-sign-in-m17')
+    expect(relink()).toBeNull()
   })
 })
 

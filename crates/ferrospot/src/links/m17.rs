@@ -133,12 +133,16 @@ impl Provider for M17 {
             return Ok(Plan::Call {
                 what,
                 call: Box::new(move || {
-                    match &link {
-                        Some((r, m)) => control::link(&socket, r, m)?,
-                        None => control::unlink(&socket)?,
-                    }
-                    // The result comes as m17-gateway's `link` message.
-                    let then: Then = Box::new(|_| {});
+                    // The result comes as m17-gateway's `link` message. An
+                    // unlink the user asks for leaves no link to go back to
+                    // if a later one is refused (#847).
+                    let then: Then = if let Some((r, m)) = &link {
+                        control::link(&socket, r, m)?;
+                        Box::new(|_| {})
+                    } else {
+                        control::unlink(&socket)?;
+                        Box::new(crate::feed::Feed::m17_unlinking)
+                    };
                     Ok(then)
                 }),
                 keep: Some(keep),

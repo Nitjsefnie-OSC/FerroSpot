@@ -19,6 +19,7 @@ import { postLink, type LinkRequest, type Provider } from './api.ts'
 import { checkDstar, DSTAR_MAX_RESULTS, exactName, linkFor, matchDstar, moduleOn, splitDstar, unlisted } from './dstar.ts'
 import { loadDstarList, type DstarList } from './dstarList.ts'
 import './m17-control.css'
+import Returns from './Returns.tsx'
 import { refreshLinks } from './store.ts'
 
 /** How long to wait for DStarGateway to report the new link. */
@@ -140,7 +141,12 @@ export default function DstarControl({ provider }: { provider: Provider }) {
     if (picked > 0) document.getElementById(`${id}-module`)?.focus()
   }, [id, picked])
 
-  const busy = phase.kind === 'sending' || phase.kind === 'waiting'
+  const sending = phase.kind === 'sending' || phase.kind === 'waiting'
+  // *Keep after restart* is saving (#610): the link buttons wait for it.
+  const [saving, setSaving] = useState(false)
+  const busy = sending || saving
+  // The link the gateway has now, as the row's *Linked to* line names it.
+  const current = links?.find((l) => l.linked)?.reflector
   const chosen = exactName(prefixes, reflector)
   const matches = matchDstar(reflectors, reflector, DSTAR_MAX_RESULTS)
   const check = checkDstar(prefixes, reflector, module)
@@ -219,6 +225,15 @@ export default function DstarControl({ provider }: { provider: Provider }) {
 
   return (
     <form className="m17-control" noValidate onSubmit={submit}>
+      {/* Directly under the row's current link, before the search (#610). */}
+      <Returns
+        mode="dstar"
+        returns={provider.returns}
+        linked={current}
+        canKeep={provider.actions.includes('keep')}
+        busy={sending}
+        onSaving={setSaving}
+      />
       <div className="m17-fields">
         <div className="m17-field m17-reflector">
           <label htmlFor={`${id}-reflector`}>{t('links.dstar.find')}</label>
