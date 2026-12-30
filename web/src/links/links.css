@@ -113,6 +113,51 @@
   margin: 0;
 }
 
+/* Where the link returns, and Keep after restart (#610): a quiet line with
+ * the button after it; on a phone the button wraps under the line. */
+.link-returns,
+.link-keep {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.link-returns p {
+  margin: 0;
+}
+
+.link-returns-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.link-returns-line {
+  color: var(--muted);
+}
+
+.link-returns-line[data-tone='warn'] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  color: var(--warn-fg);
+}
+
+.link-keep {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: var(--space-3);
+}
+
+.link-keep-title {
+  font-weight: var(--weight-strong);
+}
+
+.link-keep-status:empty {
+  display: none;
+}
+
 .link-progress {
   margin: 0;
   min-height: 1.5em;

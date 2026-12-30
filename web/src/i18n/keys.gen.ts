@@ -436,6 +436,7 @@ export interface Messages {
   'links.busy': Record<never, never>
   'links.change': Record<never, never>
   'links.changeTitle': Record<never, never>
+  'links.current.isDefault': { reflector: string | number }
   'links.dmr.berFix': Record<never, never>
   'links.dmr.berGood': { ber: string | number }
   'links.dmr.berPoor': { ber: string | number }
@@ -445,6 +446,7 @@ export interface Messages {
   'links.dmr.cleared': { slot: string | number }
   'links.dmr.clearing': { slot: string | number }
   'links.dmr.drop4000': Record<never, never>
+  'links.dmr.droppedOnRestart': Record<never, never>
   'links.dmr.howDynamic': Record<never, never>
   'links.dmr.howStatic': Record<never, never>
   'links.dmr.keyUp': Record<never, never>
@@ -493,6 +495,16 @@ export interface Messages {
   'links.dstar.unlinkedNow': Record<never, never>
   'links.dstar.unlinking': Record<never, never>
   'links.goAhead': Record<never, never>
+  'links.keep.button': Record<never, never>
+  'links.keep.cancel': Record<never, never>
+  'links.keep.change': { old: string | number; target: string | number }
+  'links.keep.changeNone': { target: string | number }
+  'links.keep.done': { target: string | number }
+  'links.keep.failed': { reason: string | number }
+  'links.keep.restartNote': { count: number; gateway: string | number }
+  'links.keep.saving': { target: string | number }
+  'links.keep.title': { target: string | number }
+  'links.keep.tryAgain': Record<never, never>
   'links.loading': Record<never, never>
   'links.m17.already': { target: string | number }
   'links.m17.badModule': Record<never, never>
@@ -528,6 +540,14 @@ export interface Messages {
   'links.m17.yours': { name: string | number }
   'links.m17.yoursAt': { name: string | number; address: string | number }
   'links.noChange': { logs: string | number }
+  'links.returns.fixed': { target: string | number }
+  'links.returns.openHostFiles': Record<never, never>
+  'links.returns.restart': { target: string | number }
+  'links.returns.restartOrQuiet': { target: string | number; minutes: number }
+  'links.returns.restartThenUnlink': { target: string | number; minutes: number }
+  'links.returns.startupMissing': { target: string | number }
+  'links.returns.unlink': Record<never, never>
+  'links.returns.unlinkOrQuiet': { minutes: number }
   'links.signInLink': Record<never, never>
   'links.signInToChange': { signIn: string | number }
   'links.unavailable': Record<never, never>

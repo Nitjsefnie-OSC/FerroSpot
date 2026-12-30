@@ -6,7 +6,7 @@
 // *Radio and web* (#510), slot 1 passes every talkgroup, as a BrandMeister
 // hotspot with one such rule would.
 import type { Snapshot } from '../feed.ts'
-import { demoKeyReport } from './config.ts'
+import { demoKeyReport, demoYsfReturns, keepDemoYsf } from './config.ts'
 import { demoDstarChange, demoDstarLinks, demoDstarProvider, resetDemoDstarLinks } from './dstarLinks.ts'
 import { demoM17Change, demoM17Provider } from './m17Links.ts'
 import { demoReflectors } from './reflectors.ts'
@@ -65,11 +65,12 @@ function providers(now: number) {
         call_mode: 'YSF',
         capabilities: {
           how: 'live',
-          actions: ['link', 'unlink'],
+          actions: ['link', 'unlink', 'keep'],
           targets: { kind: 'ysf-reflectors', list: '/api/v1/hostfiles/ysf-reflectors' },
           parrot: { how: 'link', search: 'parrot' },
         },
         state: { linked: s.ysf_link ?? null, gateway: s.ysf_gateway ?? null },
+        returns: demoYsfReturns(),
       },
       {
         mode: 'dmr',
@@ -149,6 +150,38 @@ function linkDmr(body: Body): Response {
   return json({ mode: 'dmr', action: 'link', how: 'live', sent: [`DynTG 2 ${tg}`] }, 202)
 }
 
+/** The reflector or room `target` names, as `ysf.startup` writes it. */
+function ysfName(target: string, now: number): string | undefined {
+  const list = demoReflectors(now)
+  const room = list.fcs.entries.find(([id]) => id === target.toUpperCase())
+  const refl = list.ysf.entries.find(([id, name]) => id === target || name.toUpperCase() === target.toUpperCase())
+  return room ? room[0] : refl?.[1]
+}
+
+/** The demo's answer to YSF's `{"action": "keep"}` (#610), or `undefined`
+ * for any other request: the preview at once, the save after the moment a
+ * hotspot takes to write its files and restart YSFGateway. */
+export async function demoKeepResponse(method: string, path: string, now: number, body?: string): Promise<Response | undefined> {
+  if (method !== 'POST' || path !== '/api/v1/links/ysf') return undefined
+  let parsed: Body & { preview?: unknown }
+  try {
+    parsed = JSON.parse(body ?? '') as Body
+  } catch {
+    return undefined
+  }
+  if (parsed.action !== 'keep') return undefined
+  const name = ysfName(typeof parsed.target === 'string' ? parsed.target.trim() : '', now)
+  if (!name) return json({ error: "That isn't in the YSF reflector list. Choose a reflector from the list." }, 422)
+  const restarts = ['ysfgateway']
+  if (parsed.preview === true) {
+    const change = { path: 'ysf.startup', kind: 'changed', old: demoYsfReturns().startup, new: name, secret: false }
+    return json({ valid: true, current: 'valid', changes: [change], more: 0, busy: [], restarts })
+  }
+  await new Promise((r) => setTimeout(r, DEMO_LINK_DELAY_MS))
+  keepDemoYsf(name)
+  return json({ applied: true, report: { config_changed: true, changed: ['YSFGateway.ini'], restarted: restarts, restart_errors: [] }, waited: false })
+}
+
 /** A mode that is off on this hotspot, as `GET /api/v1/links` lists it. */
 const off = (mode: string, callMode: string) => ({
   mode,
@@ -201,10 +234,14 @@ export function demoLinksResponse(
   } catch {
     return json({ error: "The request didn't say what to change. Reload the page and try again." }, 400)
   }
+  const callMode = mode === 'ysf' ? 'YSF' : 'DMR'
+  if (parsed.action === 'keep') {
+    // YSF's is `demoKeepResponse`; DMR has no startup talkgroup (`links.rs`).
+    return json({ error: `${callMode} has no startup link to change from here. Change what it starts with in Settings.` }, 422)
+  }
   if (parsed.action !== 'link' && parsed.action !== 'unlink') {
     return json({ error: "The request didn't say what to change. Reload the page and try again." }, 400)
   }
-  const callMode = mode === 'ysf' ? 'YSF' : 'DMR'
   if (parsed.confirm !== true && onAir(now, callMode)) {
     return json(
       {

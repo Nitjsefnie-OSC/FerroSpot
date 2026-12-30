@@ -1821,6 +1821,32 @@ the radio).
   at most 8 matches as *Link to …* buttons (name, ID and place in the
   button's name), *Unlink* while linked, and *Find a parrot*, which searches
   the list for parrot reflectors.
+- **Keep after restart (#610, YSF; D-Star follows):** a link made here isn't
+  the link the hotspot starts on. Under the current link, for someone signed
+  in, one quiet muted line says where it goes back to, only for an event
+  that lands somewhere else: *Returns to US-KCWide on restart.*, *… on
+  restart or after 15 min without traffic.*, *Returns to … on restart.
+  Unlinks after 15 min without traffic.*, *Unlinks on restart.* with no
+  default link, *Always returns to …* (D-Star's fixed mode); in the warn
+  tone with its icon and *Open Host files*, *Starts unlinked: the default
+  link … isn't in the reflector list.* On the default link there is no
+  line: the current line reads *Linked to US-KCWide (default)*. Beside the
+  line (under it on a phone) the secondary button **Keep after restart**
+  asks inline, in place of the line and with focus on the question: *Start
+  on {target}?*, *Default link: {old} → {target}.* and, when the hotspot's
+  preview says so, *The YSFGateway restarts once no call is on air; the link
+  drops for a few seconds.*, then *Keep after restart* and *Cancel* (Esc is
+  Cancel; focus goes back to the button). The save is the validated config
+  apply (`{"action": "keep"}`, when idle): the live region reads *Saving …
+  as the default link…*, the link buttons wait, then *… is now the default
+  link.* takes focus and the line and button go. A refusal shows the
+  hotspot's sentence (else *The default link wasn't changed.* and why),
+  keeps the line and offers *Try again*. One component (`links/Returns.tsx`)
+  wherever the link control renders; the Now card doesn't change, and
+  someone signed out sees none of it. A DMR talkgroup switched from here has
+  no startup setting, so its slot says *Dropped on restart.* M17 saves every
+  link as its startup link already (decision 135): no line, no button.
+  Screenshots: `networks-keep-*`.
 - **DMR:** one group per slot. A slot with a dynamic talkgroup rule has a
   *Talkgroup* number field with *Switch* (and *Clear* once FerroSpot switched
   it), with the slot's range under it; a pass-all slot is one line. On
