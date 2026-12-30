@@ -130,6 +130,17 @@ fn exposure(addr: SocketAddr, peer: Option<Peer>) -> Option<&'static str> {
 
 /// Run the modem. Only returns if the link fails.
 pub fn run(options: &Options) -> anyhow::Result<()> {
+    // Before anything else, so a bind that fails leaves no empty `--record`
+    // file for the next run to refuse.
+    let socket = options
+        .udp
+        .map(|addr| UdpSocket::bind(addr).with_context(|| format!("binding UDP {addr}")))
+        .transpose()?;
+    serve(options, socket)
+}
+
+/// Serve the modem on the bound `socket` of `--udp`, or on a pseudo-terminal.
+fn serve(options: &Options, socket: Option<UdpSocket>) -> anyhow::Result<()> {
     let responder: Responder = match &options.replay {
         Some(path) => Replay::load(path)?.into(),
         None => Device::new(settings(options)).into(),
@@ -140,15 +151,15 @@ pub fn run(options: &Options) -> anyhow::Result<()> {
         }
         None => None,
     };
-    if let Some(addr) = options.udp {
-        let socket = UdpSocket::bind(addr).with_context(|| format!("binding UDP {addr}"))?;
+    if let Some(socket) = socket {
+        let addr = socket.local_addr()?;
         if let Some(warning) = exposure(addr, options.peer) {
             tracing::warn!(%addr, "{warning}");
         }
         let peer = options
             .peer
             .map_or_else(|| "any".to_owned(), |p| p.to_string());
-        tracing::info!(addr = %socket.local_addr()?, %peer, "modem listening on UDP");
+        tracing::info!(%addr, %peer, "modem listening on UDP");
         return link::serve_udp(&socket, responder, options.peer, recorder)
             .context("modem UDP link");
     }
@@ -265,32 +276,26 @@ mod tests {
         assert!(parse(&["--description", "a\tb"]).is_err());
     }
 
-    /// Start `run` with `args` plus `--udp 0.0.0.0:<free port>` and ask the
+    /// Serve UDP with `args` on a free port of every interface and ask the
     /// modem for its version over loopback.
     fn version_over_udp(args: &[&str]) -> Vec<u8> {
-        // A free port: bound once, released, then given to the modem.
-        let port = UdpSocket::bind("0.0.0.0:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let udp = format!("0.0.0.0:{port}");
-        let mut all = vec!["--udp", udp.as_str()];
+        let mut all = vec!["--udp", "0.0.0.0:0"];
         all.extend_from_slice(args);
         let options = parse(&all).unwrap();
-        std::thread::spawn(move || run(&options));
+        // Bound here and handed over: a port released for the modem to bind
+        // can go to a client socket first, which then receives the request.
+        let modem = UdpSocket::bind(options.udp.unwrap()).unwrap();
+        let port = modem.local_addr().unwrap().port();
+        std::thread::spawn(move || serve(&options, Some(modem)));
 
         let host = UdpSocket::bind("127.0.0.1:0").unwrap();
-        host.set_read_timeout(Some(Duration::from_millis(200)))
+        host.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        host.send_to(&[0xE0, 3, device::kind::GET_VERSION], ("127.0.0.1", port))
             .unwrap();
         let mut buf = [0; 300];
-        // The modem thread may not have bound yet: ask until it answers.
-        let n = (0..50)
-            .find_map(|_| {
-                host.send_to(&[0xE0, 3, device::kind::GET_VERSION], ("127.0.0.1", port))
-                    .unwrap();
-                host.recv_from(&mut buf).ok().map(|(n, _)| n)
-            })
+        let n = host
+            .recv(&mut buf)
             .expect("a version reply from the UDP modem");
         buf[..n].to_vec()
     }
@@ -303,9 +308,14 @@ mod tests {
         // With --peer: answers that host only.
         let reply = version_over_udp(&["--peer", "127.0.0.1"]);
         assert!(reply.ends_with(DEFAULT_DESCRIPTION.as_bytes()), "{reply:?}");
-        // A bind that fails is reported, not served.
-        let options = parse(&["--udp", "192.0.2.1:3334"]).unwrap();
-        assert!(run(&options).is_err());
+        // A bind that fails is reported, not served, and leaves no capture.
+        let path =
+            std::env::temp_dir().join(format!("ferrospot-sim-no-bind-{}", std::process::id()));
+        let record = path.to_str().unwrap();
+        let options = parse(&["--udp", "192.0.2.1:3334", "--record", record]).unwrap();
+        let err = run(&options).unwrap_err();
+        assert!(format!("{err:#}").starts_with("binding UDP "), "{err:#}");
+        assert!(!path.exists());
     }
 
     #[test]
