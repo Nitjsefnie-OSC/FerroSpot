@@ -97,7 +97,7 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
   )
   // Detailed: the tip's text is one more line of help; Brief: the (i).
   // Neither on slot fields, which have no label line; a secret draws its own.
-  const tipKey = kind === 'slots' ? undefined : spec.tip
+  const tipKey = kind === 'slots' ? undefined : spec.tipFor ? spec.tipFor(entry) : spec.tip
   const tipLine = tipKey && helpPref === 'detailed' ? `${id}-tip` : undefined
   const tip = tipKey && !tipLine ? <Toggletip label={label} text={t(tipKey)} /> : null
   const advice = spec.advice?.(value, entry) ?? []
@@ -168,10 +168,12 @@ export function Field({ spec, path, editor, errors, entry, fresh }: FieldProps) 
           {dflt && (
             <span className="cfg-default">
               <span id={dflt}>{t('settings.field.default', { value: m.default! })}</span>
-              <button type="button" className="cfg-link" onClick={() => setValue(path, setting.default as Value)}>
-                {t('settings.field.reset')}{' '}
-                <span className="visually-hidden">{label}</span>
-              </button>
+              {!m.empty && (
+                <button type="button" className="cfg-link" onClick={() => setValue(path, (setting.default ?? undefined) as Value)}>
+                  {t('settings.field.reset')}{' '}
+                  <span className="visually-hidden">{label}</span>
+                </button>
+              )}
             </span>
           )}
         </span>
@@ -617,6 +619,7 @@ export function List({ list, editor, errors }: { list: ListSpec; editor: Editor;
             {list.fields.map((f) => (
               <Field key={f.path} spec={f} path={[...path, i, ...f.path.split('.')]} editor={editor} errors={errors} entry={entry} fresh={fresh} />
             ))}
+            {list.entryNote?.when(entry) && <p className="detail cfg-note">{t(list.entryNote.text)}</p>}
           </ListEntry>
         )
       })}

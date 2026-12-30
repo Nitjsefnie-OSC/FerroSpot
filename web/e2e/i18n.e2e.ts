@@ -7,7 +7,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
 import { BUDGETS } from './budgets.ts'
 import { emulatePhone, openRoute, readTimings, recordTimings, report, waitForCalls } from './lib/browser.ts'
-import { longestTask, onCi, retryNote, sampleWithRetry, timeBudgets, timeMisses, type LoadSample } from './lib/metrics.ts'
+import { longestTask, onCi, paintedLcp, retryNote, sampleWithRetry, timeBudgets, timeMisses, type LoadSample } from './lib/metrics.ts'
 import { ROUTES } from './routes.ts'
 import { TARGETS } from './targets.ts'
 
@@ -130,7 +130,7 @@ test('a picked translation costs the first load nothing measurable', async ({ br
       await expect(page.locator('html')).toHaveAttribute('lang', new RegExp(`^${first!.code}`))
       await page.waitForTimeout(2_000)
       const t = await readTimings(page)
-      return { lcp: t.lcp, tti: 0, longest: longestTask(t.longTasks), total: 0 }
+      return { lcp: paintedLcp(t.lcp, `${ROUTES[0]!.name} in ${first!.code}`), tti: 0, longest: longestTask(t.longTasks), total: 0 }
     } finally {
       await context.close()
     }

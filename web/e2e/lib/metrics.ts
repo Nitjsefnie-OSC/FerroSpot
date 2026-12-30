@@ -94,6 +94,16 @@ export interface LoadSample {
   total: number
 }
 
+/** The LCP one load recorded, or an error naming `where` when it recorded
+ * none (#571). `recordTimings` leaves out the status bar's entries, but the
+ * browser emits an entry only for a paint larger than every one before it,
+ * the status bar's included: on a page whose largest paint is the status bar
+ * no other entry comes, and an LCP of 0 would pass any budget. */
+export function paintedLcp(lcp: number, where: string): number {
+  if (!(lcp > 0)) throw new Error(`${where}: no largest contentful paint outside the status bar was recorded`)
+  return lcp
+}
+
 /** Loads per route; the timing budgets apply to their median (#253), so one
  * slow runner sample doesn't fail a PR. */
 export const LOAD_SAMPLES = 3

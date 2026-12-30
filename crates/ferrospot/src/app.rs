@@ -523,7 +523,8 @@ async fn require_toml_content_type(req: Request, next: Next) -> Response {
 ///
 /// `under_voltage` (#443, as in the stream's `health`): to the same callers
 /// and to a signed-in user, whose System health card falls back to this
-/// answer while the live stream is down.
+/// answer while the live stream is down. `clock_synced` (#442) goes to the
+/// same callers.
 async fn health(
     AxState(state): AxState<Arc<State>>,
     client: crate::auth::http::Client,
@@ -561,10 +562,15 @@ async fn health(
             answer["modem_open"] = json!(snapshot.modem_open);
         }
     }
-    if let Some(p) = state.feed.hub().power().wire()
-        && shown
-    {
-        answer["under_voltage"] = json!(p);
+    let power = state.feed.hub().power().wire();
+    let clock = state.feed.hub().clock().wire();
+    if (power.is_some() || clock.is_some()) && shown {
+        if let Some(p) = power {
+            answer["under_voltage"] = json!(p);
+        }
+        if let Some(synced) = clock {
+            answer["clock_synced"] = json!(synced);
+        }
     }
     // A configured default layout that isn't used (#426 part B6b): System
     // health's warning row; the path for a signed-in session only.
