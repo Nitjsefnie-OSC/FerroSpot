@@ -210,7 +210,10 @@ read in the notes, and puts anything an existing install must act on in
    wrong group, write *Action needed* in full sentences (each MINOR with its
    upgrade note and config migration), and cut what no operator needs. Then
    publish it. From then on GitHub shows it as the latest release, and the
-   About page's update check offers it.
+   About page's update check offers it. A fix on an older line (one that
+   didn't get `:latest`) is created with `--latest=false`; untick *Set as
+   latest release* when you publish it, so the latest release doesn't move
+   backwards.
 7. In the next PR to `main`, raise `Cargo.toml` and `web/package.json` to the
    next version (the next PATCH or MINOR), so `main` builds read
    `X.Y.(Z+1)-dev.N` rather than a pre-release of what was just released,
@@ -219,9 +222,13 @@ read in the notes, and puts anything an existing install must act on in
    .body`), above the earlier entries.
 
 If the workflow fails on a tag, fix the cause on `main` and tag the next
-candidate; a `v*` tag is never moved or deleted (the tag ruleset refuses
-it). Not tried yet: no tag has been pushed, so the publish and release jobs
-on a tag have only run as far as the dry run and the scripts' tests.
+candidate; a `v*` tag is never moved or deleted. That holds for everyone;
+the *Protect version tags* ruleset enforces it for everyone except the admin
+role, which can bypass it, so an admin keeps to it by hand. Not tried yet:
+no tag has been pushed, so the publish and release jobs on a tag have only
+run as far as the dry run and the scripts' tests. On any other run the dry
+run is information only: if it fails, the job warns and `main` still
+publishes (`scripts/release-step.sh`).
 
 ## Quality gates (before every push)
 

@@ -3,6 +3,7 @@
 # rootfs/usr/local/lib/ferrospot/, the mosquitto s6 run script,
 # scripts/upstream-refs.sh, scripts/gha-cache-prune.sh (stub gh),
 # scripts/ci-changes.sh, scripts/ci-ok.sh, scripts/ux-shard.sh (stub lister) and
+# scripts/release-step.sh (stub node, #420),
 # scripts/screenshots.sh (its argument checks and container-engine handling,
 # with stub docker and podman) and scripts/captured.sh (#816; it also checks
 # this repo's own img/screenshots/captured/ entries), the auto-update
@@ -2183,6 +2184,84 @@ expect "no captured/ folder exits 1" status_is 1
 begin "captured: this repo's entries pass --check"
 run sh "$root/scripts/captured.sh" --check
 expect "exits 0" status_is 0
+
+# --- scripts/release-step.sh (#420) -----------------------------------------
+# The image workflow's release steps, with a stub node standing in for
+# scripts/release.mjs (which has its own tests in release.test.mjs).
+
+rel() {
+	export GITHUB_OUTPUT="$sb/output" GITHUB_STEP_SUMMARY="$sb/summary"
+	export IMAGE=ghcr.io/o/r GITHUB_REPOSITORY=o/r
+	: >"$GITHUB_OUTPUT"
+	: >"$GITHUB_STEP_SUMMARY"
+}
+# relnode <exit>: a stub node that prints what it was asked, then exits <exit>.
+relnode() {
+	stub node 'case $2 in
+tags) printf "%s\n" "ghcr.io/o/r:0.1.0" "ghcr.io/o/r:0.1" "ghcr.io/o/r:latest" ;;
+dry-run) echo "## Dry run of $*" ;;
+esac
+exit '"$1"
+}
+
+begin "release-step: a tag prints and outputs its image tags"
+rel
+relnode 0
+GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.0 run sh "$root/scripts/release-step.sh" prepare
+expect "exits 0" status_is 0
+expect "prints the tags" has "$out" "ghcr.io/o/r:0.1"
+expect "outputs them on one line" has "$GITHUB_OUTPUT" "tags=ghcr.io/o/r:0.1.0 ghcr.io/o/r:0.1 ghcr.io/o/r:latest "
+expect "writes no summary" [ ! -s "$GITHUB_STEP_SUMMARY" ]
+
+begin "release-step: a tag fails when release.mjs fails"
+rel
+relnode 1
+GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.0 run sh "$root/scripts/release-step.sh" prepare
+expect "exits 1" status_is 1
+expect "outputs no tags" lacks "$GITHUB_OUTPUT" "tags="
+
+begin "release-step: a branch writes the dry run to the summary"
+rel
+relnode 0
+GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main run sh "$root/scripts/release-step.sh" prepare
+expect "exits 0" status_is 0
+expect "summary has the dry run" has "$GITHUB_STEP_SUMMARY" "## Dry run of"
+expect "no warning" lacks "$out" "::warning::"
+expect "outputs no tags" lacks "$GITHUB_OUTPUT" "tags="
+
+begin "release-step: a failing dry run on a branch only warns"
+rel
+relnode 3
+GITHUB_REF_TYPE=branch GITHUB_REF_NAME=main run sh "$root/scripts/release-step.sh" prepare
+expect "exits 0" status_is 0
+expect "warns with the exit status" has "$out" "::warning::The release dry run failed (exit 3)"
+expect "keeps the partial dry run" has "$GITHUB_STEP_SUMMARY" "## Dry run of"
+expect "says so in the summary" has "$GITHUB_STEP_SUMMARY" "**Release dry run failed** (exit 3)"
+
+begin "release-step: latest-flag"
+run sh "$root/scripts/release-step.sh" latest-flag "ghcr.io/o/r:0.1.0 ghcr.io/o/r:0.1 ghcr.io/o/r:latest "
+expect "with :latest exits 0" status_is 0
+expect "with :latest is true" has "$out" "--latest=true"
+run sh "$root/scripts/release-step.sh" latest-flag "ghcr.io/o/r:0.1.1 ghcr.io/o/r:0.1 "
+expect "an older line is false" has "$out" "--latest=false"
+run sh "$root/scripts/release-step.sh" latest-flag "ghcr.io/o/r:0.2.0-rc.1"
+expect "a candidate is false" has "$out" "--latest=false"
+run sh "$root/scripts/release-step.sh" latest-flag "ghcr.io/o/r:latest-ish "
+expect "only an exact :latest counts" has "$out" "--latest=false"
+
+begin "release-step: usage"
+run sh "$root/scripts/release-step.sh"
+expect "no command exits 2" status_is 2
+expect "prints usage" has "$out" "usage:"
+run sh "$root/scripts/release-step.sh" latest-flag
+expect "latest-flag without tags exits 2" status_is 2
+run sh "$root/scripts/release-step.sh" prepare extra
+expect "prepare with an argument exits 2" status_is 2
+unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY IMAGE GITHUB_REPOSITORY
+
+begin "release-step: image.yml runs it"
+expect "prepare step" has "$root/.github/workflows/image.yml" "run: scripts/release-step.sh prepare"
+expect "release job's latest flag" has "$root/.github/workflows/image.yml" 'latest=$(scripts/release-step.sh latest-flag "$RELEASE_TAGS")'
 
 # --- docs/decisions/ (#814) -------------------------------------------------
 # The Lint job runs this file on every pull request, docs-only ones included,
