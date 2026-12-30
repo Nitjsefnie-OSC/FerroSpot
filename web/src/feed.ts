@@ -108,6 +108,9 @@ export interface M17GatewayLink {
   /** Reflector module, `A`–`Z`. */
   module?: string
   since: string
+  /** On a refused link (`failed`, reason `rejected`, #847): the link that
+   * was up before it, which m17-gateway dropped to try this one. */
+  previous?: { reflector: string; module: string }
 }
 
 /** One of `DStarGateway`'s links (decision 79), from its remote control. */

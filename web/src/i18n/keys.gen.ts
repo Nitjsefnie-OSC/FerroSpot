@@ -184,6 +184,8 @@ export interface Messages {
   'dashboard.m17.linking': { reflector: string | number }
   'dashboard.m17.noReport': Record<never, never>
   'dashboard.m17.noReportDetail': Record<never, never>
+  'dashboard.m17.refused': Record<never, never>
+  'dashboard.m17.refusedDetail': { target: string | number; was: string | number }
   'dashboard.m17.relinking': { reflector: string | number }
   'dashboard.m17.relinkingDetail': Record<never, never>
   'dashboard.m17.unknown': Record<never, never>
@@ -524,6 +526,7 @@ export interface Messages {
   'links.m17.notKept': Record<never, never>
   'links.m17.notListed': { reflector: string | number }
   'links.m17.placeholder': Record<never, never>
+  'links.m17.relinkTo': { target: string | number }
   'links.m17.restartFailed': { system: string | number }
   'links.m17.restarts': Record<never, never>
   'links.m17.results': Record<never, never>
@@ -537,6 +540,8 @@ export interface Messages {
   'links.m17.unlinkedNow': Record<never, never>
   'links.m17.unlinking': Record<never, never>
   'links.m17.waitingCall': Record<never, never>
+  'links.m17.whyRefused': Record<never, never>
+  'links.m17.whyRefusedBody': Record<never, never>
   'links.m17.yours': { name: string | number }
   'links.m17.yoursAt': { name: string | number; address: string | number }
   'links.noChange': { logs: string | number }
