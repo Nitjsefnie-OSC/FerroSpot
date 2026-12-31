@@ -104,6 +104,37 @@ fn same_but_renamed(before: &str, after: &str, renames: &[Rename]) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    /// The round-trip check refuses texts that don't read as the original
+    /// with exactly those keys renamed.
+    #[test]
+    fn the_round_trip_check_refuses_anything_else() {
+        let ysf = RENAMED[0];
+        let before = "[ysf]\nstartup = \"A\"\n";
+        assert!(same_but_renamed(
+            before,
+            "[ysf]\ndefault_link = \"A\"\n",
+            &[ysf]
+        ));
+        // Either text not TOML.
+        assert!(!same_but_renamed("[ysf", "[ysf]\n", &[ysf]));
+        assert!(!same_but_renamed(before, "[ysf", &[ysf]));
+        // The table isn't there, or isn't a table.
+        assert!(!same_but_renamed("ysf = 1\n", "ysf = 1\n", &[ysf]));
+        assert!(!same_but_renamed("[dstar]\n", "[dstar]\n", &[ysf]));
+        // The old key isn't in it.
+        assert!(!same_but_renamed(
+            "[ysf]\n",
+            "[ysf]\ndefault_link = \"A\"\n",
+            &[ysf]
+        ));
+        // The value changed on the way.
+        assert!(!same_but_renamed(
+            before,
+            "[ysf]\ndefault_link = \"B\"\n",
+            &[ysf]
+        ));
+    }
     use super::*;
 
     const EXAMPLE: &str = include_str!("../../../examples/ferrospot.toml");

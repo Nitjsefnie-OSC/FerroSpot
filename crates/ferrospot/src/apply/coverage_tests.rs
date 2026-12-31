@@ -348,6 +348,7 @@ fn reconcile_renames_old_keys_in_the_stored_config() {
 /// text, and keeps its old keys for the next start to rename.
 #[test]
 fn reconcile_renders_renamed_keys_when_the_config_cannot_be_written() {
+    crate::app::security_tests::capture_logs();
     let t = TempLayout::new("rename-keys-ro");
     std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
     std::fs::write(&t.paths.config, with_old_keys()).unwrap();
@@ -369,6 +370,12 @@ fn reconcile_renders_renamed_keys_when_the_config_cannot_be_written() {
         std::fs::read_to_string(&t.paths.config).unwrap(),
         with_old_keys()
     );
+    // The error names the keys and why, never the values.
+    let logs = crate::app::security_tests::take_logs();
+    assert!(logs.contains("renamed for this start only"), "{logs}");
+    assert!(logs.contains("ysf.startup → ysf.default_link"), "{logs}");
+    assert!(logs.contains("injected"), "{logs}");
+    assert!(!logs.contains("FCS00120"), "{logs}");
 }
 
 #[test]
