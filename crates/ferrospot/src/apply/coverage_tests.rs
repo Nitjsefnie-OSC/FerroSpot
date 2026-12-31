@@ -133,7 +133,7 @@ fn reconcile_write_failure_restarts_nothing() {
     apply(EXAMPLE, &t.paths, &Recorder::default()).unwrap();
     let edited = EXAMPLE.replace(
         "[ysf]\nenabled = true\n",
-        "[ysf]\nenabled = true\nstartup = \"FCS00120\"\n",
+        "[ysf]\nenabled = true\ndefault_link = \"FCS00120\"\n",
     );
     std::fs::write(&t.paths.config, edited).unwrap();
     let dir = &t.paths.rendered_dir;
@@ -155,7 +155,7 @@ fn reconcile_write_failure_restarts_nothing() {
     assert!(services.restarted.lock().unwrap().is_empty());
 }
 
-// --- ysf.startup against YSFHosts.json (#192) -----------------------------
+// --- ysf.default_link against YSFHosts.json (#192) ------------------------
 
 pub(crate) const HOSTS: &str = r#"{"reflectors":[
     {"designator":"32453","country":"US","name":"KCWide","use_xx_prefix":false}
@@ -164,8 +164,8 @@ pub(crate) const HOSTS: &str = r#"{"reflectors":[
 /// The example config with YSF linking to `startup` at start.
 pub(crate) fn with_startup(startup: &str) -> String {
     EXAMPLE.replace(
-        "# startup = \"US-KCWide\"",
-        &format!("startup = \"{startup}\""),
+        "# default_link = \"US-KCWide\"",
+        &format!("default_link = \"{startup}\""),
     )
 }
 
@@ -182,7 +182,7 @@ fn an_unknown_ysf_startup_is_refused_with_a_suggestion() {
     match apply(&with_startup("KCWide"), &t.paths, &Recorder::default()) {
         Err(ApplyError::Invalid(errors)) => {
             assert_eq!(errors.len(), 1);
-            assert_eq!(errors[0].path, "ysf.startup");
+            assert_eq!(errors[0].path, "ysf.default_link");
             assert!(
                 errors[0].message.ends_with("Did you mean US-KCWide?"),
                 "{errors:?}"
@@ -204,7 +204,7 @@ fn without_a_host_file_the_startup_is_applied_unchecked() {
     let w = warnings(&config, check);
     assert_eq!(
         w.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(),
-        ["ysf.startup"]
+        ["ysf.default_link"]
     );
 }
 
@@ -304,6 +304,71 @@ fn reconcile_renders_a_stored_unknown_startup() {
     assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
     let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
     assert!(ini.contains("\nStartup=KCWide\n"), "{ini}");
+}
+
+/// The stored config with YSF's and D-Star's default link under their old
+/// name, `startup` (#841).
+fn with_old_keys() -> String {
+    EXAMPLE.replace(
+        "# default_link = \"FCS00120\"",
+        "startup = \"FCS00120\" # the club's room",
+    ) + "\n[dstar]\nenabled = false\n# kept\nstartup = \"XRF757 C\"\n"
+}
+
+/// An image update renames the old keys in the stored config once, in place
+/// with its comments, and renders it as before (NFR-12).
+#[test]
+fn reconcile_renames_old_keys_in_the_stored_config() {
+    let t = TempLayout::new("rename-keys");
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&t.paths.config, with_old_keys()).unwrap();
+    assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
+    let saved = std::fs::read_to_string(&t.paths.config).unwrap();
+    assert_eq!(
+        saved,
+        with_old_keys()
+            .replace("startup = \"FCS", "default_link = \"FCS")
+            .replace("startup = \"XRF", "default_link = \"XRF")
+    );
+    let mode = std::fs::metadata(&t.paths.config)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
+    assert!(ini.contains("\nStartup=FCS00120\n"), "{ini}");
+    // Every reader of the file loads it now.
+    assert!(station_config(&t.paths).is_some());
+    // Done once: the next start leaves the file alone.
+    reconcile(&t.paths, &Recorder::default()).unwrap();
+    assert_eq!(std::fs::read_to_string(&t.paths.config).unwrap(), saved);
+}
+
+/// A config file that can't be written still renders, from the renamed
+/// text, and keeps its old keys for the next start to rename.
+#[test]
+fn reconcile_renders_renamed_keys_when_the_config_cannot_be_written() {
+    let t = TempLayout::new("rename-keys-ro");
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&t.paths.config, with_old_keys()).unwrap();
+    let config = t.paths.config.clone();
+    let write = |path: &Path, contents: &[u8]| {
+        if path == config {
+            return Err(io_err("writing", path, &std::io::Error::other("injected")));
+        }
+        write_atomic(path, contents)
+    };
+    assert!(
+        reconcile_with(&t.paths, &Recorder::default(), write, remove_managed)
+            .unwrap()
+            .is_some()
+    );
+    let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
+    assert!(ini.contains("\nStartup=FCS00120\n"), "{ini}");
+    assert_eq!(
+        std::fs::read_to_string(&t.paths.config).unwrap(),
+        with_old_keys()
+    );
 }
 
 #[test]

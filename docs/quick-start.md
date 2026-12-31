@@ -265,7 +265,7 @@ pass_all_pc = [1, 2]
 
 [ysf]
 enabled = true
-startup = "US-KCWide"       # <country>-<name> from YSFHosts.json, or an FCS room "FCS00290"
+default_link = "US-KCWide"  # <country>-<name> from YSFHosts.json, or an FCS room "FCS00290"
 ```
 
 - **Frequencies:** `tx_frequency_hz` is what the hotspot transmits (your
@@ -563,7 +563,7 @@ What a working hotspot looks like on the dashboard
       hotspot restarts (or, if set in Settings → Modes, until a quiet
       spell): the line under the link, such as *Returns to US-KCWide on
       restart*, says where it goes back to. **Keep after restart** there
-      makes the current link the one the hotspot starts on (`[ysf] startup`,
+      makes the current link the one the hotspot starts on (`[ysf] default_link`,
       its default link), after showing what changes and what restarts.
 - [ ] **Services card:** every service running; YSFGateway may show
       *Waiting for network* for a moment after boot (troubleshooting below).

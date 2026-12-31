@@ -90,7 +90,7 @@ pub struct Paths {
     pub embedded_mqtt_port: u16,
     /// Refuse to render unless `rendered_dir` is in memory (decision 16).
     pub require_memory: bool,
-    /// Host files (`YSFHosts.json`) that `ysf.startup` is checked against.
+    /// Host files (`YSFHosts.json`) that `ysf.default_link` is checked against.
     pub hostfiles_dir: PathBuf,
     /// Dashboard layouts (#296, `crate::layout`).
     pub layouts_dir: PathBuf,
@@ -890,7 +890,7 @@ pub fn ysf_hosts(path: &Path) -> Option<Arc<YsfHosts>> {
     parsed
 }
 
-/// `ysf.startup` checked against the host files in `paths` and the config's
+/// `ysf.default_link` checked against the host files in `paths` and the config's
 /// own YSF reflectors (#740), as YSFGateway will read them.
 pub fn check_ysf_startup(config: &Config, paths: &Paths) -> hosts::StartupCheck {
     let downloaded = paths.hostfiles_dir.join(hosts::YSF_HOSTS_FILE);
@@ -899,7 +899,7 @@ pub fn check_ysf_startup(config: &Config, paths: &Paths) -> hosts::StartupCheck 
 }
 
 /// The links a config starts with, checked against the host files in
-/// `paths`: `ysf.startup` ([`check_ysf_startup`]) and `[m17] reflector`
+/// `paths`: `ysf.default_link` ([`check_ysf_startup`]) and `[m17] reflector`
 /// (#742, [`m17::check_reflector`]), the latter against your own reflectors
 /// (`[hostfiles.own] m17`, #740) as well as `M17Hosts.txt`, as m17-gateway
 /// reads them. They never both apply: the SX1255 radio that runs M17 can't
@@ -1085,12 +1085,36 @@ fn switched_off_note(name: &str) -> String {
     format!("DMR network {name:?} has no password; rendered switched off until one is set")
 }
 
+/// `text`, the config file at `path`, with the keys renamed since an
+/// earlier release renamed in the file too (#841, NFR-12): once, in place,
+/// keeping its comments ([`ferrospot_config::migrate`]). A file that can't
+/// be written is logged and rendered from the renamed text all the same.
+fn with_keys_renamed<W>(path: &Path, text: String, write_fn: &mut W) -> String
+where
+    W: FnMut(&Path, &[u8]) -> Result<(), ApplyError>,
+{
+    let Some((migrated, renames)) = ferrospot_config::migrate::migrate(&text) else {
+        return text;
+    };
+    // Key names only: the values may be private.
+    let keys: Vec<String> = renames.iter().map(ToString::to_string).collect();
+    match write_fn(path, migrated.as_bytes()) {
+        Ok(()) => tracing::info!(?keys, "renamed old keys in the config file"),
+        Err(e) => tracing::error!(
+            ?keys,
+            error = %e,
+            "old keys in the config file renamed for this start only"
+        ),
+    }
+    migrated
+}
+
 /// [`reconcile`] with the file operations passed in, so tests can make a
 /// write fail: the rendered directory is always made writable first.
 fn reconcile_with<W, R>(
     paths: &Paths,
     services: &dyn Services,
-    write_fn: W,
+    mut write_fn: W,
     remove_fn: R,
 ) -> Result<Option<Report>, ApplyError>
 where
@@ -1102,6 +1126,7 @@ where
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_err("reading", &paths.config, &e)),
     };
+    let text = with_keys_renamed(&paths.config, text, &mut write_fn);
     // An enabled DMR network without a password is rendered switched off
     // (#457, decision 91): DMRGateway would abort on it, and the other modes
     // keep working after an image update (NFR-12). The config status still
@@ -1299,7 +1324,7 @@ pub(crate) mod tests {
         apply(EXAMPLE, &t.paths, &Recorder::default()).unwrap();
         let changed = EXAMPLE.replace(
             "[ysf]\nenabled = true\n",
-            "[ysf]\nenabled = true\nstartup = \"FCS00120\"\n",
+            "[ysf]\nenabled = true\ndefault_link = \"FCS00120\"\n",
         );
         assert_ne!(changed, EXAMPLE);
         let svc = Recorder::default();
@@ -1803,7 +1828,7 @@ pub(crate) mod tests {
             .replace("[dmr]\nenabled = true\n", "[dmr]\nenabled = false\n")
             .replace(
                 "[ysf]\nenabled = true\n",
-                "[ysf]\nenabled = true\nstartup = \"FCS00120\"\n",
+                "[ysf]\nenabled = true\ndefault_link = \"FCS00120\"\n",
             );
         let svc_after_remove = Recorder::default();
         let res_after_remove = apply_with(

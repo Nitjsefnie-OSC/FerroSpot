@@ -1,7 +1,7 @@
 // The YSF startup picker's list (#353): what `GET /api/v1/hostfiles/ysf-reflectors`
 // serves, already parsed by the hotspot (`app/reflectors.rs`), and the pure
 // matching the picker does on it. Each entry's `value` is exactly what
-// `ysf.startup` stores: a reflector's `<country>-<name>` (YSFGateway links
+// `ysf.default_link` stores: a reflector's `<country>-<name>` (YSFGateway links
 // at start by that name only, #192) or an FCS room such as `FCS00290`.
 import { getJson } from '../../api.ts'
 import { regionFromName, type Target } from '../../links/targets.ts'
@@ -12,7 +12,7 @@ export type Group = 'ysf' | 'fcs'
 
 export interface Entry extends Target {
   group: Group
-  /** What `ysf.startup` stores. */
+  /** What `ysf.default_link` stores. */
   value: string
   /** The reflector's 5-digit ID; the room's server for FCS (`FCS002`). */
   id: string

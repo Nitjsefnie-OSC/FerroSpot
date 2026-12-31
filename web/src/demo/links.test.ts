@@ -72,7 +72,7 @@ describe('demo link control', () => {
 
   it('says where YSF returns, from the saved config (#610)', async () => {
     expect(await returns()).toEqual({ startup: 'DEMO-REFLECTOR', found: true, quiet: { minutes: 15, to: 'startup' }, fixed: false })
-    setDemoConfig('[ysf]\nenabled = true\nstartup = "US-KCWide"\n')
+    setDemoConfig('[ysf]\nenabled = true\ndefault_link = "US-KCWide"\n')
     expect(await returns()).toEqual({ startup: 'US-KCWide', found: true, quiet: { minutes: 10, to: 'unlink' }, fixed: false })
     setDemoConfig('[ysf]\nenabled = true\ninactivity_timeout_min = 0\nrevert = true\n')
     expect(await returns()).toEqual({ startup: null, found: null, quiet: null, fixed: false })
@@ -83,7 +83,7 @@ describe('demo link control', () => {
   it('previews a keep at once and saves it a moment later', async () => {
     vi.useFakeTimers()
     const preview = await (await keep({ action: 'keep', target: '00001', preview: true }))!.json()
-    expect(preview).toMatchObject({ valid: true, restarts: ['ysfgateway'], changes: [{ path: 'ysf.startup', old: 'DEMO-REFLECTOR', new: 'US-America Link' }] })
+    expect(preview).toMatchObject({ valid: true, restarts: ['ysfgateway'], changes: [{ path: 'ysf.default_link', old: 'DEMO-REFLECTOR', new: 'US-America Link' }] })
     expect((await returns()).startup).toBe('DEMO-REFLECTOR')
     const saving = keep({ action: 'keep', target: 'us-america link' })
     await vi.advanceTimersByTimeAsync(DEMO_LINK_DELAY_MS - 1)
@@ -116,7 +116,7 @@ describe('demo link control', () => {
     expect(await dstarReturns()).toEqual({ startup: 'XRF757 C', found: null, quiet: { minutes: 15, to: 'startup' }, fixed: false })
     const dstar = (body: unknown) => keep(body, '/api/v1/links/dstar')
     const preview = await (await dstar({ action: 'keep', target: 'xrf012a', preview: true }))!.json()
-    expect(preview).toMatchObject({ valid: true, restarts: ['dstargateway'], changes: [{ path: 'dstar.startup', old: 'XRF757 C', new: 'XRF012 A' }] })
+    expect(preview).toMatchObject({ valid: true, restarts: ['dstargateway'], changes: [{ path: 'dstar.default_link', old: 'XRF757 C', new: 'XRF012 A' }] })
     expect((await dstar({ action: 'keep', target: 'REF001 C', preview: true }))!.status).toBe(422)
     const saving = dstar({ action: 'keep', target: 'XRF012 A' })
     await vi.advanceTimersByTimeAsync(DEMO_LINK_DELAY_MS - 1)

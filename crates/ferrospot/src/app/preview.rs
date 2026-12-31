@@ -306,7 +306,7 @@ mod tests {
         let (status, body) = call(s.app(), preview_req(text)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         let v = json(&body);
-        assert_eq!(v["errors"][0]["path"], "ysf.startup");
+        assert_eq!(v["errors"][0]["path"], "ysf.default_link");
         assert!(v["errors"][0]["line"].is_number());
         let message = v["errors"][0]["message"].as_str().unwrap();
         assert!(message.ends_with("Did you mean US-KCWide?"), "{message}");

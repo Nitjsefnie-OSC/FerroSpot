@@ -31,7 +31,7 @@ fn wpsd_file_maps_to_the_expected_settings() {
         &report.to_string(),
     );
     assert!(ysf.enabled);
-    assert_eq!(ysf.startup.as_deref(), Some("US-KCWide"));
+    assert_eq!(ysf.default_link.as_deref(), Some("US-KCWide"));
     assert_eq!(
         (ysf.suffix.as_str(), ysf.options.as_deref()),
         ("ND", Some("20;21;"))
@@ -53,15 +53,15 @@ fn wpsd_file_maps_to_the_expected_settings() {
 #[test]
 fn startup_is_read_from_network_first() {
     let (ysf, report) = run("[YSF Network]\nStartup=FCS00290\nEnable=1\n");
-    assert_eq!(ysf.startup.as_deref(), Some("FCS00290"));
+    assert_eq!(ysf.default_link.as_deref(), Some("FCS00290"));
     assert!(
         report
             .to_string()
-            .contains("[YSF Network] Startup: mapped to ysf.startup\n")
+            .contains("[YSF Network] Startup: mapped to ysf.default_link\n")
     );
 
     let (ysf, report) = run("[YSF Network]\nStartup=US-Old\n[Network]\nStartup=US-New\n");
-    assert_eq!(ysf.startup.as_deref(), Some("US-New"));
+    assert_eq!(ysf.default_link.as_deref(), Some("US-New"));
     assert!(
         report
             .to_string()
@@ -69,7 +69,7 @@ fn startup_is_read_from_network_first() {
     );
     // An empty Startup links nothing at start.
     let (ysf, _) = run("[Network]\nStartup=\n");
-    assert_eq!(ysf.startup, None);
+    assert_eq!(ysf.default_link, None);
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn unreadable_or_missing_values_get_the_default() {
     // `Revert=2` is off, as YSFGateway reads it.
     assert!(shown.contains("Revert: mapped to ysf.revert\n"));
     assert!(
-        shown.contains("default used: ysf.startup, ysf.options, "),
+        shown.contains("default used: ysf.default_link, ysf.options, "),
         "{shown}"
     );
     // NFR-4: an Options value the reader marks secret is never shown.

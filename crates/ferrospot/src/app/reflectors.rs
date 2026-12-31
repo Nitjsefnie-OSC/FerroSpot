@@ -2,7 +2,7 @@
 //! Networks picks the YSF startup reflector from, parsed here so the browser
 //! (a phone, NFR-1) never reads the host files itself.
 //!
-//! Each entry is what `ysf.startup` stores, as `YSFGateway` matches it at
+//! Each entry is what `ysf.default_link` stores, as `YSFGateway` matches it at
 //! start (`CYSFGateway::startupLinking`): a reflector's `<country>-<name>`
 //! from `YSFHosts.json` (`ferrospot_config::hosts`, #192), or an FCS room
 //! (`FCS00290`) from the `FCSRooms.txt` the image ships (decision 55).

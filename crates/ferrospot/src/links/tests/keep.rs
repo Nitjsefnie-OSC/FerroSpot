@@ -26,14 +26,14 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
         // The example: no startup, the default 10 minutes.
         ("", Value::Null, Value::Null, quiet(10, "unlink")),
         (
-            "startup = \"US-KCWide\"\ninactivity_timeout_min = 15\nrevert = true\n",
+            "default_link = \"US-KCWide\"\ninactivity_timeout_min = 15\nrevert = true\n",
             json!("US-KCWide"),
             json!(true),
             quiet(15, "startup"),
         ),
         // Without `revert` the quiet spell unlinks, also from the startup.
         (
-            "startup = \"us-kcwide\"\n",
+            "default_link = \"us-kcwide\"\n",
             json!("us-kcwide"),
             json!(true),
             quiet(10, "unlink"),
@@ -46,14 +46,14 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
             quiet(10, "unlink"),
         ),
         (
-            "startup = \"US-Gone\"\ninactivity_timeout_min = 0\n",
+            "default_link = \"US-Gone\"\ninactivity_timeout_min = 0\n",
             json!("US-Gone"),
             json!(false),
             Value::Null,
         ),
         // An FCS room isn't looked up.
         (
-            "startup = \"FCS00290\"\ninactivity_timeout_min = 0\nrevert = true\n",
+            "default_link = \"FCS00290\"\ninactivity_timeout_min = 0\nrevert = true\n",
             json!("FCS00290"),
             Value::Null,
             Value::Null,
@@ -78,7 +78,7 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
     // Without the host file the startup can't be checked.
     std::fs::write(
         &bed.t.paths.config,
-        with_ysf("[ysf]\nenabled = true\nstartup = \"US-KCWide\"\n"),
+        with_ysf("[ysf]\nenabled = true\ndefault_link = \"US-KCWide\"\n"),
     )
     .unwrap();
     std::fs::remove_file(bed.t.paths.hostfiles_dir.join("YSFHosts.json")).unwrap();
@@ -89,7 +89,7 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
     let cases = [
         ("", Value::Null, Value::Null, false),
         (
-            "startup = \"XRF757 C\"\nreconnect = \"30\"\n",
+            "default_link = \"XRF757 C\"\nreconnect = \"30\"\n",
             json!("XRF757 C"),
             quiet(30, "startup"),
             false,
@@ -101,7 +101,7 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
             false,
         ),
         (
-            "startup = \"DCS001 C\"\nreconnect = \"fixed\"\n",
+            "default_link = \"DCS001 C\"\nreconnect = \"fixed\"\n",
             json!("DCS001 C"),
             Value::Null,
             true,
@@ -120,7 +120,7 @@ async fn ysf_and_dstar_say_where_the_link_returns() {
 
 #[tokio::test]
 async fn ysf_keep_changes_only_the_startup_through_the_config_apply() {
-    let start = with_ysf("[ysf]\nenabled = true\nstartup = \"US-KCWide\"\nrevert = true\n");
+    let start = with_ysf("[ysf]\nenabled = true\ndefault_link = \"US-KCWide\"\nrevert = true\n");
     let bed = Bed::new("links-keep-ysf", &start).await;
     let before = on_disk(&bed);
     let list = bed.list().await;
@@ -138,7 +138,10 @@ async fn ysf_keep_changes_only_the_startup_through_the_config_apply() {
     assert!(!body["restarts"].as_array().unwrap().is_empty(), "{body}");
     let changes = body["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1, "{body}");
-    assert!(changes[0].to_string().contains("ysf.startup"), "{body}");
+    assert!(
+        changes[0].to_string().contains("ysf.default_link"),
+        "{body}"
+    );
     assert_eq!(on_disk(&bed), before);
 
     // The feed isn't connected: a command would answer 503, so nothing is
@@ -155,7 +158,7 @@ async fn ysf_keep_changes_only_the_startup_through_the_config_apply() {
         assert_eq!(status, StatusCode::OK, "{target}: {body}");
         assert_eq!(body["applied"], true);
         let mut want = before.clone();
-        want.ysf.startup = Some(startup.into());
+        want.ysf.default_link = Some(startup.into());
         assert_eq!(on_disk(&bed), want, "{target}");
         let ini = std::fs::read_to_string(bed.t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
         assert!(ini.contains(&format!("Startup={startup}\n")), "{ini}");
@@ -274,7 +277,7 @@ async fn dstar_keep_sets_the_startup_reflector_without_the_remote_control() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["applied"], true);
     let mut want = before.clone();
-    want.dstar.startup = Some("XRF757 C".into());
+    want.dstar.default_link = Some("XRF757 C".into());
     assert_eq!(on_disk(&bed), want);
     assert_eq!(
         provider(&bed.list().await, "dstar")["returns"],

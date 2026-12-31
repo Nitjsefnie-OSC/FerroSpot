@@ -76,7 +76,7 @@ describe('the demo config API', () => {
     const doc = parseToml(
       DEMO_CONFIG.replace('demo-password', 'other')
         .replace('color_code = 1', 'color_code = 2')
-        .replace('startup = "DEMO-REFLECTOR"', '')
+        .replace('default_link = "DEMO-REFLECTOR"', '')
         .replace('[ysf]', '[mqtt]\nmode = "embedded"\n\n[hostfiles.dmr_ids]\nenabled = false\n\n[ysf]'),
     )
     const p = demoPreview(doc, busyAt())
@@ -85,7 +85,7 @@ describe('the demo config API', () => {
       { path: 'dmr.networks[0].password', kind: 'changed', old: null, new: null, secret: true },
       { path: 'hostfiles.dmr_ids.enabled', kind: 'added', old: null, new: false, secret: false },
       { path: 'mqtt.mode', kind: 'added', old: null, new: 'embedded', secret: false },
-      { path: 'ysf.startup', kind: 'removed', old: 'DEMO-REFLECTOR', new: null, secret: false },
+      { path: 'ysf.default_link', kind: 'removed', old: 'DEMO-REFLECTOR', new: null, secret: false },
     ])
     expect(p.restarts).toEqual(['mosquitto', 'mmdvm-host', 'dmrgateway', 'ysfgateway'])
     expect(p.busy).toContain('DMR')

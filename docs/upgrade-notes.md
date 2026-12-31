@@ -6,6 +6,23 @@ the hotspot behaves for an existing install. Each note says who is
 affected, what changes and how to keep the old behaviour. The newest note
 is first.
 
+## v1: `startup` is now `default_link` (#841)
+
+**Who is affected:** installs whose config sets `[ysf] startup` or
+`[dstar] startup`, and scripts that write those keys.
+
+**What changes:** the setting is called `default_link` now. The hotspot
+renames it in `/config/ferrospot.toml` the first time it starts after
+the update, keeping its value and your comments, and it still links to
+the same reflector. A config sent with the old name (a script, or a
+Settings page opened before the update) is renamed the same way when it's
+saved. Write `default_link` in new edits: a hand edit with the old name
+is renamed at the next start.
+
+**Going back to an older image:** an image from before the update
+doesn't know `default_link` and refuses the config. Rename it back to
+`startup` before you go back.
+
 ## v0.1: the MQTT broker requires a login beyond loopback (#594)
 
 **Who is affected:** only installs that set `FSP_MQTT_BIND` to an

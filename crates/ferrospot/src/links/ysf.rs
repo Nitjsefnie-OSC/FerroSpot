@@ -10,8 +10,9 @@
 //!   links the FCS room.
 //! - `UnLink` drops the link.
 //!
-//! `keep` (#610) sends nothing: it sets `ysf.startup` to the target and the
-//! config is applied once no call is on air, so a restart comes back to it.
+//! `keep` (#610) sends nothing: it sets `ysf.default_link` to the target and
+//! the config is applied once no call is on air, so a restart comes back to
+//! it.
 //!
 //! Each sends `Link` messages on `ysf-gateway/json` (`linking`, `unlinked`,
 //! `linked`), which the feed folds into `ysf_link` and the stream's `link`
@@ -77,7 +78,7 @@ impl Provider for Ysf {
     /// line 411) relinks it with `Revert=1`, else unlinks.
     fn returns(&self, ctx: &Context<'_>) -> Option<Value> {
         let ysf = &ctx.config.ysf;
-        let startup = ysf.startup.as_deref().filter(|s| !s.is_empty());
+        let startup = ysf.default_link.as_deref().filter(|s| !s.is_empty());
         // The check Settings and the apply make: a reflector's name against
         // the host file; an FCS room isn't looked up.
         let found = startup
@@ -101,7 +102,7 @@ impl Provider for Ysf {
             Action::Link => resolve(ctx, target)?.0,
             Action::Keep => {
                 let startup = resolve(ctx, target)?.1;
-                let toml = ferrospot_config::with_startup(ctx.config_text, "ysf", &startup)
+                let toml = ferrospot_config::with_default_link(ctx.config_text, "ysf", &startup)
                     .ok_or_else(Refusal::settings_file)?;
                 return Ok(Plan::Config {
                     toml,
@@ -118,9 +119,9 @@ impl Provider for Ysf {
 }
 
 /// `target` (an FCS room such as `FCS00290`, a reflector's 5-digit ID or its
-/// `<country>-<name>`) as the command that links to it and as `ysf.startup`
-/// writes it: the room, or the reflector's name from the host file (the
-/// gateway links at start only by name).
+/// `<country>-<name>`) as the command that links to it and as
+/// `ysf.default_link` writes it: the room, or the reflector's name from the
+/// host file (the gateway links at start only by name).
 fn resolve(ctx: &Context<'_>, target: &str) -> Result<(String, String), Refusal> {
     if target.is_empty() {
         return Err(Refusal::target("Choose a reflector or room to link to."));

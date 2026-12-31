@@ -1052,12 +1052,12 @@ fn check_rewrite_span(
 }
 
 fn validate_ysf(ysf: &Ysf, errors: &mut Vec<ValidationError>) {
-    if let Some(startup) = &ysf.startup {
+    if let Some(startup) = &ysf.default_link {
         // Empty only matters once YSFGateway is rendered; control characters
         // and the length cap guard the stored file either way (#356).
         if (ysf.enabled && startup.is_empty()) || !is_valid_text(startup) {
             errors.push(ValidationError::new(
-                "ysf.startup",
+                "ysf.default_link",
                 "must be a YSF reflector name or an FCS room, without control characters",
             ));
         } else if ysf.enabled && has_fcs_prefix(startup) {
@@ -1065,12 +1065,12 @@ fn validate_ysf(ysf: &Ysf, errors: &mut Vec<ValidationError>) {
             // otherwise, and a leftover name must not block the config.
             if !startup.starts_with("FCS") {
                 errors.push(ValidationError::new(
-                    "ysf.startup",
+                    "ysf.default_link",
                     "must start with FCS in upper case for an FCS room, e.g. FCS00290",
                 ));
             } else if !is_fcs_room(startup) {
                 errors.push(ValidationError::new(
-                    "ysf.startup",
+                    "ysf.default_link",
                     "must be FCS followed by 5 digits for an FCS room, e.g. FCS00290",
                 ));
             }
@@ -1129,15 +1129,15 @@ fn validate_dstar(config: &Config, errors: &mut Vec<ValidationError>) {
             "must be one module letter from A to E (B on 70 cm, C on 2 m, A on 23 cm)",
         ));
     }
-    if let Some(startup) = &dstar.startup {
+    if let Some(startup) = &dstar.default_link {
         if !is_dstar_reflector(startup) {
             errors.push(ValidationError::new(
-                "dstar.startup",
+                "dstar.default_link",
                 "must be a reflector and module such as XRF757 C, DCS001 C, XLX020 A or REF001 C",
             ));
         } else if startup.starts_with("REF") && !dstar.dplus {
             errors.push(ValidationError::new(
-                "dstar.startup",
+                "dstar.default_link",
                 "a REF reflector needs dplus = true (and a callsign registered for DPlus)",
             ));
         }
@@ -1987,7 +1987,7 @@ mod tests {
         c.ysf.enabled = false;
         assert_eq!(validate(&c), Vec::new());
         for good in ["XRF757 C", "DCS001 C", "XLX020 A", "XLXUS1 B"] {
-            c.dstar.startup = Some(good.into());
+            c.dstar.default_link = Some(good.into());
             assert_eq!(validate(&c), Vec::new(), "{good}");
         }
         for bad in [
@@ -1998,14 +1998,14 @@ mod tests {
             "XRF757 c",
             "XRF757  C",
         ] {
-            c.dstar.startup = Some(bad.into());
-            assert_eq!(paths(&c), ["dstar.startup"], "{bad}");
+            c.dstar.default_link = Some(bad.into());
+            assert_eq!(paths(&c), ["dstar.default_link"], "{bad}");
         }
-        c.dstar.startup = Some("REF001 C".into());
-        assert_eq!(paths(&c), ["dstar.startup"], "REF needs dplus");
+        c.dstar.default_link = Some("REF001 C".into());
+        assert_eq!(paths(&c), ["dstar.default_link"], "REF needs dplus");
         c.dstar.dplus = true;
         assert_eq!(validate(&c), Vec::new());
-        c.dstar.startup = None;
+        c.dstar.default_link = None;
         c.dstar.reconnect = crate::model::DstarReconnect::Fixed;
         c.dstar.module = "F".into();
         c.dstar.ircddb.server = "not a host".into();
@@ -2034,8 +2034,8 @@ mod tests {
         c.ysf.enabled = true;
         c.ysf.suffix = "XX".into();
         c.ysf.options = Some("20,21".into());
-        c.ysf.startup = Some(String::new());
-        assert_eq!(paths(&c), ["ysf.startup", "ysf.suffix", "ysf.options"]);
+        c.ysf.default_link = Some(String::new());
+        assert_eq!(paths(&c), ["ysf.default_link", "ysf.suffix", "ysf.options"]);
     }
 
     fn external(prefix: Option<&str>) -> Mqtt {
@@ -2928,13 +2928,13 @@ mod tests {
         for (startup, want) in cases {
             let mut c = valid();
             c.ysf.enabled = true;
-            c.ysf.startup = Some(startup.into());
+            c.ysf.default_link = Some(startup.into());
             let got = validate(&c);
             match want {
                 None => assert_eq!(got, Vec::new(), "{startup:?}"),
                 Some(message) => assert_eq!(
                     got,
-                    [ValidationError::new("ysf.startup", message)],
+                    [ValidationError::new("ysf.default_link", message)],
                     "{startup:?}"
                 ),
             }
@@ -2948,7 +2948,7 @@ mod tests {
     fn ysf_startup_is_checked_only_for_the_file_when_ysf_is_off() {
         let startup_err = || {
             vec![ValidationError::new(
-                "ysf.startup",
+                "ysf.default_link",
                 "must be a YSF reflector name or an FCS room, without control characters",
             )]
         };
@@ -2956,7 +2956,7 @@ mod tests {
             let mut c = valid();
             c.ysf.enabled = enabled;
             c.dmr.enabled = true;
-            c.ysf.startup = Some(startup.into());
+            c.ysf.default_link = Some(startup.into());
             validate(&c)
         };
         for startup in ["FCS12", "fcs00290", "FCS002900", ""] {
@@ -3095,18 +3095,22 @@ mod tests {
     #[test]
     fn fcs_startup_hint_names_the_format() {
         let example = include_str!("../../../examples/ferrospot.toml");
-        let text = example.replacen("# startup = \"FCS00120\"", "startup = \"FCS12\"", 1);
+        let text = example.replacen(
+            "# default_link = \"FCS00120\"",
+            "default_link = \"FCS12\"",
+            1,
+        );
         assert_ne!(text, example);
         let err = crate::load_toml(&text).unwrap_err();
         let all = err.diagnostics(&text).errors;
         assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!(all[0].path, "ysf.startup");
+        assert_eq!(all[0].path, "ysf.default_link");
         assert_eq!(all[0].kind, crate::diagnostic::Kind::InvalidValue);
         assert!(!all[0].message.contains("FCS12"), "{all:?}");
         assert_eq!(
             all[0].hint.as_deref(),
             Some(
-                "Change `startup`: it must be FCS followed by 5 digits for an FCS room, e.g. FCS00290."
+                "Change `default_link`: it must be FCS followed by 5 digits for an FCS room, e.g. FCS00290."
             )
         );
     }
@@ -3116,18 +3120,22 @@ mod tests {
     #[test]
     fn fcs_startup_hint_asks_for_upper_case() {
         let example = include_str!("../../../examples/ferrospot.toml");
-        let text = example.replacen("# startup = \"FCS00120\"", "startup = \"fcs00290\"", 1);
+        let text = example.replacen(
+            "# default_link = \"FCS00120\"",
+            "default_link = \"fcs00290\"",
+            1,
+        );
         assert_ne!(text, example);
         let err = crate::load_toml(&text).unwrap_err();
         let all = err.diagnostics(&text).errors;
         assert_eq!(all.len(), 1, "{all:?}");
-        assert_eq!(all[0].path, "ysf.startup");
+        assert_eq!(all[0].path, "ysf.default_link");
         assert_eq!(all[0].kind, crate::diagnostic::Kind::InvalidValue);
         assert!(!all[0].message.contains("fcs00290"), "{all:?}");
         assert_eq!(
             all[0].hint.as_deref(),
             Some(
-                "Change `startup`: it must start with FCS in upper case for an FCS room, e.g. FCS00290."
+                "Change `default_link`: it must start with FCS in upper case for an FCS room, e.g. FCS00290."
             )
         );
     }
@@ -3139,12 +3147,16 @@ mod tests {
         let example = include_str!("../../../examples/ferrospot.toml");
         let text = example
             .replacen("[ysf]\nenabled = true", "[ysf]\nenabled = false", 1)
-            .replacen("# startup = \"FCS00120\"", "startup = \"FCS12\"", 1);
+            .replacen(
+                "# default_link = \"FCS00120\"",
+                "default_link = \"FCS12\"",
+                1,
+            );
         assert!(
-            text.contains("enabled = false\nstartup = \"FCS12\""),
+            text.contains("enabled = false\ndefault_link = \"FCS12\""),
             "{text}"
         );
         let config = crate::load_toml(&text).expect("loads");
-        assert_eq!(config.ysf.startup.as_deref(), Some("FCS12"));
+        assert_eq!(config.ysf.default_link.as_deref(), Some("FCS12"));
     }
 }

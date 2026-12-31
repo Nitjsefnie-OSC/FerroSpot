@@ -777,8 +777,14 @@ async fn config_put(
 
 /// `body` with the DMR ID fix made when the query has `fix=dmr_id`: the
 /// user confirmed the fix a refused answer offered (#490, decision 97).
-/// Unchanged when there is none to make.
+/// Unchanged when there is none to make. Keys renamed since an earlier
+/// release are renamed first (#841), so a page opened before an update can
+/// still check and save its changes.
 pub(crate) fn confirmed_fix(query: Option<&str>, body: Bytes) -> Bytes {
+    let body = std::str::from_utf8(&body)
+        .ok()
+        .and_then(ferrospot_config::migrate::migrate)
+        .map_or(body, |(text, _)| Bytes::from(text));
     if !query
         .unwrap_or_default()
         .split('&')

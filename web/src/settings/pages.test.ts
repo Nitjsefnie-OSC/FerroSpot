@@ -5,7 +5,7 @@ import type { Doc } from './toml.ts'
 
 const doc = (dmr: boolean | undefined, ysf: boolean | undefined): Doc => ({
   dmr: dmr === undefined ? {} : { enabled: dmr },
-  ysf: ysf === undefined ? { startup: 'US-KCWide' } : { enabled: ysf, startup: 'US-KCWide' },
+  ysf: ysf === undefined ? { default_link: 'US-KCWide' } : { enabled: ysf, default_link: 'US-KCWide' },
 })
 
 const networks = pageSpec('networks')!
@@ -61,8 +61,8 @@ describe('mode sections', () => {
   })
 
   it('send diagnostics only to the sections that show', () => {
-    expect(pagePaths(networks)).toEqual({ fields: ['ysf.startup'], tables: ['dmr.networks'] })
-    expect(pagePaths(networks, doc(true, true))).toEqual({ fields: ['ysf.startup'], tables: ['dmr.networks'] })
+    expect(pagePaths(networks)).toEqual({ fields: ['ysf.default_link'], tables: ['dmr.networks'] })
+    expect(pagePaths(networks, doc(true, true))).toEqual({ fields: ['ysf.default_link'], tables: ['dmr.networks'] })
     expect(pagePaths(networks, doc(true, false))).toEqual({ fields: [], tables: ['dmr.networks'] })
     expect(pagePaths(networks, doc(false, false))).toEqual({ fields: [], tables: [] })
   })

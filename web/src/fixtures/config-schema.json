@@ -568,6 +568,14 @@
           "description": "Answer each transmission from a radio with a short acknowledgement\n(on by default), which also shows the radio the hotspot heard it.",
           "type": "boolean"
         },
+        "default_link": {
+          "default": null,
+          "description": "Reflector module to link at start, such as `XRF757 C`; left out, the\nhotspot starts unlinked. A `REF` reflector needs `dplus`. Formerly\n`startup`, which is renamed automatically (#841).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dplus": {
           "default": false,
           "description": "Link to `REF` reflectors (`DPlus`). Off by default. When on, the\ngateway logs in to the D-Star trust's server at `dstargateway.org`\nwith the station callsign, and REF reflectors accept only callsigns\nregistered there (`docs/dstar.md`).",
@@ -598,15 +606,7 @@
         "reconnect": {
           "$ref": "#/$defs/DstarReconnect",
           "default": "never",
-          "description": "When the gateway goes back to `startup` after a radio or the web UI\nlinks elsewhere or unlinks: `never` (the default), `fixed` (always\nlinked to `startup`; nothing can unlink it) or after `5`, `10`, `15`,\n`20`, `25`, `30`, `60`, `90`, `120` or `180` minutes without traffic."
-        },
-        "startup": {
-          "default": null,
-          "description": "Reflector module to link at start, such as `XRF757 C`; left out, the\nhotspot starts unlinked. A `REF` reflector needs `dplus`.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "When the gateway goes back to `default_link` after a radio or the web\nUI links elsewhere or unlinks: `never` (the default), `fixed` (always\nlinked to `default_link`; nothing can unlink it) or after `5`, `10`,\n`15`, `20`, `25`, `30`, `60`, `90`, `120` or `180` minutes without\ntraffic."
         }
       },
       "type": "object"
@@ -1479,6 +1479,14 @@
       "additionalProperties": false,
       "description": "System Fusion (YSF) mode settings, including `YSFGateway`.",
       "properties": {
+        "default_link": {
+          "default": null,
+          "description": "Reflector to link at start: a YSF reflector as `YSFGateway` names it\nfrom `YSFHosts.json`, `<country>-<name>` such as `US-KCWide`\n(any case; `XX-<name>` for the few listed that way; not the 5-digit\nID, which `YSFGateway` doesn't look up at start), or an FCS room:\n`FCS` (upper case) followed by 5 digits, the server and the room,\nsuch as `FCS00290` (room 90 on FCS002). A YSF name is checked against\nthe host file when the config is applied. Formerly `startup`, which\nis renamed automatically (#841).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "default": false,
           "type": "boolean"
@@ -1500,16 +1508,8 @@
         },
         "revert": {
           "default": false,
-          "description": "Relink to `startup` after the inactivity timeout.",
+          "description": "Relink to `default_link` after the inactivity timeout.",
           "type": "boolean"
-        },
-        "startup": {
-          "default": null,
-          "description": "Reflector to link at start: a YSF reflector as `YSFGateway` names it\nfrom `YSFHosts.json`, `<country>-<name>` such as `US-KCWide`\n(any case; `XX-<name>` for the few listed that way; not the 5-digit\nID, which `YSFGateway` doesn't look up at start), or an FCS room:\n`FCS` (upper case) followed by 5 digits, the server and the room,\nsuch as `FCS00290` (room 90 on FCS002). A YSF name is checked against\nthe host file when the config is applied.",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "suffix": {
           "default": "RPT",
@@ -1577,6 +1577,7 @@
       "$ref": "#/$defs/Dstar",
       "default": {
         "ack_reply": true,
+        "default_link": null,
         "dplus": false,
         "enabled": false,
         "ircddb": {
@@ -1585,8 +1586,7 @@
         },
         "language": "english_uk",
         "module": "B",
-        "reconnect": "never",
-        "startup": null
+        "reconnect": "never"
       },
       "description": "D-Star through `DStarGateway` (`[dstar]`, decision 79), off by default."
     },
@@ -1699,11 +1699,11 @@
     "ysf": {
       "$ref": "#/$defs/Ysf",
       "default": {
+        "default_link": null,
         "enabled": false,
         "inactivity_timeout_min": 10,
         "options": null,
         "revert": false,
-        "startup": null,
         "suffix": "RPT",
         "wires_x_passthrough": false
       }

@@ -150,7 +150,7 @@ function linkDmr(body: Body): Response {
   return json({ mode: 'dmr', action: 'link', how: 'live', sent: [`DynTG 2 ${tg}`] }, 202)
 }
 
-/** The reflector or room `target` names, as `ysf.startup` writes it. */
+/** The reflector or room `target` names, as `ysf.default_link` writes it. */
 function ysfName(target: string, now: number): string | undefined {
   const list = demoReflectors(now)
   const room = list.fcs.entries.find(([id]) => id === target.toUpperCase())
@@ -180,7 +180,7 @@ export async function demoKeepResponse(method: string, path: string, now: number
   if (!name) return json({ error: "That isn't in the YSF reflector list. Choose a reflector from the list." }, 422)
   const restarts = ['ysfgateway']
   if (parsed.preview === true) {
-    const change = { path: 'ysf.startup', kind: 'changed', old: demoYsfReturns().startup, new: name, secret: false }
+    const change = { path: 'ysf.default_link', kind: 'changed', old: demoYsfReturns().startup, new: name, secret: false }
     return json({ valid: true, current: 'valid', changes: [change], more: 0, busy: [], restarts })
   }
   await new Promise((r) => setTimeout(r, DEMO_LINK_DELAY_MS))
