@@ -1100,11 +1100,10 @@ where
     let keys: Vec<String> = renames.iter().map(ToString::to_string).collect();
     match write_fn(path, migrated.as_bytes()) {
         Ok(()) => tracing::info!(?keys, "renamed old keys in the config file"),
-        Err(e) => tracing::error!(
-            ?keys,
-            error = %e,
-            "old keys in the config file renamed for this start only"
-        ),
+        Err(e) => {
+            let error = e.to_string();
+            tracing::error!(?keys, %error, "old keys renamed for this start only");
+        }
     }
     migrated
 }
