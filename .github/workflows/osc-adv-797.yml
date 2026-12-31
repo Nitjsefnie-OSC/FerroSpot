@@ -1,0 +1,54 @@
+name: osc-adv-797
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: the 40-character commit to test
+        required: true
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.code }}, ${{ matrix.ports }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
+        ports: ['40000 40149', '40000 40599', '32768 60999']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+      - name: Provenance
+        run: |
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          echo "checked-out SHA: $(git rev-parse HEAD)"
+      - name: The module as it was before the change
+        if: matrix.code == 'before'
+        run: |
+          git checkout HEAD~1 -- crates/ferrospot
+          git diff --stat HEAD
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build
+        run: |
+          cargo test -p ferrospot --bins --locked --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1 > bin.txt
+          cat bin.txt; test -x "$(cat bin.txt)"
+      - name: Ports that the system hands out
+        run: sudo sysctl -w net.ipv4.ip_local_port_range="${{ matrix.ports }}"
+      - name: 100 runs
+        run: |
+          bad=0
+          for i in $(seq 100); do
+            if ! (cd crates/ferrospot && timeout 120 "$(cat ../../bin.txt)" --test-threads 16 tls::tests tls::listener dmrid:: aprs_is:: --skip never_handed_out > ../../out.txt 2>&1); then
+              bad=$((bad + 1)); grep -A2 'panicked at' out.txt || tail -5 out.txt
+            fi
+          done
+          tail -4 out.txt
+          echo "RESULT ${{ matrix.code }}, ${{ matrix.ports }}: $bad of 100 runs failed"
+          [ "$bad" = 0 ]
