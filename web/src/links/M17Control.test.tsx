@@ -43,6 +43,8 @@ type Reply = { status?: number; body?: unknown }
 /** The reflector list's entries (`app/targets.rs`); none by default, so
  * every module is typed, as before the list. */
 let entries: unknown[] = []
+/** The reflector list request fails (offline, or the server refuses it). */
+let listFails = false
 let providers: unknown[] = []
 let posts: Record<string, unknown>[] = []
 let replies: Reply[] = []
@@ -59,6 +61,7 @@ beforeEach(() => {
   conn.snapshot = { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [] }
   providers = [provider()]
   entries = []
+  listFails = false
   localStorage.clear()
   resetTargetPrefs()
   posts = []
@@ -69,7 +72,7 @@ beforeEach(() => {
     'fetch',
     vi.fn((path: string, init?: RequestInit) => {
       if (path === '/api/v1/links') return Promise.resolve(json({ providers }))
-      if (path === M17_REFLECTORS_PATH) return Promise.resolve(json({ state: 'ok', entries }))
+      if (path === M17_REFLECTORS_PATH) return listFails ? Promise.reject(new TypeError('offline')) : Promise.resolve(json({ state: 'ok', entries }))
       posts.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
       if (holding) {
         return new Promise<Response>((resolve, reject) => {
@@ -795,6 +798,19 @@ describe('the module choice (#844 part B)', () => {
   const group = () => screen.getByRole('group', { name: 'Module of M17-SEC' })
   const linkButton = () => screen.getByTestId('link-m17-link')
   const remember = (...keys: string[]) => localStorage.setItem('ferrospot.links.m17.recent', JSON.stringify(keys))
+
+  it("types the module when the reflector list can't be loaded", async () => {
+    withList()
+    listFails = true
+    const view = ui()
+    const field = await reflector()
+    await act(() => loadM17List().catch(() => undefined))
+    type(field, 'M17-SEC')
+    // No list, so no segments: the one-letter field, as for an unknown reflector.
+    expect(screen.queryByRole('group', { name: 'Module of M17-SEC' })).toBeNull()
+    expect(moduleField()).toBeInTheDocument()
+    view.unmount()
+  })
 
   it('offers two named modules as segments under the matches, none chosen, focus on the first', async () => {
     withList()
