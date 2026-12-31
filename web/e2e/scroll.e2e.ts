@@ -240,3 +240,42 @@ test.describe('desktop: the shell scrolls inside main', () => {
     expect(model).toEqual({ body: 'hidden', main: 'auto', long: false })
   })
 })
+
+test('the desktop dashboard holds still while a card’s live content changes', { annotation: [issue(888), issue(941)] }, async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${TARGETS.sim}/`)
+  await expect.poll(() => page.locator('[data-card="activity"] li').count(), { timeout: 60_000 }).toBeGreaterThanOrEqual(3)
+  // Activity's rows are the first thing in view: the node the browser would
+  // hold still when content above changes (scroll anchoring).
+  await page.locator('[data-card="activity"]').evaluate((card) => {
+    const main = document.querySelector('main')!
+    main.scrollTop += card.getBoundingClientRect().bottom - main.getBoundingClientRect().top - 150
+  })
+  // The scroll event of that move comes a frame later: let it pass.
+  await page.waitForTimeout(300)
+  const watched = await page.evaluate(
+    (ms) =>
+      new Promise<{ moves: number[]; changes: number }>((resolve) => {
+        const main = document.querySelector('main')!
+        const start = main.scrollTop
+        const moves: number[] = []
+        main.addEventListener('scroll', () => {
+          const moved = Math.round(main.scrollTop - start)
+          if (moved !== 0) moves.push(moved)
+        })
+        let changes = 0
+        const seen = new MutationObserver((records) => (changes += records.length))
+        seen.observe(document.querySelector('[data-card="activity"]')!, { childList: true, subtree: true, characterData: true })
+        setTimeout(() => {
+          seen.disconnect()
+          resolve({ moves, changes })
+        }, ms)
+      }),
+    15_000,
+  )
+  // Calls came and went in the card, and the page never moved.
+  expect(watched.changes).toBeGreaterThan(0)
+  expect(watched.moves).toEqual([])
+})
