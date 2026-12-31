@@ -315,67 +315,53 @@ fn with_old_keys() -> String {
     ) + "\n[dstar]\nenabled = false\n# kept\nstartup = \"XRF757 C\"\n"
 }
 
-/// An image update renames the old keys in the stored config once, in place
-/// with its comments, and renders it as before (NFR-12).
+/// An image update reads the old keys without writing the file (#841): its
+/// bytes stay as the older image wrote them, so a rollback (decision 94)
+/// needs nothing, and every reader of the file loads it.
 #[test]
-fn reconcile_renames_old_keys_in_the_stored_config() {
-    let t = TempLayout::new("rename-keys");
+fn reconcile_reads_old_keys_without_changing_the_stored_config() {
+    let t = TempLayout::new("old-keys");
     std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
     std::fs::write(&t.paths.config, with_old_keys()).unwrap();
-    assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
-    let saved = std::fs::read_to_string(&t.paths.config).unwrap();
-    assert_eq!(
-        saved,
-        with_old_keys()
-            .replace("startup = \"FCS", "default_link = \"FCS")
-            .replace("startup = \"XRF", "default_link = \"XRF")
-    );
-    let mode = std::fs::metadata(&t.paths.config)
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
-    let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
-    assert!(ini.contains("\nStartup=FCS00120\n"), "{ini}");
-    // Every reader of the file loads it now.
-    assert!(station_config(&t.paths).is_some());
-    // Done once: the next start leaves the file alone.
-    reconcile(&t.paths, &Recorder::default()).unwrap();
-    assert_eq!(std::fs::read_to_string(&t.paths.config).unwrap(), saved);
-}
-
-/// A config file that can't be written still renders, from the renamed
-/// text, and keeps its old keys for the next start to rename.
-#[test]
-fn reconcile_renders_renamed_keys_when_the_config_cannot_be_written() {
-    crate::app::security_tests::capture_logs();
-    let t = TempLayout::new("rename-keys-ro");
-    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
-    std::fs::write(&t.paths.config, with_old_keys()).unwrap();
-    let config = t.paths.config.clone();
-    let write = |path: &Path, contents: &[u8]| {
-        if path == config {
-            return Err(io_err("writing", path, &std::io::Error::other("injected")));
-        }
-        write_atomic(path, contents)
-    };
-    assert!(
-        reconcile_with(&t.paths, &Recorder::default(), write, remove_managed)
+    let mtime = || {
+        std::fs::metadata(&t.paths.config)
             .unwrap()
-            .is_some()
+            .modified()
+            .unwrap()
+    };
+    let before = mtime();
+    assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
+    assert_eq!(
+        std::fs::read(&t.paths.config).unwrap(),
+        with_old_keys().as_bytes()
     );
+    assert_eq!(mtime(), before);
     let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
     assert!(ini.contains("\nStartup=FCS00120\n"), "{ini}");
+
+    // The readers that follow the file, as the server starts them.
+    assert!(station_config(&t.paths).is_some());
+    assert!(broker_target(&t.paths).is_some());
+    assert!(dmr_id_source(&t.paths).is_some());
+    assert!(talkgroup_source(&t.paths).is_some());
+    assert!(reflector_source(&t.paths).is_some());
+    assert!(gps_source(&t.paths).is_some());
+    assert!(crate::tls::settings_on_disk(&t.paths.config).is_some());
+    let config = crate::stored::config(&t.paths.config).unwrap();
+    assert_eq!(config.ysf.default_link.as_deref(), Some("FCS00120"));
+    assert_eq!(config.dstar.default_link.as_deref(), Some("XRF757 C"));
+    // A preview compares with it rather than calling it invalid.
+    let renamed = crate::stored::renamed(&with_old_keys()).unwrap();
+    let preview = preview::preview(&renamed, &t.paths).unwrap();
+    assert_eq!(preview.current, preview::Current::Valid);
+    assert!(preview.changes.changes.is_empty(), "{:?}", preview.changes);
+
+    // A second start leaves it alone too.
+    reconcile(&t.paths, &Recorder::default()).unwrap();
     assert_eq!(
-        std::fs::read_to_string(&t.paths.config).unwrap(),
-        with_old_keys()
+        std::fs::read(&t.paths.config).unwrap(),
+        with_old_keys().as_bytes()
     );
-    // The error names the keys and why, never the values.
-    let logs = crate::app::security_tests::take_logs();
-    assert!(logs.contains("renamed for this start only"), "{logs}");
-    assert!(logs.contains("ysf.startup → ysf.default_link"), "{logs}");
-    assert!(logs.contains("injected"), "{logs}");
-    assert!(!logs.contains("FCS00120"), "{logs}");
 }
 
 #[test]

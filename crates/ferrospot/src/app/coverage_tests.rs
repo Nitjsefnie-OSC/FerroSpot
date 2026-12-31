@@ -454,3 +454,47 @@ async fn a_config_with_old_keys_is_checked_and_saved_under_the_new_names() {
         "Keep `default_link` and remove the `startup` line."
     );
 }
+
+/// A stored config with an old key (#841) is shown under the new name and
+/// stays as it is until a save, which writes the new name with the file's
+/// comments and stored secrets kept.
+#[tokio::test]
+async fn a_stored_config_with_old_keys_is_shown_and_saved_under_the_new_names() {
+    let t = TempLayout::new("old-keys-stored");
+    let old = EXAMPLE.replace("# default_link = \"FCS00120\"", "startup = \"FCS00120\"")
+        + "\n[mqtt]\nmode = \"external\"\nhost = \"broker.lan\"\n\
+           username = \"hotspot\"\npassword = \"fixture-stored-password\"\n";
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&t.paths.config, &old).unwrap();
+    let app = || app_with(&t, Recorder::default());
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+
+    let (code, body) = call(app(), get("/api/v1/config")).await;
+    assert_eq!(code, StatusCode::OK);
+    let shown = String::from_utf8(body).unwrap();
+    assert!(shown.contains("default_link = \"FCS00120\""), "{shown}");
+    assert!(!shown.contains("startup"), "{shown}");
+    assert!(!shown.contains("fixture-stored-password"), "{shown}");
+    let (code, body) = call(app(), get("/api/v1/config/status")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(json(&body)["valid"], true, "{}", json(&body));
+    assert_eq!(std::fs::read_to_string(&t.paths.config).unwrap(), old);
+
+    // Sent back as shown: the secret placeholder keeps the stored password.
+    let put = Request::put("/api/v1/config")
+        .header(header::CONTENT_TYPE, TOML)
+        .body(Body::from(shown))
+        .unwrap();
+    let (code, body) = call(app(), put).await;
+    assert_eq!(code, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let saved = std::fs::read_to_string(&t.paths.config).unwrap();
+    assert!(
+        saved.contains("\ndefault_link = \"FCS00120\"     # FCS room"),
+        "{saved}"
+    );
+    assert!(!saved.contains("startup ="), "{saved}");
+    assert!(
+        saved.contains("password = \"fixture-stored-password\""),
+        "{saved}"
+    );
+}

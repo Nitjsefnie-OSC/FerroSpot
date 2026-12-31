@@ -167,6 +167,41 @@ async fn ysf_keep_changes_only_the_startup_through_the_config_apply() {
     }
 }
 
+/// A stored config with the old key (#841): Keep is offered and stores the
+/// link once, under the new name, with the file's comments kept.
+#[tokio::test]
+async fn keep_on_a_stored_old_key_stores_one_default_link() {
+    let start = with_ysf(
+        "[ysf]\nenabled = true\n# where it starts\nstartup = \"US-KCWide\"\nrevert = true\n",
+    );
+    let bed = Bed::new("links-keep-old-key", &start).await;
+    let list = bed.list().await;
+    assert_eq!(
+        provider(&list, "ysf")["capabilities"]["actions"],
+        json!(["link", "unlink", "keep"])
+    );
+    assert_eq!(provider(&list, "ysf")["returns"]["startup"], "US-KCWide");
+    let (status, body) = bed
+        .post(
+            "ysf",
+            json!({ "action": "keep", "target": "gr-hellas zone a" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied"], true);
+    let saved = std::fs::read_to_string(&bed.t.paths.config).unwrap();
+    assert!(
+        saved.contains("# where it starts\ndefault_link = \"GR-HELLAS Zone A\"\n"),
+        "{saved}"
+    );
+    assert_eq!(saved.matches("\ndefault_link =").count(), 1, "{saved}");
+    assert!(!saved.contains("\nstartup ="), "{saved}");
+    assert_eq!(
+        on_disk(&bed).ysf.default_link.as_deref(),
+        Some("GR-HELLAS Zone A")
+    );
+}
+
 #[tokio::test]
 async fn keep_refuses_what_it_cannot_keep_and_who_may_not_ask() {
     // DMR with a dynamic talkgroup rule, so its slot 2 is switched from here.

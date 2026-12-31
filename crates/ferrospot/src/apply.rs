@@ -788,10 +788,10 @@ where
     // filling in the secrets wrote the document out again, so first put back
     // any comments the submitted document had.
     let text = &*ferrospot_config::layout::keep_layout(Some(submitted), text);
-    let stored = prev_config
-        .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok());
-    let text = &*ferrospot_config::layout::keep_layout(stored, text);
+    // The stored file's old keys renamed (#841), so a comment on one stays
+    // on its new name; the file is written below, with the new names.
+    let stored = crate::stored::text_of(prev_config.as_deref());
+    let text = &*ferrospot_config::layout::keep_layout(stored.as_deref(), text);
 
     let mut report = Report::default();
     let mut rollback = Rollback::default();
@@ -836,14 +836,14 @@ pub fn apply_m17_live_link(
 
 /// `text` with each secret placeholder (`GET /api/v1/config` shows
 /// `"********"` and `PASS=[hidden]`) replaced by the value stored in
-/// `stored`, the config file now (decision 36). Borrows `text` when there is
-/// nothing to fill in.
+/// `stored`, the config file now (decision 36), read with its old keys
+/// renamed (#841). Borrows `text` when there is nothing to fill in.
 pub(crate) fn keep_stored_secrets<'a>(
     text: &'a str,
     stored: Option<&[u8]>,
 ) -> Result<Cow<'a, str>, LoadError> {
-    let stored = stored.and_then(|s| std::str::from_utf8(s).ok());
-    ferrospot_config::secrets::restore(text, stored)
+    let stored = crate::stored::text_of(stored);
+    ferrospot_config::secrets::restore(text, stored.as_deref())
 }
 
 /// The YSF list with your own reflectors, built once the rendered files
@@ -924,11 +924,11 @@ pub fn check_startup_links(config: &Config, paths: &Paths) -> hosts::StartupChec
 }
 
 /// The DMR IDs in `config`, a config being applied, that break the rules a
-/// config on disk only warns about, unless `stored` (the config file now)
-/// has them too (#490, decision 97).
+/// config on disk only warns about, unless `stored` (the config file now,
+/// its old keys renamed, #841) has them too (#490, decision 97).
 pub fn refused_dmr_ids(config: &Config, stored: Option<&[u8]>) -> Vec<ValidationError> {
-    let stored = stored.and_then(|s| std::str::from_utf8(s).ok());
-    ferrospot_config::dmr_id::refused(config, stored)
+    let stored = crate::stored::text_of(stored);
+    ferrospot_config::dmr_id::refused(config, stored.as_deref())
 }
 
 /// Everything to warn about for a config that loads: a submitted config's
@@ -954,8 +954,7 @@ pub fn apply(text: &str, paths: &Paths, services: &dyn Services) -> Result<Repor
 /// Where the dashboard feed should connect, from the config on disk.
 /// `None` without a valid config.
 pub fn broker_target(paths: &Paths) -> Option<crate::feed::BrokerTarget> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     let password = std::fs::read_to_string(&paths.mqtt_internal_pass)
         .ok()
         .map(|p| p.trim().to_owned())
@@ -970,15 +969,14 @@ pub fn broker_target(paths: &Paths) -> Option<crate::feed::BrokerTarget> {
 /// What the dashboard snapshot takes from the config on disk (frequencies,
 /// duplex, enabled modes). `None` without a valid config.
 pub fn station_config(paths: &Paths) -> Option<crate::feed::StationConfig> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     Some(crate::feed::StationConfig::from_config(&config))
 }
 
 /// `[auth] anonymous_view` of the config on disk (decision 53): on without a
 /// file, off when it can't be read or parsed (fails closed).
 pub fn anonymous_view(paths: &Paths) -> bool {
-    match std::fs::read_to_string(&paths.config) {
+    match crate::stored::read(&paths.config) {
         Ok(text) => ferrospot_config::anonymous_view(Some(&text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             ferrospot_config::anonymous_view(None)
@@ -990,84 +988,68 @@ pub fn anonymous_view(paths: &Paths) -> bool {
 /// `[metrics]` of the config on disk (#299): off without a file or with
 /// one that doesn't load (fails closed).
 pub fn metrics_settings(paths: &Paths) -> ferrospot_config::model::Metrics {
-    std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok())
-        .map_or_else(Default::default, |c| c.metrics)
+    crate::stored::config(&paths.config).map_or_else(Default::default, |c| c.metrics)
 }
 
 /// `[web]` of the config on disk (#205): the defaults (no trusted proxy)
 /// without a file or with one that doesn't load (fails closed).
 pub fn web_settings(paths: &Paths) -> ferrospot_config::model::Web {
-    std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok())
-        .map_or_else(Default::default, |c| c.web)
+    crate::stored::config(&paths.config).map_or_else(Default::default, |c| c.web)
 }
 
 /// `[dashboard]` of the config on disk (#426 parts B6b, B6c): the defaults
 /// (no layout file, users' own layouts allowed) without a file or with one
 /// that doesn't load.
 pub fn dashboard_settings(paths: &Paths) -> ferrospot_config::model::Dashboard {
-    std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok())
-        .map_or_else(Default::default, |c| c.dashboard)
+    crate::stored::config(&paths.config).map_or_else(Default::default, |c| c.dashboard)
 }
 
 /// Where the DMR ID database comes from, per the config on disk; `None`
 /// without a valid config.
 pub fn dmr_id_source(paths: &Paths) -> Option<crate::dmrid::Source> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     Some(crate::dmrid::Source::from_config(&config))
 }
 
 /// Where the talkgroup names come from and whether they are needed (#219),
 /// per the config on disk; `None` without a valid config.
 pub fn talkgroup_source(paths: &Paths) -> Option<crate::talkgroups::Source> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     Some(crate::talkgroups::Source::from_config(&config))
 }
 
 /// Where the reflector lists come from (#741), per the config on disk;
 /// `None` without a valid config.
 pub fn reflector_source(paths: &Paths) -> Option<crate::reflectors::Source> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     Some(crate::reflectors::Source::from_config(&config))
 }
 
 /// `[gps]` and the station position, per the config on disk (#284); `None`
 /// without a valid config.
 pub fn gps_source(paths: &Paths) -> Option<crate::gps::Source> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     Some(crate::gps::Source::from_config(&config))
 }
 
 /// The CW ID timer's settings per the config on disk (decision 92); `None`
 /// while it is off or without a valid config.
 pub fn cw_id_settings(paths: &Paths) -> Option<crate::cw_id::Settings> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     crate::cw_id::Settings::from_config(&config)
 }
 
 /// The APRS-IS client's settings per the config on disk (#236); `None`
 /// while `[aprs]` is off or without a valid config.
 pub fn aprs_settings(paths: &Paths) -> Option<crate::aprs_is::Settings> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     crate::aprs_is::Settings::from_config(&config)
 }
 
 /// The `BrandMeister` API key check's settings per the config on disk
 /// (#508); `None` without a `BrandMeister` network or a valid config.
 pub fn bm_key_settings(paths: &Paths) -> Option<crate::bm_api::Settings> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
-    let config = ferrospot_config::load_toml(&text).ok()?;
+    let config = crate::stored::config(&paths.config)?;
     crate::bm_api::Settings::from_config(&config)
 }
 
@@ -1085,47 +1067,25 @@ fn switched_off_note(name: &str) -> String {
     format!("DMR network {name:?} has no password; rendered switched off until one is set")
 }
 
-/// `text`, the config file at `path`, with the keys renamed since an
-/// earlier release renamed in the file too (#841, NFR-12): once, in place,
-/// keeping its comments ([`ferrospot_config::migrate`]). A file that can't
-/// be written is logged and rendered from the renamed text all the same.
-fn with_keys_renamed<W>(path: &Path, text: String, write_fn: &mut W) -> String
-where
-    W: FnMut(&Path, &[u8]) -> Result<(), ApplyError>,
-{
-    let Some((migrated, renames)) = ferrospot_config::migrate::migrate(&text) else {
-        return text;
-    };
-    // Key names only: the values may be private.
-    let keys: Vec<String> = renames.iter().map(ToString::to_string).collect();
-    match write_fn(path, migrated.as_bytes()) {
-        Ok(()) => tracing::info!(?keys, "renamed old keys in the config file"),
-        Err(e) => {
-            let error = e.to_string();
-            tracing::error!(?keys, %error, "old keys renamed for this start only");
-        }
-    }
-    migrated
-}
-
 /// [`reconcile`] with the file operations passed in, so tests can make a
 /// write fail: the rendered directory is always made writable first.
 fn reconcile_with<W, R>(
     paths: &Paths,
     services: &dyn Services,
-    mut write_fn: W,
+    write_fn: W,
     remove_fn: R,
 ) -> Result<Option<Report>, ApplyError>
 where
     W: FnMut(&Path, &[u8]) -> Result<(), ApplyError>,
     R: FnMut(&Path) -> Result<(), ApplyError>,
 {
-    let text = match std::fs::read_to_string(&paths.config) {
+    // The old keys are renamed in memory only (#841): the file keeps them
+    // until a save, so a rolled-back image can still read it (decision 94).
+    let text = match crate::stored::read(&paths.config) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io_err("reading", &paths.config, &e)),
     };
-    let text = with_keys_renamed(&paths.config, text, &mut write_fn);
     // An enabled DMR network without a password is rendered switched off
     // (#457, decision 91): DMRGateway would abort on it, and the other modes
     // keep working after an image update (NFR-12). The config status still

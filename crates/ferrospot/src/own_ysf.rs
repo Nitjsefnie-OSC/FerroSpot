@@ -152,10 +152,7 @@ pub async fn run(paths: Paths, every: Duration) {
 
 /// One rebuild from the config on disk; nothing without a valid one.
 fn once(paths: &Paths) -> std::io::Result<()> {
-    let config = std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok());
-    match config {
+    match crate::stored::config(&paths.config) {
         Some(config) => refresh(&config, paths).map(drop),
         None => Ok(()),
     }

@@ -1,7 +1,10 @@
 //! Keys renamed since an earlier release, and the edit that renames them in
 //! a config document (#841): an image update must not need a hand edit
-//! (NFR-12). The hotspot renames them in the stored file when it starts, and
-//! in a config sent to the API (a page opened before the update).
+//! (NFR-12). The hotspot renames them in memory wherever it reads the stored
+//! file, and in a config sent to the API (a page opened before the update),
+//! so the new name reaches the file only with a save. The file itself is
+//! never rewritten at start: an image that fails its health check and is
+//! rolled back (decision 94) leaves it as the older image can read it.
 //!
 //! Only the key's own text changes: its value, comments, order and layout
 //! stay as they were. A table that has both names isn't changed; the config
@@ -51,11 +54,16 @@ pub fn renamed(path: &str) -> Option<&'static Rename> {
 }
 
 /// `text` with every old key of [`RENAMED`] renamed in place, and the
-/// renames made, in file order. `None` when there is nothing to rename, when
-/// `text` isn't TOML, or when a table has both names (that table is left for
-/// the config check to refuse).
+/// renames made, in file order. `None` when there is nothing to rename or
+/// `text` isn't TOML. A table that has both names, or whose old key is
+/// written another way (an escape such as `"start\u0075p"`), is left for the
+/// config check to refuse; the other tables are still renamed.
 #[must_use]
 pub fn migrate(text: &str) -> Option<(String, Vec<Rename>)> {
+    // Most files have no old key: skip the parse (NFR-1, read often).
+    if !RENAMED.iter().any(|r| text.contains(r.old)) {
+        return None;
+    }
     let doc = Document::parse(text).ok()?;
     let mut found: Vec<(Range<usize>, Rename)> = RENAMED
         .iter()
@@ -64,15 +72,13 @@ pub fn migrate(text: &str) -> Option<(String, Vec<Rename>)> {
             if table.contains_key(r.new) {
                 return None;
             }
-            Some((table.key(r.old)?.span()?, *r))
+            let span = table.key(r.old)?.span()?;
+            // Only a key written as itself, bare or quoted, is replaced.
+            let as_itself = text.get(span.clone())?.trim_matches(['"', '\'']) == r.old;
+            as_itself.then_some((span, *r))
         })
         .collect();
-    // Only a key written as itself, bare or quoted, is replaced.
-    if found.is_empty()
-        || !found.iter().all(|(span, r)| {
-            text.get(span.clone()).map(|k| k.trim_matches(['"', '\''])) == Some(r.old)
-        })
-    {
+    if found.is_empty() {
         return None;
     }
     found.sort_by_key(|(span, _)| span.start);
@@ -262,6 +268,21 @@ mod tests {
                 "{text:?}"
             );
         }
+    }
+
+    /// A key the text check doesn't match (an escaped name) is left for the
+    /// config check; the other table is renamed all the same.
+    #[test]
+    fn what_can_be_renamed_is_renamed() {
+        let text = "[ysf]\n\"start\\u0075p\" = \"A\"\n[dstar]\nstartup = \"B\"\n";
+        let (out, renames) = migrate(text).unwrap();
+        assert_eq!(
+            out,
+            "[ysf]\n\"start\\u0075p\" = \"A\"\n[dstar]\ndefault_link = \"B\"\n"
+        );
+        assert_eq!(names(&renames), ["dstar.startup → dstar.default_link"]);
+        // Alone, there is nothing to rename.
+        assert_eq!(migrate("[ysf]\n\"start\\u0075p\" = \"A\"\n"), None);
     }
 
     #[test]

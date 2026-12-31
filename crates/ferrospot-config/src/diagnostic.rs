@@ -672,8 +672,8 @@ fn secret_continuation_lines(source: &str) -> Vec<bool> {
 }
 
 /// The message and hint for a key that was renamed (#841): the hotspot
-/// renames it itself, so this is a table that has both names, or a file
-/// edited by hand since the hotspot started.
+/// renames it itself wherever it reads a config, so this is a table that
+/// has both names, or an old key written in a way the rename doesn't match.
 fn renamed_key(r: &crate::migrate::Rename, source: &str) -> (String, Option<String>) {
     let crate::migrate::Rename { table, old, new } = *r;
     let both = source

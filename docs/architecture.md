@@ -829,19 +829,25 @@ like any invalid config on disk: nothing is rendered or restarted, and the files
 rendered before stay.
 
 Renamed keys (#841, NFR-12). `ysf.startup` and `dstar.startup` are now
-`ysf.default_link` and `dstar.default_link`. Startup (and `--render-only`)
-renames an old key in the stored file before it loads it
-(`ferrospot_config::migrate`): only the key's text changes, so its value,
-comments and order stay, and the file is written back atomically (0600) once.
-The log names the keys renamed, never their values. When the file can't be
-written, that start renders from the renamed text and logs an error, and the
-next start tries again. `PUT /api/v1/config`, `validate` and `preview` rename
-old keys in what they're sent too, so a page opened before an update still
-saves. A table with both names isn't renamed: it is refused with
-``[ysf] has both `startup` (the old name) and `default_link` ``. The rendered
-INI files don't change (`Startup=`, `reflector=`). An image from before the
-rename doesn't know `default_link`, so going back to one needs the old name
-put back by hand.
+`ysf.default_link` and `dstar.default_link`. Every reader of the stored file
+(the startup reconcile and `--render-only`, the followers, the API, link
+control) takes it through `crate::stored`, which renames an old key in
+memory (`ferrospot_config::migrate`): only the key's text changes, so its
+value, comments and order stay. The file itself isn't written at start, so
+an image that fails its health check and is rolled back (decision 94) finds
+it as the older image wrote it. The new name reaches the file only with a
+save: `PUT /api/v1/config`, the GPS and security settings (the same apply)
+and link control's *Keep after restart*. Each starts from the renamed text,
+so a stored `startup` never ends up beside `default_link`.
+`GET /api/v1/config` shows the new name. `PUT /api/v1/config`, `validate` and
+`preview` rename old keys in what they're sent too, so a page opened before
+an update still saves. A table with both names isn't renamed: it is refused
+with ``[ysf] has both `startup` (the old name) and `default_link` ``; a table
+whose old key is written in a form the rename doesn't match (an escape) is
+left for the same check, and the other tables are still renamed. The
+rendered INI files don't change (`Startup=`, `reflector=`). After a save, an
+image from before the rename doesn't know `default_link`, so going back to
+one by hand needs the old name put back (quick start, *unknown field*).
 
 DMR IDs (#490, decision 97, `ferrospot_config::dmr_id`). The station ID
 (`station.dmr_id`) goes on air as MMDVM-Host's, DMRGateway's and

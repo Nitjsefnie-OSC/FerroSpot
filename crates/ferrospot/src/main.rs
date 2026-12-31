@@ -40,6 +40,7 @@ mod proxy;
 mod radio;
 mod reflectors;
 mod setup_draft;
+mod stored;
 mod stream;
 mod supervise;
 mod system;
