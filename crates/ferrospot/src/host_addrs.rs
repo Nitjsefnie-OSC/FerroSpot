@@ -17,6 +17,8 @@
 //! container's own `eth0` instead, the same limit as [`crate::feed::host_name`];
 //! when everything left sits in podman's or docker's default bridge range
 //! (`10.88.0.0/16`, `172.17.0.0/16`) the list is unknown rather than wrong.
+//!
+//! Who sees the list is `crate::auth::viewer`'s call (decision 145).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -169,6 +171,21 @@ pub fn read() -> Option<Vec<Iface>> {
         .collect();
     select(&raw)
 }
+
+/// How often the feed reads the addresses again (a DHCP renew, Wi-Fi
+/// joining, a cable pulled). The feed sends a change only.
+pub const POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keep the feed's addresses current, forever.
+// coverage: ignore-start the loop only sleeps and hands `read` to the feed; both are tested
+pub async fn run(feed: std::sync::Arc<crate::feed::Feed>) {
+    loop {
+        let now = tokio::task::spawn_blocking(read).await.unwrap_or_default();
+        feed.set_addresses(now);
+        tokio::time::sleep(POLL).await;
+    }
+}
+// coverage: ignore-end
 
 #[cfg(test)]
 mod tests;

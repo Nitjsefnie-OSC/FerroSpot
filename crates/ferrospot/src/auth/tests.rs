@@ -1657,6 +1657,78 @@ async fn the_hat_uuid_is_for_signed_in_users() {
     );
 }
 
+/// The host's addresses (#972, decision 145): signed-in users and the
+/// hotspot's own kiosk get them; any other viewer, and a loopback request
+/// that came through a proxy, doesn't, in the status and in the stream.
+#[tokio::test]
+async fn host_addresses_are_for_the_kiosk_and_signed_in_users() {
+    let t = with_example("policy-addresses");
+    let auth = auth();
+    auth.ensure_setup_code();
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let state = State::with_shutdown(
+        t.paths.clone(),
+        Arc::new(Recorder::default()),
+        rx,
+        Arc::clone(&auth),
+    );
+    state
+        .feed
+        .set_addresses(Some(vec![crate::host_addrs::Iface {
+            name: "eth0".into(),
+            ipv4: Some("192.168.1.20".parse().unwrap()),
+            ipv6: Some("2600:1700:a1b2:10::20".parse().unwrap()),
+        }]));
+    let app = router(state);
+    let cookie = cookie_of(&create_admin(&app, &auth).await);
+    let want = json!([{ "name": "eth0", "ipv4": "192.168.1.20", "ipv6": "2600:1700:a1b2:10::20" }]);
+
+    let has = |body: &Value| body.get("addresses").cloned();
+    let user = send(
+        &app,
+        from(
+            "192.168.1.50:5000",
+            with_cookie(get("/api/v1/status"), &cookie),
+        ),
+    )
+    .await;
+    assert_eq!(has(&user.body), Some(want.clone()), "a session");
+    let kiosk = send(&app, from("127.0.0.1:5000", get("/api/v1/status"))).await;
+    assert_eq!(has(&kiosk.body), Some(want.clone()), "the local kiosk");
+    let lan = send(&app, from("192.168.1.50:5000", get("/api/v1/status"))).await;
+    assert_eq!(lan.status, StatusCode::OK);
+    assert_eq!(has(&lan.body), None, "a viewer on the LAN");
+    assert_eq!(lan.body["host"], kiosk.body["host"], "the host name stays");
+    let mut proxied = from("127.0.0.1:5000", get("/api/v1/status"));
+    proxied
+        .headers_mut()
+        .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+    let proxied = send(&app, proxied).await;
+    assert_eq!(
+        has(&proxied.body),
+        None,
+        "loopback through an untrusted proxy"
+    );
+
+    for (who, peer, shown) in [
+        ("kiosk", "127.0.0.1:5000", true),
+        ("LAN", "192.168.1.50:5000", false),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(from(peer, get("/api/v1/stream")))
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let snapshot = next_event(&mut body, "snapshot").await;
+        assert_eq!(
+            snapshot["status"].get("addresses").is_some(),
+            shown,
+            "{who}: {snapshot}"
+        );
+    }
+}
+
 /// The station's lookup default (`[web] lookup`, #304) is in the status
 /// for signed-in users and, while the anonymous view is on, for viewers;
 /// with it off a viewer gets nothing (decision 53).
