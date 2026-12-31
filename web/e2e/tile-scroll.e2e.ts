@@ -11,6 +11,7 @@ import { resetLayout } from './auth.ts'
 import { BUDGETS } from './budgets.ts'
 import { AXE_GAPS } from './gaps.ts'
 import { triage } from './lib/axe.ts'
+import { animationsDone } from './lib/browser.ts'
 import { WIRE } from '../src/gps/fixture.ts'
 import { issue, TARGETS } from './targets.ts'
 
@@ -140,14 +141,7 @@ async function pullReachesTheBrowser(page: Page, x: number, y: number) {
 }
 
 async function axe(page: Page) {
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
-        .map((a) => a.finished.catch(() => undefined)),
-    ),
-  )
+  await animationsDone(page)
   const violations = (
     await new AxeBuilder({ page }).options({ rules: { 'target-size': { enabled: true } } }).withTags(WCAG).analyze()
   ).violations
