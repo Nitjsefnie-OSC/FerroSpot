@@ -275,6 +275,17 @@ function streamDown() {
   invalidate(SERVICES_KEY)
 }
 
+/** The stream opened again after a failure. A reconnect that replays the
+ * missed events (`Last-Event-ID`) carries health and config status only if
+ * they changed, so what the REST fallback cached while the hotspot was out
+ * of reach (Unreachable, Unavailable) would stay on the card until the next
+ * change: ask for both once now (#512). A fresh `snapshot` replaces them
+ * again anyway. */
+function streamBack() {
+  invalidate(HEALTH_KEY)
+  invalidate(CONFIG_STATUS_KEY)
+}
+
 function start() {
   // A late reply from before the last stop may have left this false.
   reportContact(true)
@@ -344,7 +355,9 @@ function start() {
         void recheckSession()
       }
       if (s === 'open') {
+        const wasDown = feedDown
         feedDown = false
+        if (wasDown) streamBack()
         reportContact(true)
         const link = store.get().link
         setLink({

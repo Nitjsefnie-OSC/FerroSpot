@@ -73,6 +73,14 @@ the public demo only, as prototypes with the Prototype marker, and show
 line under its `h1` that lists what it shows (Activity, Networks, System;
 the Logs page keeps one line, a privacy fact).
 
+Every page sits in the same frame (#556): `main > *` sets the content width
+and the side margins, and a page doesn't narrow or centre itself, so its `h1`
+starts where every other page's does. The space under the `h1` is the
+heading's own margin. A page that wants a readable line length caps its cards
+(the Networks page's mode cards are at most 48rem, aligned to the start), not
+the page. `e2e/page-frame.e2e.ts` holds Networks to System's frame on a
+desktop and a phone.
+
 ### Settings sub-pages
 
 Task-oriented, from #125. Each page shows only its own fields, validates as you type and shows what an apply will restart before you save.
@@ -244,9 +252,11 @@ the hotspot keeps and what a copy holds is behind the (i) next to
     page. The page keeps at most 3,000 lines.
   - On a desktop a long line scrolls sideways inside the box, like a
     terminal, never the page.
-  - On a phone the time, service and level sit above the message, which
-    wraps to three lines and is cut with an ellipsis after that. A screen
-    reader, Copy and Download get the whole line.
+  - On a phone a row is compact (#557): the time, service and level start
+    it and the message follows on the same line. The row wraps to two lines
+    and is cut with an ellipsis after that, about 48 px a row, so twice as
+    many lines fit as before. A screen reader, Copy and Download get the whole
+    line.
 - **Following and pausing**: the box follows the newest line until the user
   scrolls up from it or presses *Pause*. Paused, the view is frozen: lines
   are still collected, the chip says *Paused* and the button says

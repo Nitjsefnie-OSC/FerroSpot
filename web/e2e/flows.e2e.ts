@@ -205,6 +205,22 @@ test.describe('Logs page (#28)', () => {
     // The hotspot masks credentials before it keeps a line (decision 64).
     expect(text).not.toMatch(/\b(pass(word)?|secret|token)\s*[=:]\s*(?!<redacted>)[^\s;,]/i)
   })
+
+  test('on a phone every row is two lines tall at most, the same height, with nothing sideways', { annotation: issue(557) }, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`${TARGETS.sim}/system/logs?level=debug`)
+    await waitForLogs(page, 3)
+    const rows = page.locator(LOG_ROWS)
+    const shape = await rows.evaluateAll((els) =>
+      els.map((el) => ({ h: el.getBoundingClientRect().height, line: parseFloat(getComputedStyle(el).lineHeight) })),
+    )
+    // One height for every row (decision 69), and no more than two lines
+    // of text plus the row's padding and rule.
+    expect(new Set(shape.map((r) => Math.round(r.h))).size).toBe(1)
+    expect(shape[0]!.h).toBeLessThan(3 * shape[0]!.line)
+    const box = page.getByTestId('logs-list')
+    expect(await box.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+  })
 })
 
 test.describe('old bookmarks', () => {
