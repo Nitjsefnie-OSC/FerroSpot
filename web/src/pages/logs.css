@@ -193,32 +193,33 @@
   margin-top: var(--space-3);
 }
 
-/* Phones: no sideways scrolling in the box. The time, service and level
- * on a line of their own, the message below on up to three lines (cut with
- * an ellipsis after that; Copy and Download have it whole, and a screen
- * reader reads it whole). */
+/* Phones: no sideways scrolling in the box, and compact rows (#557): the
+ * time, service and level start the row and the message follows on the
+ * same line, the whole row cut with an ellipsis after two lines. Copy and
+ * Download have the line whole, and a screen reader reads it whole. Every
+ * row keeps one height (decision 69). */
 @media (max-width: 599px) {
   .log-row {
     right: 0;
-    height: 5.75rem;
+    /* Exactly two lines under the top padding: a taller row would show the
+     * top of a third line under the ellipsis. */
+    height: calc(var(--space-1) + 2 * 1.35rem + 1px);
     padding-top: var(--space-1);
+    padding-bottom: 0;
     line-height: 1.35rem;
-    white-space: nowrap;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .log-service {
-    min-width: 0;
-  }
-
-  .log-message {
-    display: -webkit-box;
-    overflow: hidden;
     white-space: normal;
     overflow-wrap: anywhere;
+    border-bottom: 1px solid var(--border);
+    display: -webkit-box;
+    overflow: hidden;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .log-service,
+  .log-level {
+    min-width: 0;
   }
 
   .logs-announce {

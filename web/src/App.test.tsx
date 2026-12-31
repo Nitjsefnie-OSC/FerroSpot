@@ -407,11 +407,13 @@ describe('radio and system split', () => {
     await waitFor(() => expect(calls()).toBe(2))
     fireEvent.focus(window)
     await waitFor(() => expect(calls()).toBe(4))
-    // Back up: the stream sends them again.
+    // Back up: asked once more, since a reconnect that replays the missed
+    // events may not carry them (#512); then the stream sends them again.
     FakeEventSource.last?.emit('open')
+    await waitFor(() => expect(calls()).toBe(6))
     fireEvent.focus(window)
     await act(async () => {})
-    expect(calls()).toBe(4)
+    expect(calls()).toBe(6)
   })
 })
 

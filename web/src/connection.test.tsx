@@ -756,6 +756,43 @@ describe('typed stream extras (#146)', () => {
     expect(polled()).toBe(3)
   })
 
+  it('asks for health and config status once when the stream opens again after a failure (#512)', async () => {
+    resetAuth({ status: 'signed-in', user: { username: 'admin', role: 'admin' }, csrf: 'tok' })
+    render(<App />)
+    es().emit('open')
+    es().emit('snapshot', {
+      status: SNAPSHOT,
+      health: { status: 'ok', version: '9.9.9', broker_connected: true },
+      config: { present: true, valid: true },
+    })
+    await advance(0)
+    const asked = (path: string) => fetchMock.mock.calls.filter(([p]) => p === path).length
+    const configCalls = () => asked('/api/v1/config/status')
+    expect([healthCalls(), configCalls()]).toEqual([0, 0])
+    // The hotspot is out of reach: the stream fails and the REST fallback
+    // can't answer, so the card shows the outage.
+    health = 'offline'
+    es().emit('error')
+    await advance(0)
+    const [h, c] = [healthCalls(), configCalls()]
+    expect(h).toBeGreaterThan(0)
+    expect(c).toBeGreaterThan(0)
+    // Back: the browser reconnects with Last-Event-ID and the server replays
+    // the missed events, with no snapshot and no health or config event.
+    health = 'ok'
+    fetchMock.mockClear()
+    es().emit('open')
+    await advance(0)
+    expect([healthCalls(), configCalls()]).toEqual([1, 1])
+    await advance(0)
+    expect(screen.getByTestId('system-summary')).toHaveTextContent('All OK')
+    // An open that follows no failure asks nothing.
+    fetchMock.mockClear()
+    es().emit('open')
+    await advance(0)
+    expect([healthCalls(), configCalls()]).toEqual([0, 0])
+  })
+
   /** The link as the Live pill reads it. */
   let link: Link | undefined
   function LinkProbe() {
