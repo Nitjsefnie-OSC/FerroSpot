@@ -6,7 +6,7 @@
 // list may be incomplete, so it also offers *Other module*, the same field.
 // The M17 link panel uses it; the picker's module step (#603), Settings'
 // default link (#841) and starring a module (#640) reuse it.
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type FocusEvent, type ReactNode, type Ref } from 'react'
 import Icon from '../icons.tsx'
 import { t } from '../i18n/index.ts'
 import { tRich } from '../i18n/rich.tsx'
@@ -16,9 +16,10 @@ import { isListed, offerFor, shortName, type ModuleEntry } from './modules.ts'
 import './module-choice.css'
 
 /** Moves focus into the choice: its checked option, else its first; the
- * select; or the field. */
+ * select; or the field. `typing`: the one-letter field is shown. */
 export interface ModuleChoiceHandle {
   focus: () => void
+  typing: () => boolean
 }
 
 export interface ModuleChoiceProps {
@@ -68,10 +69,24 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
     const radios = [...el.querySelectorAll<HTMLInputElement>('input[type=radio]')]
     ;(radios.find((r) => r.checked) ?? radios[0] ?? el.querySelector<HTMLElement>('select, input'))?.focus()
   }
-  useImperativeHandle(ref, () => ({ focus }))
+  useImperativeHandle(ref, () => ({ focus, typing: () => kind === 'field' }))
   useEffect(() => {
     if (refocus > 0) focus()
   }, [refocus])
+  // What the list offers changed under the user (it loaded, or was asked
+  // for again): focus that was in the choice stays in it, though the
+  // control it was on may be gone (state adjusted while rendering).
+  const [inside, setInside] = useState(false)
+  const track = {
+    onFocus: () => setInside(true),
+    onBlur: (e: FocusEvent<HTMLDivElement>) => setInside(e.currentTarget.contains(e.relatedTarget)),
+  }
+  const offered = `${kind} ${entry?.modules.map((m) => m.letter).join('') ?? ''}`
+  const [offeredWas, setOfferedWas] = useState(offered)
+  if (offeredWas !== offered) {
+    setOfferedWas(offered)
+    if (inside) setRefocus((n) => n + 1)
+  }
 
   const errorId = error ? `${id}-error` : undefined
   const warn = kind === 'field' && !own && entry !== undefined && /^[A-Z]$/.test(value) && !isListed(entry, value)
@@ -84,12 +99,14 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
   )
   const swap = (to: boolean) => {
     setOther(to)
+    // *Other module* opens empty, so a letter can be typed and Esc goes back.
+    if (to) onChange('')
     setRefocus((n) => n + 1)
   }
 
   if (kind === 'encrypted') {
     return (
-      <div className="module-choice" ref={box}>
+      <div className="module-choice" ref={box} {...track}>
         <p className="detail module-encrypted" id={`${id}-encrypted`}>
           {tRich('links.m17.onlyEncrypted', { reflector: bdi(reflector) })}
         </p>
@@ -99,7 +116,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
 
   if (kind === 'field') {
     return (
-      <div className="module-choice m17-field" ref={box}>
+      <div className="module-choice m17-field" ref={box} {...track}>
         <span className="module-label">
           <label htmlFor={id}>{t('links.m17.module')}</label>
           {tip}
@@ -151,14 +168,15 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
   if (kind === 'select') {
     const chosen = isListed(entry, value)
     return (
-      <div className="module-choice m17-field" ref={box}>
+      <div className="module-choice m17-field" ref={box} {...track}>
         <span className="module-label">
           <label htmlFor={id}>{tRich('links.m17.moduleOf', { reflector: bdi(reflector) })}</label>
           {tip}
         </span>
+        {/* An option is plain text in one face: the letter can't be mono
+            alone, so none of it is. */}
         <select
           id={id}
-          className="mono"
           aria-describedby={describedBy}
           aria-invalid={error ? true : undefined}
           disabled={disabled}
@@ -182,7 +200,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
   }
 
   return (
-    <div className="module-choice" ref={box}>
+    <div className="module-choice" ref={box} {...track}>
       {/* Named by the legend's words alone, not the (i) beside them. */}
       <fieldset className="module-segments-set" aria-labelledby={`${id}-legend`} aria-describedby={describedBy} disabled={disabled}>
         <legend className="module-label">

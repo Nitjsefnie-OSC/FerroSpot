@@ -26,15 +26,18 @@ export const isListed = (entry: ModuleEntry | undefined, letter: string) => entr
 
 /** Why `value` can't be linked on this reflector, if it can't: nothing
  * usable (`encrypted`), none chosen from the list (`choose`), one an M17
- * reflector doesn't list (`notListed`: its server refuses it), or not one
- * letter (`badModule`). A URF's list is a hint: any letter goes. */
-export function moduleProblem(entry: ModuleEntry | undefined, own: boolean, value: string): 'encrypted' | 'choose' | 'notListed' | 'badModule' | undefined {
+ * reflector lists as encrypted (`encryptedModule`) or doesn't list
+ * (`notListed`: its server refuses it), or not one letter (`badModule`). A
+ * URF's list is a hint: any letter goes. `typing`: the one-letter field is
+ * shown in place of the list (*Other module*). */
+export function moduleProblem(entry: ModuleEntry | undefined, own: boolean, value: string, typing = false): 'encrypted' | 'choose' | 'encryptedModule' | 'notListed' | 'badModule' | undefined {
   const offer = offerFor(entry, own)
   if (offer === 'encrypted') return 'encrypted'
   const letter = /^[A-Z]$/.test(value)
-  if (offer === 'field' || (entry?.type === 'urf' && letter)) return letter ? undefined : 'badModule'
+  if (offer === 'field' || typing || (entry?.type === 'urf' && letter)) return letter ? undefined : 'badModule'
   if (!letter) return 'choose'
-  return isListed(entry, value) ? undefined : 'notListed'
+  if (isListed(entry, value)) return undefined
+  return entry?.encrypted.includes(value) ? 'encryptedModule' : 'notListed'
 }
 
 /** The module to start with (UI criteria line 11), first match wins: the

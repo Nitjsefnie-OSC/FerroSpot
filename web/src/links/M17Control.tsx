@@ -79,19 +79,23 @@ export function M17RefusedWhy() {
 }
 
 /** What the reflector list says about each reflector, by name; undefined
- * until it has loaded, or when it can't be (then every module is typed). */
-function useM17Details(): Map<string, M17Reflector> | undefined {
+ * until it has loaded, or when it can't be (then every module is typed).
+ * Asked for again on each mount and each new answer about the targets
+ * (`asked`, one object per `GET /api/v1/links`), so it follows the names
+ * the panel lists; the browser revalidates it with its `ETag`. Only the
+ * newest request's answer is kept. */
+function useM17Details(asked: unknown): Map<string, M17Reflector> | undefined {
   const [details, setDetails] = useState<Map<string, M17Reflector>>()
   useEffect(() => {
     let live = true
-    loadM17List().then(
+    loadM17List(true).then(
       (list) => live && setDetails(new Map(list.reflectors.map((r) => [r.name, r]))),
       () => undefined,
     )
     return () => {
       live = false
     }
-  }, [])
+  }, [asked])
   return details
 }
 
@@ -103,9 +107,12 @@ export default function M17Control({ provider }: { provider: Provider }) {
   const list = provider.m17?.reflectors ?? []
   const own = provider.m17?.own ?? []
   const current = provider.m17?.current
-  const details = useM17Details()
+  const details = useM17Details(provider.m17)
   const [reflector, setReflector] = useState('')
   const [module, setModule] = useState('')
+  // A module typed or picked since the reflector was chosen: what the list
+  // says later doesn't replace it.
+  const [touched, setTouched] = useState(false)
   const [invalid, setInvalid] = useState<{ field: 'reflector' | 'module'; text: ReactNode }>()
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
   const request = useRef<AbortController | undefined>(undefined)
@@ -276,18 +283,23 @@ export default function M17Control({ provider }: { provider: Provider }) {
       return
     }
     // Nothing is sent for a module the reflector can't take (lines 8, 22, 23).
-    if (problem === 'encrypted') {
+    // In the one-letter field (*Other module*), nothing typed is the field's
+    // own mistake (line 34).
+    const why = moduleChoice.current?.typing() ? moduleProblem(entry, chosenOwn, module, true) : problem
+    if (why === 'encrypted') {
       setInvalid(undefined)
       setPhase({ kind: 'failed', text: tRich('links.m17.onlyEncrypted', { reflector: name(selected) }) })
       return
     }
-    if (problem || !check.ok) {
+    if (why || !check.ok) {
       const text =
-        problem === 'choose'
+        why === 'choose'
           ? t('links.m17.chooseModuleError')
-          : problem === 'notListed'
+          : why === 'notListed'
             ? tRich('links.m17.notListedModule', { reflector: name(selected), module: name(module) })
-            : t('links.m17.badModule')
+            : why === 'encryptedModule'
+              ? tRich('links.m17.encryptedModule', { reflector: name(selected), module: name(module) })
+              : t('links.m17.badModule')
       setInvalid({ field: 'module', text })
       moduleChoice.current?.focus()
       return
@@ -335,6 +347,19 @@ export default function M17Control({ provider }: { provider: Provider }) {
     return preselect(details?.get(next), ownEntry(own, next) !== undefined, undefined, remembered)
   }
 
+  // The list arrived, or changed, for the chosen reflector: it starts with
+  // its module again (line 11) unless one was typed or picked since, and a
+  // module error about the old list goes (state adjusted while rendering).
+  const listedNow = selected === undefined ? undefined : `${selected} ${JSON.stringify(entry ?? null)}`
+  const [listedWas, setListedWas] = useState(listedNow)
+  if (listedWas !== listedNow) {
+    setListedWas(listedNow)
+    if (selected !== undefined && !touched) {
+      setModule(startModule(selected))
+      setInvalid((was) => (was?.field === 'module' ? undefined : was))
+    }
+  }
+
   /** A new reflector name starts with its module; `M17-XOR C` typed is the
    * reflector and its module. */
   const choose = (value: string, typedModule?: string) => {
@@ -342,6 +367,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
     setReflector(value)
     if (typedModule) setModule(typedModule)
     else if (next !== selected) setModule(next === undefined ? '' : startModule(next))
+    if (typedModule || next !== selected) setTouched(typedModule !== undefined)
     setInvalid((was) => (was?.field === 'reflector' || typedModule || next !== selected ? undefined : was))
   }
 
@@ -454,6 +480,7 @@ export default function M17Control({ provider }: { provider: Provider }) {
             value={module}
             onChange={(letter) => {
               setModule(letter)
+              setTouched(true)
               setInvalid((was) => (was?.field === 'module' ? undefined : was))
             }}
             disabled={busy || noList}

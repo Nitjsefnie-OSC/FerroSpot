@@ -513,6 +513,7 @@ export interface Messages {
   'links.m17.cancel': Record<never, never>
   'links.m17.chooseModule': Record<never, never>
   'links.m17.chooseModuleError': Record<never, never>
+  'links.m17.encryptedModule': { reflector: string | number; module: string | number }
   'links.m17.find': Record<never, never>
   'links.m17.how': Record<never, never>
   'links.m17.howLive': Record<never, never>

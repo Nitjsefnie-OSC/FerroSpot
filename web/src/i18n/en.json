@@ -1056,6 +1056,8 @@
   "@links.m17.chooseModule": { "description": "Link control, M17: first option of the module select while no module is chosen." },
   "links.m17.chooseModuleError": "Choose a module.",
   "@links.m17.chooseModuleError": { "description": "Link control, M17: error under the module choice when Link is pressed with no module chosen." },
+  "links.m17.encryptedModule": "{reflector}'s module {module} is encrypted, which the hotspot can't use. Choose one of its modules.",
+  "@links.m17.encryptedModule": { "description": "Link control, M17: error under the module choice when the module typed with the name is one the reflector lists as encrypted (the hotspot can't use encrypted modules); reflector is like M17-EUR, module one letter. Reflector names and module letters are never translated." },
   "links.m17.find": "Find an M17 reflector",
   "@links.m17.find": { "description": "Link control, M17: label of the search field over the hotspot's M17 reflector list. M17 is a mode name (never translated)." },
   "links.m17.how": "The hotspot links to one reflector module at a time: everyone on that module hears your calls, and you hear theirs. Each change is saved, so it's kept when the hotspot restarts.",

@@ -2,9 +2,9 @@
 // reflector's modules are offered at 0, 1, 8 and 9 modules, encrypted ones
 // left out, names, *Other module* on URF entries only, and the warning.
 import { fireEvent, render, screen } from '@testing-library/react'
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { describe, expect, it } from 'vitest'
-import ModuleChoice from './ModuleChoice.tsx'
+import ModuleChoice, { type ModuleChoiceHandle } from './ModuleChoice.tsx'
 import { moduleProblem, offerFor, preselect, shortName, type ModuleEntry } from './modules.ts'
 
 const LETTERS = 'ABCDEFGHIJ'
@@ -48,6 +48,12 @@ describe('the rules', () => {
     expect(moduleProblem(entry(2), false, 'B')).toBeUndefined()
     expect(moduleProblem(entry(2, { type: 'urf' }), false, 'Q')).toBeUndefined()
     expect(moduleProblem(entry(2, { type: 'urf' }), false, '')).toBe('choose')
+    // In the one-letter field (Other module), nothing typed is the field's mistake.
+    expect(moduleProblem(entry(2, { type: 'urf' }), false, '', true)).toBe('badModule')
+    expect(moduleProblem(entry(2, { type: 'urf' }), false, 'Q', true)).toBeUndefined()
+    // One the list has as encrypted says so, rather than "not listed".
+    expect(moduleProblem(entry(2, { encrypted: ['E'] }), false, 'E')).toBe('encryptedModule')
+    expect(moduleProblem(entry(2, { encrypted: ['E'] }), false, 'F')).toBe('notListed')
     expect(moduleProblem(entry(0), false, '')).toBe('badModule')
     expect(moduleProblem(entry(2), true, 'Q')).toBeUndefined()
     expect(moduleProblem(undefined, false, '7')).toBe('badModule')
@@ -139,6 +145,8 @@ describe('the choice', () => {
   it('makes 9 or more a native select, Choose a module first, letter · name options', () => {
     render(<Choice entry={entry(9)} />)
     const select = screen.getByRole('combobox', { name: 'Module of M17-SEC' })
+    // An option can't mix faces, so the select isn't mono (line 5's mono is the letter's).
+    expect(select).not.toHaveClass('mono')
     const options = [...select.querySelectorAll('option')]
     expect(options[0]).toHaveTextContent('Choose a module')
     expect(options[0]).toHaveValue('')
@@ -169,6 +177,35 @@ describe('the choice', () => {
   })
 })
 
+describe('a list that changes under the user (review of #967)', () => {
+  it('keeps focus in the choice when what it offers changes, and only then', () => {
+    const view = (e: ModuleEntry | undefined) => (
+      <>
+        <button type="button">Elsewhere</button>
+        <Choice entry={e} start="A" />
+      </>
+    )
+    const { rerender } = render(view(undefined))
+    field().focus()
+    // The list loads: the field it was in gives way to the choice.
+    rerender(view(entry(1)))
+    expect(screen.getByRole('radio', { name: 'A, Main' })).toHaveFocus()
+    // Focus elsewhere isn't moved.
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+    elsewhere.focus()
+    rerender(view(entry(2)))
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it('says whether the one-letter field is shown', () => {
+    const handle = createRef<ModuleChoiceHandle>()
+    const { rerender } = render(<ModuleChoice ref={handle} id="m" reflector="M17-SEC" entry={entry(2)} value="" onChange={() => undefined} />)
+    expect(handle.current?.typing()).toBe(false)
+    rerender(<ModuleChoice ref={handle} id="m" reflector="M17-SEC" entry={entry(0)} value="" onChange={() => undefined} />)
+    expect(handle.current?.typing()).toBe(true)
+  })
+})
+
 describe('Other module and the URF label (lines 15–17)', () => {
   const urf = (count = 2) => entry(count, { type: 'urf' })
 
@@ -190,6 +227,17 @@ describe('Other module and the URF label (lines 15–17)', () => {
     expect(field()).toBeInTheDocument()
     fireEvent.change(field(), { target: { value: '' } })
     expect(screen.queryByTestId('link-warning-m17-module')).toBeNull()
+    fireEvent.keyDown(field(), { key: 'Escape' })
+    expect(screen.queryByLabelText('Module (A–Z)')).toBeNull()
+    expect(screen.getAllByRole('radio')[0]).toHaveFocus()
+  })
+
+  it('opens Other module empty, though a listed one was checked, so Esc goes straight back', () => {
+    render(<Choice entry={urf()} reflector="URF018" start="A" />)
+    expect(screen.getByRole('radio', { name: 'A, Main' })).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Other module' }))
+    expect(field()).toHaveValue('')
+    expect(value()).toBe('')
     fireEvent.keyDown(field(), { key: 'Escape' })
     expect(screen.queryByLabelText('Module (A–Z)')).toBeNull()
     expect(screen.getAllByRole('radio')[0]).toHaveFocus()

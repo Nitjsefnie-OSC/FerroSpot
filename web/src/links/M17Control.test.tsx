@@ -9,7 +9,7 @@ import type { Call, M17GatewayLink, Snapshot } from '../feed.ts'
 import LinkControl from './LinkControl.tsx'
 import { M17_OWN_ENTRIES, M17_SETTLE_MS } from './M17Control.tsx'
 import { loadM17List, M17_REFLECTORS_PATH, resetM17List } from './m17List.ts'
-import { resetLinks } from './store.ts'
+import { refreshLinks, resetLinks } from './store.ts'
 import { resetTargetPrefs } from './targetPrefs.ts'
 
 const conn = vi.hoisted(() => ({ snapshot: undefined as Partial<Snapshot> | undefined }))
@@ -45,6 +45,11 @@ type Reply = { status?: number; body?: unknown }
 let entries: unknown[] = []
 /** The reflector list request fails (offline, or the server refuses it). */
 let listFails = false
+/** The list's `state`: `missing` before the hotspot has downloaded it. */
+let listState = 'ok'
+/** Set to an array to hold reflector list requests: each is answered, with
+ * the list as it is then, when its function is called. */
+let listHeld: (() => void)[] | undefined
 let providers: unknown[] = []
 let posts: Record<string, unknown>[] = []
 let replies: Reply[] = []
@@ -62,6 +67,8 @@ beforeEach(() => {
   providers = [provider()]
   entries = []
   listFails = false
+  listState = 'ok'
+  listHeld = undefined
   localStorage.clear()
   resetTargetPrefs()
   posts = []
@@ -72,7 +79,11 @@ beforeEach(() => {
     'fetch',
     vi.fn((path: string, init?: RequestInit) => {
       if (path === '/api/v1/links') return Promise.resolve(json({ providers }))
-      if (path === M17_REFLECTORS_PATH) return listFails ? Promise.reject(new TypeError('offline')) : Promise.resolve(json({ state: 'ok', entries }))
+      if (path === M17_REFLECTORS_PATH) {
+        if (listFails) return Promise.reject(new TypeError('offline'))
+        const answer = () => json({ state: listState, entries })
+        return listHeld ? new Promise<Response>((resolve) => listHeld!.push(() => resolve(answer()))) : Promise.resolve(answer())
+      }
       posts.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
       if (holding) {
         return new Promise<Response>((resolve, reject) => {
@@ -812,6 +823,156 @@ describe('the module choice (#844 part B)', () => {
     view.unmount()
   })
 
+  describe('a list that arrives late or changes (review of #967)', () => {
+    /** Answer every held list request, newest first, and let the panel take them. */
+    const answerAll = async () => {
+      await act(async () => {
+        for (const answer of [...listHeld!].reverse()) answer()
+        await loadM17List()
+      })
+    }
+    const secOnly = (modules: unknown[]) => {
+      entries = entries.map((e) => ((e as unknown[])[0] === 'M17-SEC' ? ['M17-SEC', '', '', '', modules, 'E', 'm17'] : e))
+    }
+
+    it('asks for the list again when the reflector names arrive, and offers its modules without a remount', async () => {
+      withList()
+      const later = { providers, entries }
+      providers = [provider({}, { reflectors: [] })]
+      entries = []
+      listState = 'missing'
+      ui()
+      const field = await reflector()
+      await act(() => loadM17List())
+      expect(field).toBeDisabled()
+      // The hotspot downloads it: the next answer about the targets has the names.
+      ;({ providers, entries } = later)
+      listState = 'ok'
+      await act(() => refreshLinks())
+      await act(() => loadM17List())
+      expect(field).toBeEnabled()
+      type(field, 'M17-BYG')
+      expect(within(screen.getByRole('group', { name: 'Module of M17-BYG' })).getByRole('radio')).toBeChecked()
+      expect(linkButton()).toHaveAccessibleName('Link to M17-BYG A')
+      // An only-encrypted reflector is refused again (line 8).
+      type(field, 'M17-ENC')
+      expect(screen.getByText(/lists only encrypted modules/)).toBeInTheDocument()
+    })
+
+    it('follows the modules the list gives between two answers about the targets, with the same names', async () => {
+      withList()
+      const { field } = await open()
+      type(field, 'M17-SEC')
+      expect(within(group()).getAllByRole('radio')).toHaveLength(2)
+      // The hourly download: M17-SEC now lists K only.
+      secOnly([['K', 'Kansas']])
+      await act(() => refreshLinks())
+      await act(() => loadM17List())
+      // Nothing picked yet, so it starts again: the only module (line 7).
+      const only = within(group()).getAllByRole('radio')
+      expect(only).toHaveLength(1)
+      expect(only[0]).toBeChecked()
+      expect(linkButton()).toHaveAccessibleName('Link to M17-SEC K')
+      // It gains Q: a typed M17-SEC Q is no longer refused in the page.
+      secOnly([['K', 'Kansas'], ['Q', '']])
+      await act(() => refreshLinks())
+      await act(() => loadM17List())
+      type(field, 'm17-sec q')
+      expect(within(group()).getByRole('radio', { name: 'Q' })).toBeChecked()
+      expect(linkButton()).toHaveAccessibleName('Link to M17-SEC Q')
+    })
+
+    it('keeps a module the user picked when the list changes', async () => {
+      withList()
+      const { field } = await open()
+      type(field, 'M17-SEC')
+      fireEvent.click(within(group()).getByRole('radio', { name: 'C, Tri-State' }))
+      secOnly([['C', 'Tri-State'], ['K', 'Kansas'], ['Q', '']])
+      await act(() => refreshLinks())
+      await act(() => loadM17List())
+      expect(within(group()).getAllByRole('radio')).toHaveLength(3)
+      expect(within(group()).getByRole('radio', { name: 'C, Tri-State' })).toBeChecked()
+    })
+
+    it('keeps the newest answer when an older one comes in after it', async () => {
+      withList()
+      listHeld = []
+      ui()
+      const field = await reflector()
+      await waitFor(() => expect(listHeld).toHaveLength(1))
+      await act(() => refreshLinks())
+      expect(listHeld).toHaveLength(2)
+      // The newer answer lists K only; the older one, coming in last, both.
+      const both = entries
+      secOnly([['K', 'Kansas']])
+      await act(async () => {
+        listHeld![1]!()
+        await loadM17List()
+      })
+      entries = both
+      await act(async () => {
+        listHeld![0]!()
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      type(field, 'M17-SEC')
+      expect(within(group()).getAllByRole('radio')).toHaveLength(1)
+    })
+
+    it('a reflector chosen before the list loaded starts with its module once it has, focus kept in the choice', async () => {
+      withList()
+      listHeld = []
+      ui()
+      const field = await reflector()
+      type(field, 'm17-b')
+      pickMatch('M17-BYG')
+      // No list yet: the field, as for a reflector the list lacks.
+      expect(moduleField()).toHaveFocus()
+      submit()
+      expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent('A module is one letter, A to Z.')
+      await answerAll()
+      const only = within(screen.getByRole('group', { name: 'Module of M17-BYG' })).getAllByRole('radio')
+      expect(only).toHaveLength(1)
+      expect(only[0]).toBeChecked()
+      // The field it was in is gone: focus goes to its place in the choice.
+      expect(only[0]).toHaveFocus()
+      expect(linkButton()).toHaveAccessibleName('Link to M17-BYG A')
+      // The field's error was about the field.
+      expect(screen.queryByTestId('link-error-m17-module')).toBeNull()
+      expect(posts).toEqual([])
+    })
+
+    it('skips a remembered module the loaded list no longer has, with no error, and leaves focus where it was', async () => {
+      withList()
+      remember('M17-SEC B')
+      listHeld = []
+      ui()
+      const field = await reflector()
+      field.focus()
+      type(field, 'M17-SEC')
+      // Before the list, any letter fits the field.
+      expect(moduleField()).toHaveValue('B')
+      await answerAll()
+      expect(within(group()).getAllByRole('radio').some((r) => (r as HTMLInputElement).checked)).toBe(false)
+      expect(screen.queryByTestId('link-error-m17-module')).toBeNull()
+      expect(field).toHaveFocus()
+      submit()
+      expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent('Choose a module.')
+      expect(posts).toEqual([])
+    })
+
+    it('keeps a module typed in the field before the list loaded', async () => {
+      withList()
+      listHeld = []
+      ui()
+      const field = await reflector()
+      type(field, 'm17-s')
+      pickMatch('M17-SEC')
+      type(moduleField(), 'k')
+      await answerAll()
+      expect(within(group()).getByRole('radio', { name: 'K, Kansas' })).toBeChecked()
+    })
+  })
+
   it('offers two named modules as segments under the matches, none chosen, focus on the first', async () => {
     withList()
     const { field } = await open()
@@ -855,6 +1016,28 @@ describe('the module choice (#844 part B)', () => {
     submit()
     expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent("M17-SEC doesn't list module B. Choose one of its modules.")
     expect(within(group()).getAllByRole('radio')[0]).toHaveFocus()
+    expect(posts).toEqual([])
+  })
+
+  it('refuses a typed module the list has as encrypted in words of its own, and sends nothing', async () => {
+    withList()
+    const { field } = await open()
+    type(field, 'm17-sec e')
+    expect(within(group()).getAllByRole('radio').some((r) => (r as HTMLInputElement).checked)).toBe(false)
+    submit()
+    expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent("M17-SEC's module E is encrypted, which the hotspot can't use. Choose one of its modules.")
+    expect(posts).toEqual([])
+  })
+
+  it('says a module is one letter when Link is pressed in an empty Other module field (line 34)', async () => {
+    withList()
+    const { field } = await open()
+    type(field, 'URF018')
+    fireEvent.click(screen.getByRole('button', { name: 'Other module' }))
+    submit()
+    expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent('A module is one letter, A to Z.')
+    expect(moduleField()).toHaveAccessibleDescription('A module is one letter, A to Z.')
+    expect(moduleField()).toHaveFocus()
     expect(posts).toEqual([])
   })
 
