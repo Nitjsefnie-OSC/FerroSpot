@@ -13,6 +13,11 @@ its upstream pin until upstream lands the features, then drops it and
 re-pins (the maintainer's decision, FerroSpot#819). Not offered upstream by
 agents; the maintainer files upstream.
 
+On top of a258658b, FerroSpot#858: a request that setLink is still making
+shows as pending, so GET /v1/link?wait= can't answer settled while the
+status still has the old link (TestLinkRequestUnsettledWhileMade). The
+fork branch needs the same change.
+
 - [Control] (on by default) runs HTTP and JSON on a Unix socket (default
   /run/m17-gateway/control.sock, mode 0660, optional Group), no TCP:
   GET /v1/status, GET /v1/reflectors[?q=], PUT /v1/link, DELETE /v1/link,
@@ -1490,10 +1495,10 @@ index 0000000..1f4881a
 +}
 diff --git a/cmd/m17-gateway/linkctl.go b/cmd/m17-gateway/linkctl.go
 new file mode 100644
-index 0000000..2012f0b
+index 0000000..0ca96af
 --- /dev/null
 +++ b/cmd/m17-gateway/linkctl.go
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,256 @@
 +package main
 +
 +import (
@@ -1538,6 +1543,7 @@ index 0000000..2012f0b
 +	mu      sync.Mutex
 +	seq     uint64
 +	pending *linkRequest
++	making  *linkRequest // taken from pending, setLink is making it
 +	last    *linkResult
 +	wake    chan struct{} // a request is waiting; buffered, one slot
 +	changed chan struct{} // closed, and replaced, on each change
@@ -1675,6 +1681,7 @@ index 0000000..2012f0b
 +		return
 +	}
 +	g.lc.pending = nil
++	g.lc.making = r
 +	g.lc.mu.Unlock()
 +
 +	err := g.setLink(r.Name, r.Module, r.Reason)
@@ -1684,6 +1691,7 @@ index 0000000..2012f0b
 +		log.Printf("[WARN] Link request %d failed: %v", r.ID, err)
 +	}
 +	g.lc.mu.Lock()
++	g.lc.making = nil
 +	g.lc.last = res
 +	g.lc.notifyLocked()
 +	g.lc.mu.Unlock()
@@ -1704,9 +1712,14 @@ index 0000000..2012f0b
 +func (g *Gateway) linkSnapshot() linkState {
 +	g.lc.mu.Lock()
 +	var s linkState
-+	if g.lc.pending != nil {
-+		p := *g.lc.pending
-+		s.Pending = &p
++	// A request being made still shows as pending until setLink is done:
++	// until then the link fields below can still be the old link's.
++	if p := g.lc.pending; p != nil {
++		r := *p
++		s.Pending = &r
++	} else if p := g.lc.making; p != nil {
++		r := *p
++		s.Pending = &r
 +	}
 +	if g.lc.last != nil {
 +		l := *g.lc.last
@@ -1737,17 +1750,17 @@ index 0000000..2012f0b
 +	return s
 +}
 +
-+// settled reports whether s has no change under way: no request held, and
-+// the link is up, refused or off.
++// settled reports whether s has no change under way: no request held or
++// being made, and the link is up, refused or off.
 +func (s linkState) settled() bool {
 +	return s.Pending == nil && s.State != "linking"
 +}
 diff --git a/cmd/m17-gateway/linkctl_test.go b/cmd/m17-gateway/linkctl_test.go
 new file mode 100644
-index 0000000..f3afe45
+index 0000000..fb804a2
 --- /dev/null
 +++ b/cmd/m17-gateway/linkctl_test.go
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,346 @@
 +package main
 +
 +import (
@@ -1769,18 +1782,30 @@ index 0000000..f3afe45
 +// linkReporter records link reports as "action reason reflector module".
 +type linkReporter struct {
 +	nopReporter
-+	mu    sync.Mutex
-+	links []string
++	mu     sync.Mutex
++	links  []string
++	onLink func(action, reason string) // if set, called after each report
 +}
 +
 +func (r *linkReporter) link(action, reason, refl string, m byte) {
 +	r.mu.Lock()
-+	defer r.mu.Unlock()
 +	mod := ""
 +	if m != 0 {
 +		mod = " " + string(m)
 +	}
 +	r.links = append(r.links, strings.TrimSpace(fmt.Sprintf("%s %s %s%s", action, reason, refl, mod)))
++	hook := r.onLink
++	r.mu.Unlock()
++	if hook != nil {
++		hook(action, reason)
++	}
++}
++
++// setOnLink sets the hook called after each link report.
++func (r *linkReporter) setOnLink(f func(action, reason string)) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.onLink = f
 +}
 +
 +func (r *linkReporter) got() []string {
@@ -1881,6 +1906,44 @@ index 0000000..f3afe45
 +	}
 +	if s := g.linkSnapshot(); s.Last == nil || s.Last.Error != "" {
 +		t.Errorf("last result %+v, want success", s.Last)
++	}
++}
++
++// TestLinkRequestUnsettledWhileMade: while a request is being made (setLink
++// still has the old client, or none yet), the status still shows it under
++// way, so GET /v1/link?wait= can't answer "settled" with the old link
++// (FerroSpot#858).
++func TestLinkRequestUnsettledWhileMade(t *testing.T) {
++	g, r, _ := controlGateway(t)
++	var mu sync.Mutex
++	var seen []string
++	r.setOnLink(func(action, reason string) {
++		if reason != reasonRemote {
++			return
++		}
++		if s := g.linkSnapshot(); s.settled() {
++			mu.Lock()
++			seen = append(seen, fmt.Sprintf("%s: %+v", action, s))
++			mu.Unlock()
++		}
++	})
++	if _, err := g.requestLink("M17-BBB", "D", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "linked", "M17-BBB", "D")
++	if _, err := g.requestLink("", "", false, reasonRemote); err != nil {
++		t.Fatal(err)
++	}
++	waitLink(t, g, "unlinked", "", "")
++	mu.Lock()
++	defer mu.Unlock()
++	if len(seen) > 0 {
++		t.Errorf("settled while the request was being made: %q", seen)
++	}
++	for _, want := range []string{"unlinked remote M17-AAA C", "linking remote M17-BBB D", "unlinked remote M17-BBB D"} {
++		if !r.has(want) {
++			t.Errorf("no %q report in %q", want, r.got())
++		}
 +	}
 +}
 +
