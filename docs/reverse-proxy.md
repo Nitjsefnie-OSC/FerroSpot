@@ -363,6 +363,11 @@ services:
   family FerroSpot reads. A proxy that passes a client's `X-Forwarded-Host`
   or `-Proto` through lets that client choose them; set `public_url` to take
   host and scheme out of the headers altogether.
+- **A proxy on the same host must send `X-Forwarded-For`** (or `Forwarded`),
+  and be listed in `trusted_proxies`. FerroSpot gives the host's IP addresses
+  to its own kiosk, a request from loopback with no forwarded header (decision
+  145). A same-host proxy that sends none, as nginx's bare `proxy_pass` does,
+  makes every visitor look like that kiosk.
 - **Only the proxy should reach FerroSpot.** With `FSP_LISTEN` on loopback,
   only programs on the same host can. Beyond loopback, anyone who can reach
   the port talks to FerroSpot directly; their forwarded headers are ignored
