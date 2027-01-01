@@ -64,7 +64,9 @@ pickers get their lists from the hotspot, never from DVRef or the site:
 ([architecture](architecture.md)). Both are read from the snapshot already
 on the hotspot (`reflectors.json`: `lists.urf` and `lists.m17`; for M17, the
 names are those in `M17Hosts.txt`), and add a reflector's listed name,
-country, description and modules to its name. DVRef's M17 descriptions are
+country, description and modules to its name. M17 modules come with their
+listed names and the encrypted ones apart, which a hotspot can't use, so the
+link panel can offer a reflector's modules instead of a typed letter (#844). DVRef's M17 descriptions are
 HTML (`<p>More info on <a …>`); the server sends them as plain text, with
 the tags dropped, and the web shows them as text. No user counts, online
 state or last-heard time are sent: the snapshot has none that mean it

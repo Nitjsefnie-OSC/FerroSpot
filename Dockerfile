@@ -16,7 +16,7 @@
 # source while the pin is stale (an upstream bump not yet published).
 # G4KLX_FROM=source compiles the submodules here instead (local/dev builds).
 ARG G4KLX_FROM=prebuilt
-ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:d596e9e4ea76ff4cde59c21b@sha256:f1c5994b02e93180a78a092cf9c3986979f270913b1a28d553dd810d61d8c74f
+ARG G4KLX_IMAGE=ghcr.io/gx1400/ferrospot-g4klx:9f77519c2378c49bc7904e5c@sha256:5e62cd579c54a2b027231ba74a2d13924c39ef8abcd6a41d8685a2d304d500b6
 
 FROM --platform=$BUILDPLATFORM docker.io/tonistiigi/xx:1.10.0@sha256:40fe21f44bb8cddf1eb1226db190d0a984118f62ee02a91b77d99448d28264a6 AS xx
 
@@ -33,7 +33,7 @@ RUN npm run build
 
 # --- ferrospot (Rust), cross-compiled -------------------------------------
 # Tools for the build host, before TARGETPLATFORM, so all platforms share them.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS rust-tools
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS rust-tools
 COPY --from=xx / /
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang lld \
@@ -81,7 +81,7 @@ RUN set -e; \
 # cargo-about, pinned by version and checksum (the release binaries for both
 # build hosts; the one for this host is used), lists the crates in the
 # binaries with their licence texts (about.toml). Runs beside the compile.
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:bdf548b9314415469f081d13981d641e7720fb716ca288af2006993cdf8fd819 AS notices
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS notices
 ARG CARGO_ABOUT_VERSION=0.9.3
 ADD --checksum=sha256:3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 \
     https://github.com/EmbarkStudios/cargo-about/releases/download/${CARGO_ABOUT_VERSION}/cargo-about-${CARGO_ABOUT_VERSION}-x86_64-unknown-linux-musl.tar.gz /tmp/about/
@@ -127,7 +127,7 @@ RUN GOMODCACHE=/go-mod GOFLAGS=-mod=readonly GOTOOLCHAIN=local go -C /m17 mod do
 
 # --- G4KLX programs at the pinned submodule commits, cross-compiled ---------
 # Everything from here to the next FROM is an input of the artifact's tag hash.
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS g4klx-source
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS g4klx-source
 COPY --from=xx / /
 RUN apt-get update \
  && apt-get install -y --no-install-recommends clang lld llvm make nlohmann-json3-dev patch \
@@ -208,7 +208,7 @@ FROM ${G4KLX_IMAGE} AS g4klx-prebuilt
 FROM g4klx-${G4KLX_FROM} AS g4klx
 
 # --- s6-overlay, checksum-pinned --------------------------------------------
-FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS s6
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS s6
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG S6_OVERLAY_VERSION=3.2.3.2
 ARG TARGETARCH
@@ -237,7 +237,7 @@ RUN set -eux; \
 # only the top ones: a registry blob is shared by content, but a build can only
 # reuse a cached layer when every layer below it is cached too. Measured
 # compressed sizes per platform are in docs/architecture.md ("Image layers").
-FROM docker.io/library/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG FSP_UID=1000
 # Packages and accounts: changes only with the base image or this list. The
 # weekly upgrade below brings the packages up to date.

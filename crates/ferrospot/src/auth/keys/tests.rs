@@ -467,6 +467,10 @@ fn only_the_exact_shape_is_a_key() {
         .unwrap();
     let (id, secret) = parse(&key).unwrap();
     assert_eq!((id.len(), secret.len(), key.len()), (8, 43, 56));
+    // A fixed id with letters, so upper case always changes it (a random id
+    // is all digits about 1 run in 43, #919). Its lower case is a key.
+    let lettered = "0a1b2c3d";
+    assert!(parse(&format!("fsp_{lettered}_{secret}")).is_some());
     for bad in [
         "",
         "fsp_",
@@ -475,7 +479,7 @@ fn only_the_exact_shape_is_a_key() {
         &format!("{key}A"),
         &key[..key.len() - 1],
         &key.replacen('_', "-", 2),
-        &format!("fsp_{}_{secret}", info.id.to_uppercase()),
+        &format!("fsp_{}_{secret}", lettered.to_uppercase()),
         &format!("fsp_{}_{}", info.id, "é".repeat(43)),
         &format!("Bearer {key}"),
     ] {

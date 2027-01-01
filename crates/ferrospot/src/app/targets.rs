@@ -8,7 +8,7 @@
 //! {"state": "ok", "generated_at": "2026-12-19T03:00:00Z", "modified": 1766113200,
 //!  "entries": [["XRF757", "XRF757 Spain", "ES", "About it", [["A", "ENG"], ["C", ""]]]]}
 //! {"state": "ok", "generated_at": null, "modified": 1766113200,
-//!  "entries": [["M17-002", "CumbriaCQ.com M17", "GB", "About it", "AC", "D"]]}
+//!  "entries": [["M17-002", "CumbriaCQ.com M17", "GB", "About it", [["A", ""], ["C", "Tri-State"]], "D", "m17"]]}
 //! ```
 //!
 //! **D-Star:** an entry per name the hotspot wrote into `DStarGateway`'s
@@ -19,10 +19,14 @@
 //!
 //! **M17:** an entry per name in `M17Hosts.txt`, which is what M17 link
 //! control accepts (`links/m17.rs`): `[name, listed name, country,
-//! description, modules, encrypted modules]`, the last two as letters
-//! (`"AC"`, `"D"`). `state` is `ok` or `missing`. The details come from
-//! `reflectors.json`; without it, or for a name it doesn't have, they are
-//! empty strings.
+//! description, [[module, its name], ...], encrypted modules, type]`. The
+//! modules are the ones a hotspot can use, by letter, with the listed name
+//! or `""`; the encrypted ones, which it can't, are letters apart (`"D"`).
+//! `type` is `urf` for a `URF…` name (a URF reflector that serves M17
+//! among other modes, #845) and `m17` otherwise (#844). `state` is `ok` or
+//! `missing`. The details come from `reflectors.json`; without it, or for a
+//! name it doesn't have, they are empty (`""`, `[]`), which the picker
+//! reads as "lists no modules".
 //!
 //! Listed names and descriptions are plain text
 //! (`ferrospot_config::targets::plain_text`), countries ISO 3166-1 alpha-2
@@ -125,27 +129,45 @@ fn m17(dir: &Path, stamps: &[Stamp; 3]) -> Value {
     let entries: Vec<Value> = parse_hosts(&text)
         .into_iter()
         .map(|host| {
+            let kind = m17_type(&host.name);
             let Some(t) = details.iter().find(|t| t.name == host.name) else {
-                return json!([host.name, "", "", "", "", ""]);
+                return json!([host.name, "", "", "", [], "", kind]);
             };
-            let letters = |encrypted: bool| -> String {
-                t.modules
-                    .iter()
-                    .filter(|m| m.encrypted == encrypted)
-                    .map(|m| m.letter)
-                    .collect()
-            };
+            let usable: Vec<Value> = t
+                .modules
+                .iter()
+                .filter(|m| !m.encrypted)
+                .map(|m| json!([m.letter, m.name]))
+                .collect();
+            let encrypted: String = t
+                .modules
+                .iter()
+                .filter(|m| m.encrypted)
+                .map(|m| m.letter)
+                .collect();
             json!([
                 t.name,
                 t.title,
                 t.country,
                 t.description,
-                letters(false),
-                letters(true)
+                usable,
+                encrypted,
+                kind
             ])
         })
         .collect();
     frame("ok", dir, hosts, &entries)
+}
+
+/// What kind of reflector an M17 name is, for the picker's label (#844):
+/// `urf` for a URF reflector that serves M17 among other modes (`URF018`,
+/// as #845's host files name them), else `m17` (an mrefd reflector,
+/// `M17-002`).
+fn m17_type(name: &str) -> &'static str {
+    match name.strip_prefix("URF") {
+        Some(rest) if !rest.is_empty() => "urf",
+        _ => "m17",
+    }
 }
 
 async fn answer(
@@ -200,10 +222,10 @@ mod tests {
         {"designator": "002", "name": "CumbriaCQ.com M17", "country": "GB",
          "description": "<p>More info on <a href=\"https://example.org\">the site</a></p>",
          "modules": [{"module": "A", "encrypted": false}, {"module": "D", "encrypted": true},
-                     {"module": "C", "encrypted": false}]},
+                     {"module": "C", "encrypted": false, "description": "Tri-State &amp; KS"}]},
         {"designator": "999", "name": "Not in the host file"}
       ]}}}"#;
-    const M17_HOSTS: &str = "# M17Hosts.txt\nM17-002 192.0.2.2 17000\nM17-M17 192.0.2.3 17000\n";
+    const M17_HOSTS: &str = "# M17Hosts.txt\nM17-002 192.0.2.2 17000\nM17-M17 192.0.2.3 17000\nURF018 192.0.2.4 17000\n";
 
     fn layout(tag: &str) -> TempLayout {
         let t = TempLayout::new(tag);
@@ -280,8 +302,9 @@ mod tests {
         assert_eq!(
             v["entries"],
             json!([
-                ["M17-002", "", "", "", "", ""],
-                ["M17-M17", "", "", "", "", ""]
+                ["M17-002", "", "", "", [], "", "m17"],
+                ["M17-M17", "", "", "", [], "", "m17"],
+                ["URF018", "", "", "", [], "", "urf"]
             ])
         );
         let etag = headers[header::ETAG].to_str().unwrap().to_owned();
@@ -298,12 +321,24 @@ mod tests {
                     "CumbriaCQ.com M17",
                     "GB",
                     "More info on the site",
-                    "AC",
-                    "D"
+                    [["A", ""], ["C", "Tri-State & KS"]],
+                    "D",
+                    "m17"
                 ],
-                ["M17-M17", "", "", "", "", ""]
+                ["M17-M17", "", "", "", [], "", "m17"],
+                ["URF018", "", "", "", [], "", "urf"]
             ])
         );
+    }
+
+    #[test]
+    fn a_urf_name_is_a_urf_reflector() {
+        assert_eq!(m17_type("URF018"), "urf");
+        assert_eq!(m17_type("URF306"), "urf");
+        assert_eq!(m17_type("M17-URF"), "m17");
+        assert_eq!(m17_type("M17-002"), "m17");
+        // The prefix alone names no reflector.
+        assert_eq!(m17_type("URF"), "m17");
     }
 
     #[tokio::test]
@@ -328,7 +363,10 @@ mod tests {
         assert_eq!(v["entries"], json!([]));
         let (_, _, v) = get(&t, M17_PATH, None).await;
         assert_eq!(v["state"], "ok");
-        assert_eq!(v["entries"][0], json!(["M17-002", "", "", "", "", ""]));
+        assert_eq!(
+            v["entries"][0],
+            json!(["M17-002", "", "", "", [], "", "m17"])
+        );
     }
 
     #[test]

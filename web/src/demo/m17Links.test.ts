@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeSnapshot } from '../decode.ts'
 import { decodeLinks } from '../links/api.ts'
+import { decodeM17List } from '../links/m17List.ts'
 import { demoEvents, demoHold, demoResponse, demoSnapshot, installDemo, setDemoAuth, setDemoHotspot } from './install.ts'
 import { resetDemoConfig, setDemoConfig } from './config.ts'
 import { demoLinksResponse } from './links.ts'
@@ -255,6 +256,47 @@ describe('a request while an M17 call is on air', () => {
     expect(demoResponse('POST', '/api/v1/links/m17', ON_AIR, unlink).status).toBe(401)
     setDemoAuth('signed-in')
     await expect(demoHold('post', '/api/v1/links/m17', unlink, never.signal, busy)).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('the demo M17 reflector list (#844)', () => {
+  const list = async (path = '/api/v1/hostfiles/m17-reflectors') => {
+    const r = demoResponse('GET', path, QUIET)
+    return { status: r.status, body: await r.json() }
+  }
+
+  it('lists every name the link control takes, with one case of each module choice', async () => {
+    setDemoHotspot('m17')
+    const { status, body } = await list()
+    expect(status).toBe(200)
+    const decoded = decodeM17List(body)
+    expect(decoded.state).toBe('ok')
+    expect(decoded.updated).toBe(QUIET - 2 * 86_400_000)
+    // The same names, in the same order, as the link control's targets.
+    expect(decoded.reflectors.map((r) => r.name)).toEqual((await targets()).reflectors)
+    const by = Object.fromEntries(decoded.reflectors.map((r) => [r.name, r]))
+    const letters = (name: string) => by[name]!.modules.map((m) => m.letter).join('')
+    expect(letters(DEMO_M17_REFUSED.reflector)).toBe('')
+    expect(letters('M17-M17')).toHaveLength(9)
+    expect(by['M17-XOR']!.modules).toEqual([
+      { letter: 'A', name: 'Main' },
+      { letter: 'C', name: 'Club net' },
+    ])
+    expect(letters('M17-USA')).toBe('A')
+    expect(by['M17-EUR']).toMatchObject({ modules: [{ name: '' }, { name: '' }], encrypted: ['E'] })
+    expect(decoded.reflectors.every((r) => r.type === 'm17')).toBe(true)
+  })
+
+  it('has no list before it downloads, none on the MMDVM hotspot, and none signed out', async () => {
+    setDemoHotspot('m17')
+    setDemoM17Variant('no-list')
+    expect(decodeM17List((await list()).body)).toEqual({ state: 'missing', reflectors: [] })
+    setDemoM17Variant(undefined)
+    setDemoHotspot('mmdvm')
+    expect(decodeM17List((await list()).body)).toEqual({ state: 'missing', reflectors: [] })
+    setDemoHotspot('m17')
+    setDemoAuth('signed-out')
+    expect((await list()).status).toBe(401)
   })
 })
 
