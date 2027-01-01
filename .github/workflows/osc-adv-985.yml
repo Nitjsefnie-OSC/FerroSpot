@@ -1,0 +1,54 @@
+name: osc-adv-985
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: the 40-character commit to test
+        required: true
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.code }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref }}
+          fetch-depth: 2
+          submodules: true
+          persist-credentials: false
+      - name: Provenance
+        run: |
+          echo "tested_target_ref=${{ inputs.target_ref }}"
+          echo "checked-out SHA: $(git rev-parse HEAD)"
+      - name: The module as it was before the change
+        if: matrix.code == 'before'
+        run: |
+          git checkout HEAD~1 -- crates/ferrospot/src/links/tests.rs
+          git diff --stat HEAD
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Build
+        run: |
+          cargo test -p ferrospot --bins --locked --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1 > bin.txt
+          cat bin.txt; test -x "$(cat bin.txt)"
+      - name: 200 runs under CPU load
+        run: |
+          for _ in $(seq $((2 * $(nproc)))); do (while :; do :; done) & done
+          bin=$(realpath "$(cat bin.txt)"); cd crates/ferrospot
+          bad=0
+          for i in $(seq 200); do
+            if ! timeout 120 "$bin" links::tests::m17_live_link_ > out.txt 2>&1; then
+              bad=$((bad + 1)); grep -A1 'panicked at' out.txt || tail -5 out.txt
+            fi
+          done
+          tail -4 out.txt
+          echo "RESULT ${{ matrix.code }}: $bad of 200 runs failed"
+          kill $(jobs -p) || true
+          [ "$bad" = 0 ]
