@@ -1679,6 +1679,7 @@ async fn host_addresses_are_for_the_kiosk_and_signed_in_users() {
             ipv4: Some("192.168.1.20".parse().unwrap()),
             ipv6: Some("2600:1700:a1b2:10::20".parse().unwrap()),
         }]));
+    let feed = Arc::clone(&state.feed);
     let app = router(state);
     let cookie = cookie_of(&create_admin(&app, &auth).await);
     let want = json!([{ "name": "eth0", "ipv4": "192.168.1.20", "ipv6": "2600:1700:a1b2:10::20" }]);
@@ -1710,22 +1711,65 @@ async fn host_addresses_are_for_the_kiosk_and_signed_in_users() {
         "loopback through an untrusted proxy"
     );
 
-    for (who, peer, shown) in [
+    // The typed stream: its first snapshot, then the live `modem` event a
+    // change of address sends (`Client::next`).
+    let principals = [
         ("kiosk", "127.0.0.1:5000", true),
         ("LAN", "192.168.1.50:5000", false),
-    ] {
+    ];
+    let mut streams = Vec::new();
+    for (who, peer, shown) in principals {
         let res = app
             .clone()
             .oneshot(from(peer, get("/api/v1/stream")))
             .await
             .unwrap();
         let mut body = res.into_body();
-        let snapshot = next_event(&mut body, "snapshot").await;
+        let (id, snapshot) = next_frame(&mut body, "snapshot").await;
         assert_eq!(
             snapshot["status"].get("addresses").is_some(),
             shown,
             "{who}: {snapshot}"
         );
+        streams.push((body, id.expect("the snapshot has an id")));
+    }
+    let renewed = crate::host_addrs::Iface {
+        name: "eth0".into(),
+        ipv4: Some("192.168.1.21".parse().unwrap()),
+        ipv6: None,
+    };
+    feed.set_addresses(Some(vec![renewed]));
+    let renewed = json!([{ "name": "eth0", "ipv4": "192.168.1.21" }]);
+    for ((who, _, shown), (body, _)) in principals.iter().zip(&mut streams) {
+        let modem = next_event(body, "modem").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&modem), want, "{who}, live: {modem}");
+    }
+
+    // A reconnect with `Last-Event-ID` replays that `modem` event, gated the
+    // same way.
+    for ((who, peer, shown), (_, id)) in principals.iter().zip(&streams) {
+        let mut req = from(peer, get("/api/v1/stream"));
+        req.headers_mut()
+            .insert("last-event-id", HeaderValue::from_str(id).unwrap());
+        let res = app.clone().oneshot(req).await.unwrap();
+        let mut body = res.into_body();
+        let modem = next_event(&mut body, "modem").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&modem), want, "{who}, replayed: {modem}");
+    }
+
+    // The status stream's first `status` event.
+    for (who, peer, shown) in principals {
+        let res = app
+            .clone()
+            .oneshot(from(peer, get("/api/v1/status/stream")))
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let status = next_event(&mut body, "status").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&status), want, "{who}, status stream: {status}");
     }
 }
 
@@ -1764,6 +1808,11 @@ async fn the_station_lookup_default_reaches_viewers_and_users() {
 
 /// The data of the next SSE event of `event` type on `body`.
 async fn next_event(body: &mut Body, event: &str) -> Value {
+    next_frame(body, event).await.1
+}
+
+/// The id (if any) and data of the next SSE event of `event` type on `body`.
+async fn next_frame(body: &mut Body, event: &str) -> (Option<String>, Value) {
     let want = format!("event: {event}\n");
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
@@ -1776,8 +1825,12 @@ async fn next_event(body: &mut Body, event: &str) -> Value {
         };
         let text = String::from_utf8_lossy(&data).into_owned();
         if text.contains(&want) {
+            let id = text
+                .lines()
+                .find_map(|l| l.strip_prefix("id: "))
+                .map(str::to_owned);
             let line = text.lines().find(|l| l.starts_with("data: ")).unwrap();
-            return serde_json::from_str(&line["data: ".len()..]).unwrap();
+            return (id, serde_json::from_str(&line["data: ".len()..]).unwrap());
         }
     }
 }
