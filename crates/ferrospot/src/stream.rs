@@ -42,6 +42,7 @@ use crate::power::Power;
 
 pub mod history;
 pub mod log;
+pub mod slots;
 #[cfg(test)]
 mod tests;
 
@@ -846,7 +847,7 @@ struct Client {
     queued: VecDeque<SseEvent>,
     /// The last sequence number sent, so nothing goes out twice.
     sent: u64,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _slot: slots::Slot,
 }
 
 impl Client {
@@ -926,6 +927,7 @@ pub async fn handler(
     AxState(state): AxState<Arc<State>>,
     Query(params): Query<Params>,
     principal: Option<axum::Extension<crate::auth::Principal>>,
+    client: crate::auth::http::Client,
     headers: HeaderMap,
 ) -> Response {
     use axum::response::sse::Sse;
@@ -947,8 +949,7 @@ pub async fn handler(
     if *shutdown.borrow_and_update() {
         return unavailable("server is shutting down");
     }
-    let Ok(permit) = Arc::clone(&state.sse_permits).try_acquire_owned() else {
-        crate::metrics::global().sse_rejected();
+    let Some(slot) = slots::take(&state, viewer, &client) else {
         return unavailable("too many status stream subscribers");
     };
     let hub = state.feed.hub();
@@ -1007,7 +1008,7 @@ pub async fn handler(
         beat,
         queued,
         sent,
-        _permit: permit,
+        _slot: slot,
     };
     let stream = futures_util::stream::unfold(client, |mut client| async move {
         let frame = client.next().await?;
