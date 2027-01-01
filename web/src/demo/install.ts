@@ -16,7 +16,7 @@ import { demoReflectors } from './reflectors.ts'
 import { demoDstarList, setDemoDstarVariant } from './dstarLinks.ts'
 import { demoRestartResponse, demoRestartWaits } from './restart.ts'
 import { m17HourAt, m17SnapshotAt } from './m17.ts'
-import { demoM17Request, setDemoM17Variant, withDemoM17Link } from './m17Links.ts'
+import { demoM17List, demoM17Request, setDemoM17Variant, withDemoM17Link } from './m17Links.ts'
 import { DEMO_RADIO_ID, hourAt, snapshotAt, waitsAt } from './scenario.ts'
 import { demoSystem } from './system.ts'
 import { demoHttps, demoHttpsState, type DemoHttpsState } from './https.ts'
@@ -346,6 +346,10 @@ export function demoResponse(method: string, path: string, now = Date.now(), bod
         // has D-Star off and no list.
         if (demoAuth !== 'signed-in') return json({ error: 'Sign in first.' }, 401)
         return json(demoHotspot === 'm17' ? { state: 'missing', generated_at: null, modified: null, entries: [] } : demoDstarList(now))
+      case '/api/v1/hostfiles/m17-reflectors':
+        // Signed in only, as on a hotspot; only the M17 hotspot has M17 on.
+        if (demoAuth !== 'signed-in') return json({ error: 'Sign in first.' }, 401)
+        return json(demoHotspot === 'm17' ? demoM17List(now) : { state: 'missing', generated_at: null, modified: null, entries: [] })
       case '/api/v1/system':
         return demoAuth === 'signed-in' ? json(demoSystem(now)) : json({ error: 'Sign in first.' }, 401)
       case '/api/v1/modem/ports':
