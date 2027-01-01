@@ -172,7 +172,10 @@ describe('YSF', () => {
     replies = [{ status: 409, body: { confirm_required: true } }]
     ui('ysf')
     press(await screen.findByRole('button', { name: 'Unlink' }))
-    press(await screen.findByRole('button', { name: 'Wait' }))
+    const ask = await screen.findByRole('group', { name: /A call is on air/ })
+    // The question takes the focus in an effect after it is drawn (#939).
+    await waitFor(() => expect(within(ask).getByText(/cuts it off for everyone listening/)).toHaveFocus())
+    press(within(ask).getByRole('button', { name: 'Wait' }))
     expect(screen.getByRole('button', { name: 'Unlink' })).toHaveFocus()
     expect(screen.queryByRole('group', { name: /call is on air/ })).toBeNull()
     expect(posts).toHaveLength(1)

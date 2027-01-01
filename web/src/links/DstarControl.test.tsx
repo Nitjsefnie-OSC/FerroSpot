@@ -374,7 +374,9 @@ describe('link, change and unlink', () => {
     expect(linkButton()).toHaveFocus()
 
     submit()
-    press(within(await screen.findByRole('group', { name: ASK })).getByRole('button', { name: 'Change it anyway' }))
+    const again = await screen.findByRole('group', { name: ASK })
+    await waitFor(() => expect(within(again).getByText(ASK)).toHaveFocus())
+    press(within(again).getByRole('button', { name: 'Change it anyway' }))
     expect(linkButton()).toHaveFocus()
     await waitFor(() => expect(posts).toContainEqual({ action: 'link', target: 'DCS001 A', confirm: true }))
     await waitFor(() => expect(progress()).toHaveTextContent('Linking to DCS001 A…'))
