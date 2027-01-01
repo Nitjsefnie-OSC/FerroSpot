@@ -549,9 +549,8 @@ gone: the large mark replaces it.
   disabled until then), *The hotspot is busy. Try again in a few
   seconds.*, and for anything else one message: *Can't reach the hotspot.*
   then the server's words, with *System → Logs* as a link (*Can't reach
-  the hotspot* alone when nothing answered). After those last two, focus
-  goes back to the button if it was used. The
-  button reads *Changing…* while it runs; on success, in the ok tone:
+  the hotspot* alone when nothing answered). The button keeps the focus
+  while it runs (#872) and reads *Changing…*; on success, in the ok tone:
   *Password changed. Every other browser and device was signed out; this
   one stays signed in.*, the fields are emptied, focus stays on the
   button, and the new session's CSRF token is read at once, so a second
@@ -988,7 +987,10 @@ On desktop the dashboard is a **grid of placed cards** (#426, decision 132,
 layout, and the page draws it there with CSS `grid-column` and `grid-row`.
 Nothing is measured or repacked to draw the page, so the first frame is the
 final one, and no card moves when a call starts, data arrives or another
-card's content grows.
+card's content grows. The page doesn't scroll by itself either: the
+browser's scroll anchoring holds a card's slot still, never a row of its
+live content, so a new Activity row doesn't shift the whole page by a row
+under the pointer (`overflow-anchor: none` on the cards; #888, #941).
 
 - **Columns and rows.** 12 fluid columns from 1200 px wide, 8 on a narrow
   desktop (1024 to 1199 px, and the tall, wide tablet viewport). Rows are
@@ -2014,7 +2016,10 @@ the radio).
 - **Progress and result:** one polite live region under the controls reads
   *Linking to …*, then the result once the stream's `link` event shows it
   (*Linked to …*), or after 20 s that the gateway hasn't reported a new link,
-  with System → Logs as a link. Buttons are disabled while a request runs.
+  with System → Logs as a link. While a request runs the buttons do nothing
+  and look disabled (`aria-disabled`), but the pressed one keeps the focus;
+  if it is gone afterwards (*Unlink*), Link or the field gets it (#872).
+  M17's controls are still `disabled`.
 - **A call on air:** the hotspot answers `409`; the control then shows *A call
   is on air. Changing the link now cuts it off for everyone listening.* with
   *Change it anyway* and *Wait*, and moves focus to the question.
