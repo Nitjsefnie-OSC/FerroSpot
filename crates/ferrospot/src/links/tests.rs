@@ -1741,6 +1741,24 @@ async fn m17_saved(bed: &Bed, want: Option<(&str, &str)>) {
     assert_eq!(m17_startup(bed), want, "not saved");
 }
 
+/// Wait for what a background save does next, for at most the 5 s of
+/// [`m17_saved`]; the caller then checks what came.
+async fn m17_soon(done: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// A background save restarts m17-gateway, and nothing else. It does that
+/// after both files [`m17_saved`] waits for are written (#985).
+async fn m17_restarted(bed: &Bed) {
+    m17_soon(|| !bed.services.restarted.lock().unwrap().is_empty()).await;
+    assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+}
+
 /// The config file, byte for byte.
 fn m17_config(bed: &Bed) -> String {
     std::fs::read_to_string(&bed.t.paths.config).unwrap()
@@ -1864,7 +1882,7 @@ async fn m17_live_link_restarts_when_more_than_the_link_differs() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     m17_said(&bed, "t1", "linking", "established", "M17-XOR A");
     m17_saved(&bed, Some(("M17-XOR", "A"))).await;
-    assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+    m17_restarted(&bed).await;
 }
 
 /// An M17 call on m17-gateway's feed.
@@ -1908,6 +1926,7 @@ async fn m17_live_link_save_waits_for_the_call_before_restarting() {
     assert!(bed.services.restarted.lock().unwrap().is_empty());
     assert_eq!(m17_startup(&bed).2, "Name=M17-M17 Module=C");
     // `GET /api/v1/services` lists the wait.
+    m17_soon(|| !bed.feed.waits().list().is_empty()).await;
     let waits = bed.feed.waits().list();
     assert_eq!(waits.len(), 1, "{waits:?}");
     assert_eq!(
@@ -1917,7 +1936,7 @@ async fn m17_live_link_save_waits_for_the_call_before_restarting() {
 
     m17_call(&bed, "end", "t2");
     m17_saved(&bed, Some(("M17-XOR", "A"))).await;
-    assert_eq!(*bed.services.restarted.lock().unwrap(), ["m17-gateway"]);
+    m17_restarted(&bed).await;
 }
 
 /// Link `target` live: the answer leaves the save pending (#930).
