@@ -6,6 +6,22 @@ the hotspot behaves for an existing install. Each note says who is
 affected, what changes and how to keep the old behaviour. The newest note
 is first.
 
+## v0.1: at most 4 live streams for each signed-out address (#565)
+
+**Who is affected:** installs with the anonymous view on (the default) whose
+visitors come through a reverse proxy that isn't in `[web] trusted_proxies`.
+Without a proxy, only an address with more than 4 open dashboards that
+aren't signed in notices it.
+
+**What changes:** visitors who aren't signed in share 24 of the 32 live
+streams, and one address holds at most 4 of them, so a single visitor can't
+keep you from the live view. Behind a proxy that isn't trusted, every visitor
+has the proxy's address, so only 4 of them get live data at once. Signed-in
+users aren't limited by this.
+
+**To give each visitor behind your proxy their own 4:** add the proxy to
+`[web] trusted_proxies` ([reverse proxy](reverse-proxy.md)).
+
 ## v0.1: the MQTT broker requires a login beyond loopback (#594)
 
 **Who is affected:** only installs that set `FSP_MQTT_BIND` to an
