@@ -851,11 +851,12 @@ fn viewers_see_the_position_as_the_precision_allows() {
     let viewer: Value = serde_json::from_str(&viewer_data(&full_view().to_string())).unwrap();
     assert!(viewer["fix"].get("lat").is_none());
     // The typed stream's event and snapshot.
-    let ev = crate::auth::viewer::event_data(Kind::Gps, &full_view().to_string()).unwrap();
+    let ev = crate::auth::viewer::event_data(Kind::Gps, &full_view().to_string(), false).unwrap();
     let ev: Value = serde_json::from_str(&ev).unwrap();
     assert!(ev["fix"].get("lat").is_none());
     let snap = json!({ "status": {}, "gps": full_view() }).to_string();
-    let snap: Value = serde_json::from_str(&crate::auth::viewer::snapshot_data(&snap)).unwrap();
+    let snap: Value =
+        serde_json::from_str(&crate::auth::viewer::snapshot_data(&snap, false)).unwrap();
     assert!(snap["gps"]["fix"].get("lat").is_none());
 }
 

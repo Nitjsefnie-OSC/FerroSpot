@@ -31,6 +31,67 @@ export const DEMO_M17_HOLD_MS = 60_000
 /** The demo's `M17Hosts.txt`. Nothing is ever sent to a reflector. */
 export const DEMO_M17_REFLECTORS: readonly string[] = [M17_REFLECTOR, 'M17-M17', 'M17-XOR', 'M17-USA', 'M17-EUR']
 
+/** What the demo's `reflectors.json` says about each of those reflectors
+ * (#844): `[listed name, country, modules with their names, encrypted
+ * modules]`. One case each for the link panel's module choice:
+ * - `M17-DEMO` lists no modules, so any letter may be typed (and #847's
+ *   refused `M17-DEMO B` stays a reflector's refusal, not the guard's);
+ * - `M17-M17` lists nine, more than fit as segments;
+ * - `M17-XOR` lists two, both named;
+ * - `M17-USA` lists one;
+ * - `M17-EUR` lists two without names, and an encrypted one besides.
+ * Illustrative, like the rest of the demo. */
+const DEMO_M17_DETAILS: Readonly<Record<string, readonly [string, string, readonly (readonly [string, string])[], string]>> = {
+  [M17_REFLECTOR]: ['FerroSpot demo', 'US', [], ''],
+  'M17-M17': [
+    'M17 Project',
+    'US',
+    [
+      ['A', 'Main'],
+      ['B', 'Tech talk'],
+      ['C', 'Chat'],
+      ['D', ''],
+      ['E', 'Europe'],
+      ['F', ''],
+      ['G', 'Nets'],
+      ['H', ''],
+      ['T', 'Test'],
+    ],
+    '',
+  ],
+  'M17-XOR': [
+    'XOR reflector',
+    'GB',
+    [
+      ['A', 'Main'],
+      ['C', 'Club net'],
+    ],
+    '',
+  ],
+  'M17-USA': ['USA', 'US', [['A', '']], ''],
+  'M17-EUR': [
+    'Europe',
+    'DE',
+    [
+      ['A', ''],
+      ['C', ''],
+    ],
+    'E',
+  ],
+}
+
+/** `GET /api/v1/hostfiles/m17-reflectors` (`app/targets.rs`): an entry per
+ * name in the demo's `M17Hosts.txt`, with the details above. */
+export function demoM17List(now: number) {
+  if (variant === 'no-list') return { state: 'missing', generated_at: null, modified: null, entries: [] }
+  const made = iso(now - 2 * 86_400_000)
+  const entries = DEMO_M17_REFLECTORS.map((name) => {
+    const [title, country, modules, encrypted] = DEMO_M17_DETAILS[name] ?? ['', '', [], '']
+    return [name, title, country, '', modules, encrypted, name.startsWith('URF') ? 'urf' : 'm17']
+  })
+  return { state: 'ok', generated_at: made, modified: Math.floor(now / 1000) - 2 * 86_400, entries }
+}
+
 /** What the picker lists, as the hotspot builds it (`listed` in
  * `links/m17.rs`): the downloaded names in their order, a reflector only
  * the saved config's own entries have where its name sorts, and which are
