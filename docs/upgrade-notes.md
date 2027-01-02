@@ -11,7 +11,10 @@ is first.
 **Who is affected:** installs with the anonymous view on (the default) whose
 visitors come through a reverse proxy that isn't in `[web] trusted_proxies`.
 Without a proxy, only an address with more than 4 open dashboards that
-aren't signed in notices it.
+aren't signed in notices it. IPv6 addresses count by their /64, and a home
+network is normally one /64: all the screens that reach the hotspot over IPv6
+without signing in share the same 4 streams, while over IPv4 each has its own
+4. Signing in lifts the limit.
 
 **What changes:** visitors who aren't signed in share 24 of the 32 live
 streams, and one address holds at most 4 of them, so a single visitor can't
