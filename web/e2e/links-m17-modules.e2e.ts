@@ -182,3 +182,39 @@ for (const scheme of ['light', 'dark'] as const) {
     await axeClean(page)
   })
 }
+
+for (const from of ['the Link button', 'the chosen module'] as const) {
+  test(`${from} keeps the focus while M17 links and after it failed`, { annotation: issue(872) }, async ({ page }) => {
+    let give = () => {}
+    const held = new Promise<void>((resolve) => (give = resolve))
+    let requests = 0
+    await page.route('**/api/v1/links/m17', async (route) => {
+      requests += 1
+      await held
+      await route.fulfill({ status: 502, json: { error: 'answered by the test' } })
+    })
+    const { tile, field } = await openM17(page)
+    await field.fill('M17-XOR')
+    await tile.getByText('Club net').click()
+    const link = tile.getByTestId('link-m17-link')
+    const pressed = from === 'the Link button' ? link : tile.getByRole('radio', { name: 'C, Club net' })
+    await pressed.focus()
+
+    await page.keyboard.press('Enter')
+    const progress = tile.getByTestId('link-progress-m17')
+    await expect(progress).toHaveText('Linking to M17-XOR C…')
+    await expect(link).toBeDisabled()
+    // The browser takes the focus from a disabled control with the next frame.
+    const drawn = () => page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))))
+    await drawn()
+    await expect(pressed).toBeFocused()
+    // Pressed again meanwhile, it does nothing.
+    await page.keyboard.press('Enter')
+    give()
+    await expect(progress).toHaveAttribute('data-phase', 'failed')
+    await drawn()
+    await expect(pressed).toBeFocused()
+    await expect(link).toBeEnabled()
+    expect(requests).toBe(1)
+  })
+}
