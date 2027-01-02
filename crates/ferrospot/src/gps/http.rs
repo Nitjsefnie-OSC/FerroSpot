@@ -57,7 +57,7 @@ pub async fn get(
 
 /// `GET /api/v1/gps/settings`.
 pub async fn settings_get(AxState(state): AxState<Arc<State>>) -> Response {
-    match tokio::fs::read_to_string(&state.paths.config).await {
+    match crate::stored::read_async(&state.paths.config).await {
         Ok(text) => match ferrospot_config::gps::gps_of(&text) {
             Some(gps) => Json(gps).into_response(),
             None => refuse(
@@ -93,7 +93,7 @@ pub async fn settings_put(
     let _guard = state.apply_lock.lock().await;
     // Waits for a running modem probe (decision 93).
     let _serial = state.serial_lock.lock().await;
-    let text = match tokio::fs::read_to_string(&state.paths.config).await {
+    let text = match crate::stored::read_async(&state.paths.config).await {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return refuse(

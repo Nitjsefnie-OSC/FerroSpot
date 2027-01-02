@@ -71,7 +71,7 @@ async function open() {
   return box
 }
 
-const startup = () => getIn(editor.get().draft, ['ysf', 'startup'])
+const startup = () => getIn(editor.get().draft, ['ysf', 'default_link'])
 const listbox = () => screen.getByRole('listbox', { name: 'Reflectors and rooms' })
 /** The picker's own status line; the page's (i) tips are live regions too. */
 const pickerStatus = () => {
@@ -127,7 +127,7 @@ describe('StartupPicker', () => {
     fireEvent.click(within(sheet).getByRole('button', { name: 'Apply' }))
     await within(sheet).findByText(/Applied\./)
     const put = calls.find((c) => c.method === 'PUT')!
-    expect(put.body).toMatch(/\[ysf\][^[]*startup = "US-KCWide"/)
+    expect(put.body).toMatch(/\[ysf\][^[]*default_link = "US-KCWide"/)
   })
 
   it('lists None first, YSF then FCS, and None clears the startup', async () => {
@@ -278,7 +278,7 @@ describe('StartupPicker', () => {
     fireEvent.change(box, { target: { value: 'FCS12' } })
     fireEvent.keyDown(box, { key: 'Enter' })
     fireEvent.blur(box)
-    editor.set({ ...editor.get(), errors: [{ path: 'ysf.startup', kind: 'invalid_value', message: 'must be FCS followed by 5 digits for an FCS room, e.g. FCS00290' }] })
+    editor.set({ ...editor.get(), errors: [{ path: 'ysf.default_link', kind: 'invalid_value', message: 'must be FCS followed by 5 digits for an FCS room, e.g. FCS00290' }] })
     await waitFor(() => expect(box).toHaveAttribute('aria-invalid', 'true'))
     expect(screen.getByText(/must be FCS followed by 5 digits/)).toBeInTheDocument()
     expect(box).toHaveAccessibleDescription(/must be FCS followed by 5 digits/)

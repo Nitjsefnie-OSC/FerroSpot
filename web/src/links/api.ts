@@ -18,7 +18,7 @@ export type Action = 'link' | 'unlink' | 'keep'
 
 /** Where the link goes back to by itself (`Provider::returns`, #610). */
 export interface Returns {
-  /** The default link (`ysf.startup`, `dstar.startup`); absent for none. */
+  /** The default link (`ysf.default_link`, `dstar.default_link`); absent for none. */
   startup?: string
   /** Whether the reflector list has it; absent when that isn't checked. */
   found?: boolean

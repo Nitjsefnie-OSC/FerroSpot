@@ -18,6 +18,7 @@ pub mod import;
 pub mod ini;
 pub mod layout;
 pub mod m17;
+pub mod migrate;
 pub mod model;
 pub mod options;
 pub mod outbound;
@@ -179,17 +180,18 @@ pub fn assigned_ports(text: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// `text` with `[<section>] startup` set to `target`, for `ysf` and `dstar`:
-/// what link control's "keep after restart" applies (#610). Every other value
-/// stays as it is; comments are dropped, as with `PUT /api/v1/config`. `None`
-/// when `text` isn't TOML or has a `<section>` that isn't a table.
+/// `text` with `[<section>] default_link` set to `target`, for `ysf` and
+/// `dstar`: what link control's "keep after restart" applies (#610). Every
+/// other value stays as it is; comments are dropped, as with
+/// `PUT /api/v1/config`. `None` when `text` isn't TOML or has a `<section>`
+/// that isn't a table.
 #[must_use]
-pub fn with_startup(text: &str, section: &str, target: &str) -> Option<String> {
+pub fn with_default_link(text: &str, section: &str, target: &str) -> Option<String> {
     let mut doc: toml::Table = text.parse().ok()?;
     doc.entry(section)
         .or_insert_with(|| toml::Value::Table(toml::Table::new()))
         .as_table_mut()?
-        .insert("startup".into(), target.into());
+        .insert("default_link".into(), target.into());
     toml::to_string(&doc).ok()
 }
 
@@ -452,26 +454,26 @@ mod tests {
 
     /// "Keep after restart" changes one key and nothing else (#610).
     #[test]
-    fn the_startup_is_set_and_nothing_else() {
+    fn the_default_link_is_set_and_nothing_else() {
         let table = |text: &str| text.parse::<toml::Table>().unwrap();
-        let kept = with_startup(
-            "[ysf]\nenabled = true\nstartup = \"FCS00120\"\nrevert = true\n",
+        let kept = with_default_link(
+            "[ysf]\nenabled = true\ndefault_link = \"FCS00120\"\nrevert = true\n",
             "ysf",
             "US-KCWide",
         )
         .unwrap();
         assert_eq!(
             table(&kept),
-            table("[ysf]\nenabled = true\nstartup = \"US-KCWide\"\nrevert = true\n")
+            table("[ysf]\nenabled = true\ndefault_link = \"US-KCWide\"\nrevert = true\n")
         );
         // A section that isn't there yet is added.
-        let added = with_startup("[station]\ncallsign = \"N0CALL\"\n", "dstar", "XRF757 C");
+        let added = with_default_link("[station]\ncallsign = \"N0CALL\"\n", "dstar", "XRF757 C");
         assert_eq!(
             table(&added.unwrap()),
-            table("[station]\ncallsign = \"N0CALL\"\n[dstar]\nstartup = \"XRF757 C\"\n")
+            table("[station]\ncallsign = \"N0CALL\"\n[dstar]\ndefault_link = \"XRF757 C\"\n")
         );
-        assert_eq!(with_startup("ysf = 1\n", "ysf", "US-KCWide"), None);
-        assert_eq!(with_startup("not toml", "ysf", "US-KCWide"), None);
+        assert_eq!(with_default_link("ysf = 1\n", "ysf", "US-KCWide"), None);
+        assert_eq!(with_default_link("not toml", "ysf", "US-KCWide"), None);
     }
 
     #[test]

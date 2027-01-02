@@ -1274,6 +1274,7 @@ export interface Messages {
   'sidebar.nav': Record<never, never>
   'sidebar.signOut': Record<never, never>
   'sidebar.signOutTitle': { user: string | number }
+  'simple.addresses': Record<never, never>
   'simple.age.days': { n: string | number }
   'simple.age.hours': { n: string | number }
   'simple.age.minutes': { n: string | number }
@@ -1291,6 +1292,8 @@ export interface Messages {
   'simple.lastHeardRegion': Record<never, never>
   'simple.loss': Record<never, never>
   'simple.modeSlot': { mode: string | number; slot: string | number }
+  'simple.moreAddresses': { count: string | number }
+  'simple.noAddress': Record<never, never>
   'simple.nothingYet': Record<never, never>
   'simple.onAir': Record<never, never>
   'simple.recent': Record<never, never>

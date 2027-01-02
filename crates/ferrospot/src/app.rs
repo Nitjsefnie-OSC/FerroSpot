@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::apply::{self, ApplyError, Paths, Services};
 use crate::auth::policy::RouterExt as _;
+use crate::auth::viewer::Local;
 use crate::auth::{Auth, Principal};
 use crate::feed::{BrokerTarget, Feed};
 use crate::host::Authority;
@@ -599,8 +600,7 @@ async fn config_band_plan() -> Json<serde_json::Value> {
 
 /// The config in use, if there is a valid one (blocking: reads the file).
 fn applied_config(state: &State) -> Option<ferrospot_config::Config> {
-    let text = std::fs::read_to_string(&state.config_path).ok()?;
-    ferrospot_config::load_toml(&text).ok()
+    crate::stored::config(&state.config_path)
 }
 
 /// Check the modes `config` turns on against the modem (#419): against the
@@ -693,8 +693,10 @@ async fn config_validate(
 /// `options` string `[hidden]`; sent back unchanged, they keep the stored
 /// values. The file is parsed and written out again, so comments and layout
 /// are not returned. A file that doesn't parse is `409` without its text.
+/// Keys renamed since an earlier release are shown under their new names
+/// (#841), as every reader takes the file.
 async fn config_get(AxState(state): AxState<Arc<State>>) -> Response {
-    match tokio::fs::read_to_string(&state.config_path).await {
+    match crate::stored::read_async(&state.config_path).await {
         Ok(text) => match ferrospot_config::secrets::redacted_toml(&text) {
             Ok(shown) => (
                 [(header::CONTENT_TYPE, "application/toml; charset=utf-8")],
@@ -777,8 +779,14 @@ async fn config_put(
 
 /// `body` with the DMR ID fix made when the query has `fix=dmr_id`: the
 /// user confirmed the fix a refused answer offered (#490, decision 97).
-/// Unchanged when there is none to make.
+/// Unchanged when there is none to make. Keys renamed since an earlier
+/// release are renamed first (#841), so a page opened before an update can
+/// still check and save its changes.
 pub(crate) fn confirmed_fix(query: Option<&str>, body: Bytes) -> Bytes {
+    let body = std::str::from_utf8(&body)
+        .ok()
+        .and_then(crate::stored::renamed)
+        .map_or(body, Bytes::from);
     if !query
         .unwrap_or_default()
         .split('&')
@@ -1043,21 +1051,24 @@ pub(crate) fn config_put_response(
 async fn status(
     AxState(state): AxState<Arc<State>>,
     principal: Option<axum::Extension<Principal>>,
+    Local(local): Local,
 ) -> Response {
     let body = status_json(
         &state.feed.snapshot(),
         crate::auth::viewer::is_viewer(principal.as_ref()),
+        local,
     );
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-/// The status snapshot as JSON text, redacted for a viewer.
-fn status_json(snapshot: &crate::feed::Snapshot, viewer: bool) -> String {
+/// The status snapshot as JSON text, redacted for a viewer; the host's
+/// addresses stay for the local kiosk (decision 145).
+fn status_json(snapshot: &crate::feed::Snapshot, viewer: bool, local: bool) -> String {
     if !viewer {
         return serde_json::to_string(snapshot).unwrap_or_default();
     }
     let mut value = serde_json::to_value(snapshot).unwrap_or_default();
-    crate::auth::viewer::redact_status(&mut value);
+    crate::auth::viewer::redact_status(&mut value, local);
     value.to_string()
 }
 
@@ -1089,6 +1100,7 @@ enum StreamEvent {
 async fn status_stream(
     AxState(state): AxState<Arc<State>>,
     principal: Option<axum::Extension<Principal>>,
+    Local(local): Local,
     headers: HeaderMap,
 ) -> Response {
     use axum::response::sse::{Event, Sse};
@@ -1182,7 +1194,7 @@ async fn status_stream(
             }
             let event = match next {
                 StreamEvent::Status => {
-                    let data = status_json(&feed.snapshot(), *viewer);
+                    let data = status_json(&feed.snapshot(), *viewer, local);
                     Event::default().event("status").data(data)
                 }
                 StreamEvent::Heartbeat => Event::default()
@@ -1201,7 +1213,7 @@ async fn status_stream(
 /// Whether the on-disk config exists and is valid. Never echoes its contents:
 /// `errors` says where each mistake is and how to fix it, without excerpts.
 pub(crate) async fn config_status(AxState(state): AxState<Arc<State>>) -> Json<serde_json::Value> {
-    let result = match tokio::fs::read_to_string(&state.config_path).await {
+    let result = match crate::stored::read_async(&state.config_path).await {
         Err(_) => json!({ "present": false, "valid": false }),
         Ok(text) => {
             let paths = state.paths.clone();
@@ -2625,7 +2637,7 @@ mod tests {
             );
             let (_, data) = st.feed.snapshot_event(crate::stream::Topics::DEFAULT);
             let mut v: serde_json::Value = serde_json::from_str(&data).unwrap();
-            crate::auth::viewer::redact_snapshot(&mut v);
+            crate::auth::viewer::redact_snapshot(&mut v, false);
             (
                 st.feed.snapshot().station.is_some(),
                 v["status"].get("station").is_some(),

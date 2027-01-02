@@ -617,7 +617,7 @@ pub fn ysf_gateway_ini(config: &Config, rt: &Runtime) -> Result<String, IniError
     mqtt_section(&mut ini, "Address", "ysf-gateway", config, rt);
 
     ini.section("Network");
-    if let Some(startup) = &ysf.startup {
+    if let Some(startup) = &ysf.default_link {
         ini.set("Startup", startup);
     }
     if let Some(options) = &ysf.options {
@@ -715,8 +715,8 @@ pub fn dstar_gateway_cfg(config: &Config, rt: &Runtime) -> Result<String, IniErr
         .set("address", "127.0.0.1")
         .set("port", DSTAR_HOST_PORT)
         .set("type", "hb")
-        .set("reflector", dstar.startup.as_deref().unwrap_or(""))
-        .set("reflectorAtStartup", dstar.startup.is_some())
+        .set("reflector", dstar.default_link.as_deref().unwrap_or(""))
+        .set("reflectorAtStartup", dstar.default_link.is_some())
         .set("reflectorReconnect", dstar.reconnect.as_str())
         .set("frequency", mhz(config.rf.tx_frequency_hz))
         .set("offset", &offset)
@@ -1257,7 +1257,7 @@ mod tests {
         config.rf.rx_frequency_hz = 433_650_000;
         config.rf.tx_frequency_hz = 438_650_000;
         config.dstar = toml::from_str(
-            "enabled = true\nstartup = \"XRF757 C\"\nreconnect = \"30\"\nlanguage = \"english_us\"",
+            "enabled = true\ndefault_link = \"XRF757 C\"\nreconnect = \"30\"\nlanguage = \"english_us\"",
         )
         .unwrap();
         assert_eq!(crate::validate(&config), Vec::new());

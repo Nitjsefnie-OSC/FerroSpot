@@ -1,6 +1,6 @@
 [ysf]
 enabled = true
-startup = "US-KCWide"
+default_link = "US-KCWide"
 suffix = "ND"
 options = "20;21;"
 inactivity_timeout_min = 20

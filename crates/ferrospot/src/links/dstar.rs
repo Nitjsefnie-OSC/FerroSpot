@@ -8,8 +8,8 @@
 //!   name says. A reflector its host files don't list only logs a warning, so
 //!   the state afterwards shows whether it took.
 //! - `unlink`: `UNL` for each link the gateway reports.
-//! - `keep` (#610) sends nothing: it sets `dstar.startup` to the target and
-//!   the config is applied once no call is on air ([`Plan::Config`]).
+//! - `keep` (#610) sends nothing: it sets `dstar.default_link` to the target
+//!   and the config is applied once no call is on air ([`Plan::Config`]).
 //!
 //! After either, the provider reads the links again and puts them in the
 //! snapshot, so the stream's `link` event (`dstar_links`) follows at once.
@@ -105,10 +105,10 @@ impl Provider for Dstar {
         let dstar = &ctx.config.dstar;
         let minutes = dstar.reconnect.as_str().parse().unwrap_or(0);
         Some(json!({
-            "startup": dstar.startup,
+            "startup": dstar.default_link,
             // No D-Star host file is checked for the startup reflector.
             "found": null,
-            "quiet": quiet(minutes, dstar.startup.is_some()),
+            "quiet": quiet(minutes, dstar.default_link.is_some()),
             "fixed": dstar.reconnect == DstarReconnect::Fixed,
         }))
     }
@@ -119,7 +119,7 @@ impl Provider for Dstar {
             Action::Unlink => None,
             Action::Keep => {
                 let startup = target(ctx, request.target.as_deref().unwrap_or(""))?;
-                let toml = ferrospot_config::with_startup(ctx.config_text, "dstar", &startup)
+                let toml = ferrospot_config::with_default_link(ctx.config_text, "dstar", &startup)
                     .ok_or_else(Refusal::settings_file)?;
                 return Ok(Plan::Config {
                     toml,

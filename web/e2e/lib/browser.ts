@@ -144,6 +144,22 @@ export async function waitForLogs(page: Page, n = 1, timeout = 60_000) {
     .toBeGreaterThanOrEqual(n)
 }
 
+/** Let finite animations end (a sheet fading in, a toast sliding up), so axe
+ * measures contrast and a screenshot shows what people read, not a
+ * half-transparent first frame. Endless ones (the on-air pulse, a spinner)
+ * are left running: waiting on them would never return. A cancelled
+ * animation counts as done (#951). */
+export async function animationsDone(page: Page) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getComputedTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => undefined)),
+    ),
+  )
+}
+
 /** Wait until the About pages have loaded what they fetch (the version,
  * the notice lists): until then they show a skeleton (`aria-busy`). */
 export async function waitForLoaded(page: Page, timeout = 60_000) {
@@ -161,6 +177,36 @@ export async function waitForRouteData(page: Page, route: Route) {
   else if (route.path.startsWith('/about')) await waitForLoaded(page)
   // The simple view's hero, past its connecting line (#36).
   else if (route.path === '/simple') await expect(page.locator('[data-testid="simple-now"]:not([data-state="loading"])')).toBeVisible()
+}
+
+/** Let the live data stand still from the call this returns on: later calls,
+ * links and states are dropped. Heartbeats still pass, so the page stays
+ * live. For a test that reads a page twice and has to find the same calls
+ * and card heights (#769). Call before `goto`, and hold once the data the
+ * test needs is there. */
+export async function holdableData(page: Page): Promise<() => Promise<void>> {
+  await page.addInitScript(() => {
+    type Listener = EventListenerOrEventListenerObject
+    type Add = (type: string, listener: Listener, opts?: boolean | AddEventListenerOptions) => void
+    const w = window as unknown as { __held?: boolean }
+    const add = EventSource.prototype.addEventListener as Add
+    EventSource.prototype.addEventListener = function (this: EventSource, type: string, listener: Listener, opts?: boolean | AddEventListenerOptions) {
+      if (['open', 'error', 'heartbeat'].includes(type)) return add.call(this, type, listener, opts)
+      const unlessHeld = (ev: Event) => {
+        if (w.__held) return
+        if (typeof listener === 'function') listener.call(this, ev)
+        else listener.handleEvent(ev)
+      }
+      add.call(this, type, unlessHeld, opts)
+    } as EventSource['addEventListener']
+  })
+  return () =>
+    page.evaluate(async () => {
+      ;(window as unknown as { __held?: boolean }).__held = true
+      // An event that just came is drawn about a frame later (BATCH_MS in
+      // src/stream.ts).
+      await new Promise((drawn) => setTimeout(drawn, 100))
+    })
 }
 
 /** Keep a signed-in tab on the dashboard of an instance with no config or

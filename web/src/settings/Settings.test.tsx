@@ -542,7 +542,7 @@ describe('Settings', () => {
     // DMR is still on: its networks stay.
     expect(screen.getByRole('heading', { name: 'DMR networks' })).toBeInTheDocument()
     // The value is kept: the draft changes only the switch.
-    expect(editor.get().draft).toMatchObject({ ysf: { enabled: false, startup: 'DEMO-REFLECTOR' } })
+    expect(editor.get().draft).toMatchObject({ ysf: { enabled: false, default_link: 'DEMO-REFLECTOR' } })
     await settle()
     expect(screen.getByTestId('config-bar')).toHaveTextContent('1 change')
     fireEvent.click(screen.getByRole('button', { name: 'Review and apply' }))
@@ -581,7 +581,7 @@ describe('Settings', () => {
   it('names the mode when the hotspot refuses a setting of a mode that is off (#355)', async () => {
     serve((method, url) =>
       method === 'POST' && url.pathname === '/api/v1/config/validate'
-        ? new Response(JSON.stringify({ valid: false, errors: [{ path: 'ysf.startup', kind: 'invalid_value', message: 'must not be empty' }], more: 0 }), {
+        ? new Response(JSON.stringify({ valid: false, errors: [{ path: 'ysf.default_link', kind: 'invalid_value', message: 'must not be empty' }], more: 0 }), {
             status: 422,
             headers: { 'Content-Type': 'application/json' },
           })

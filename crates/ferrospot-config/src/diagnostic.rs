@@ -166,6 +166,10 @@ impl ParseError {
             .as_ref()
             .and_then(|s| path_at(source, s.start))
             .unwrap_or_default();
+        let (message, hint) = match crate::migrate::renamed(&path) {
+            Some(r) if kind == Kind::UnknownKey => renamed_key(r, source),
+            _ => (message, hint),
+        };
         Self(Box::new(Parsed {
             message,
             span,
@@ -665,6 +669,29 @@ fn secret_continuation_lines(source: &str) -> Vec<bool> {
         }
     }
     out
+}
+
+/// The message and hint for a key that was renamed (#841): the hotspot
+/// renames it itself wherever it reads a config, so this is a table that
+/// has both names, or an old key written in a way the rename doesn't match.
+fn renamed_key(r: &crate::migrate::Rename, source: &str) -> (String, Option<String>) {
+    let crate::migrate::Rename { table, old, new } = *r;
+    let both = source
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|doc| doc.get(table)?.as_table()?.get(new).map(|_| ()))
+        .is_some();
+    if both {
+        (
+            format!("[{table}] has both `{old}` (the old name) and `{new}`"),
+            Some(format!("Keep `{new}` and remove the `{old}` line.")),
+        )
+    } else {
+        (
+            format!("`{old}` is the old name of `{new}`"),
+            Some(format!("Rename it `{new}`.")),
+        )
+    }
 }
 
 /// The dotted path of the innermost key at byte `offset`, if the document

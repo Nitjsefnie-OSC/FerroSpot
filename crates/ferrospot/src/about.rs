@@ -415,10 +415,7 @@ impl Checker {
 
     /// `[updates]` of the config on disk; the defaults without a valid one.
     pub fn settings(&self) -> Updates {
-        std::fs::read_to_string(&self.config)
-            .ok()
-            .and_then(|text| ferrospot_config::load_toml(&text).ok())
-            .map_or_else(Updates::default, |c| c.updates)
+        crate::stored::config(&self.config).map_or_else(Updates::default, |c| c.updates)
     }
 
     /// The last check's answer.

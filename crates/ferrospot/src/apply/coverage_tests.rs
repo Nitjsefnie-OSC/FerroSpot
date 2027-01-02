@@ -133,7 +133,7 @@ fn reconcile_write_failure_restarts_nothing() {
     apply(EXAMPLE, &t.paths, &Recorder::default()).unwrap();
     let edited = EXAMPLE.replace(
         "[ysf]\nenabled = true\n",
-        "[ysf]\nenabled = true\nstartup = \"FCS00120\"\n",
+        "[ysf]\nenabled = true\ndefault_link = \"FCS00120\"\n",
     );
     std::fs::write(&t.paths.config, edited).unwrap();
     let dir = &t.paths.rendered_dir;
@@ -155,7 +155,7 @@ fn reconcile_write_failure_restarts_nothing() {
     assert!(services.restarted.lock().unwrap().is_empty());
 }
 
-// --- ysf.startup against YSFHosts.json (#192) -----------------------------
+// --- ysf.default_link against YSFHosts.json (#192) ------------------------
 
 pub(crate) const HOSTS: &str = r#"{"reflectors":[
     {"designator":"32453","country":"US","name":"KCWide","use_xx_prefix":false}
@@ -164,8 +164,8 @@ pub(crate) const HOSTS: &str = r#"{"reflectors":[
 /// The example config with YSF linking to `startup` at start.
 pub(crate) fn with_startup(startup: &str) -> String {
     EXAMPLE.replace(
-        "# startup = \"US-KCWide\"",
-        &format!("startup = \"{startup}\""),
+        "# default_link = \"US-KCWide\"",
+        &format!("default_link = \"{startup}\""),
     )
 }
 
@@ -182,7 +182,7 @@ fn an_unknown_ysf_startup_is_refused_with_a_suggestion() {
     match apply(&with_startup("KCWide"), &t.paths, &Recorder::default()) {
         Err(ApplyError::Invalid(errors)) => {
             assert_eq!(errors.len(), 1);
-            assert_eq!(errors[0].path, "ysf.startup");
+            assert_eq!(errors[0].path, "ysf.default_link");
             assert!(
                 errors[0].message.ends_with("Did you mean US-KCWide?"),
                 "{errors:?}"
@@ -204,7 +204,7 @@ fn without_a_host_file_the_startup_is_applied_unchecked() {
     let w = warnings(&config, check);
     assert_eq!(
         w.iter().map(|w| w.path.as_str()).collect::<Vec<_>>(),
-        ["ysf.startup"]
+        ["ysf.default_link"]
     );
 }
 
@@ -304,6 +304,64 @@ fn reconcile_renders_a_stored_unknown_startup() {
     assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
     let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
     assert!(ini.contains("\nStartup=KCWide\n"), "{ini}");
+}
+
+/// The stored config with YSF's and D-Star's default link under their old
+/// name, `startup` (#841).
+fn with_old_keys() -> String {
+    EXAMPLE.replace(
+        "# default_link = \"FCS00120\"",
+        "startup = \"FCS00120\" # the club's room",
+    ) + "\n[dstar]\nenabled = false\n# kept\nstartup = \"XRF757 C\"\n"
+}
+
+/// An image update reads the old keys without writing the file (#841): its
+/// bytes stay as the older image wrote them, so a rollback (decision 94)
+/// needs nothing, and every reader of the file loads it.
+#[test]
+fn reconcile_reads_old_keys_without_changing_the_stored_config() {
+    let t = TempLayout::new("old-keys");
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&t.paths.config, with_old_keys()).unwrap();
+    let mtime = || {
+        std::fs::metadata(&t.paths.config)
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = mtime();
+    assert!(reconcile(&t.paths, &Recorder::default()).unwrap().is_some());
+    assert_eq!(
+        std::fs::read(&t.paths.config).unwrap(),
+        with_old_keys().as_bytes()
+    );
+    assert_eq!(mtime(), before);
+    let ini = std::fs::read_to_string(t.paths.rendered_dir.join("YSFGateway.ini")).unwrap();
+    assert!(ini.contains("\nStartup=FCS00120\n"), "{ini}");
+
+    // The readers that follow the file, as the server starts them.
+    assert!(station_config(&t.paths).is_some());
+    assert!(broker_target(&t.paths).is_some());
+    assert!(dmr_id_source(&t.paths).is_some());
+    assert!(talkgroup_source(&t.paths).is_some());
+    assert!(reflector_source(&t.paths).is_some());
+    assert!(gps_source(&t.paths).is_some());
+    assert!(crate::tls::settings_on_disk(&t.paths.config).is_some());
+    let config = crate::stored::config(&t.paths.config).unwrap();
+    assert_eq!(config.ysf.default_link.as_deref(), Some("FCS00120"));
+    assert_eq!(config.dstar.default_link.as_deref(), Some("XRF757 C"));
+    // A preview compares with it rather than calling it invalid.
+    let renamed = crate::stored::renamed(&with_old_keys()).unwrap();
+    let preview = preview::preview(&renamed, &t.paths).unwrap();
+    assert_eq!(preview.current, preview::Current::Valid);
+    assert!(preview.changes.changes.is_empty(), "{:?}", preview.changes);
+
+    // A second start leaves it alone too.
+    reconcile(&t.paths, &Recorder::default()).unwrap();
+    assert_eq!(
+        std::fs::read(&t.paths.config).unwrap(),
+        with_old_keys().as_bytes()
+    );
 }
 
 #[test]

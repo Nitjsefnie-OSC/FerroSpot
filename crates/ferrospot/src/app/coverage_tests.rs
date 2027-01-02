@@ -362,7 +362,7 @@ async fn ysf_startup_is_checked_against_the_host_file() {
         let (code, body) = call(app(), req).await;
         assert_eq!(code, StatusCode::OK);
         let body = json(&body);
-        assert_eq!(body["warnings"][0]["path"], "ysf.startup");
+        assert_eq!(body["warnings"][0]["path"], "ysf.default_link");
         assert!(
             body["warnings"][0]["message"]
                 .as_str()
@@ -375,7 +375,7 @@ async fn ysf_startup_is_checked_against_the_host_file() {
     let (code, body) = call(app(), validate(unknown)).await;
     assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
     let body = json(&body);
-    assert_eq!(body["errors"][0]["path"], "ysf.startup");
+    assert_eq!(body["errors"][0]["path"], "ysf.default_link");
     assert!(
         body["errors"][0]["message"]
             .as_str()
@@ -387,7 +387,7 @@ async fn ysf_startup_is_checked_against_the_host_file() {
     assert_eq!(code, StatusCode::OK);
     let body = json(&body);
     assert_eq!(body["valid"], true);
-    assert_eq!(body["warnings"][0]["path"], "ysf.startup");
+    assert_eq!(body["warnings"][0]["path"], "ysf.default_link");
     assert!(
         body["warnings"][0]["message"]
             .as_str()
@@ -398,4 +398,103 @@ async fn ysf_startup_is_checked_against_the_host_file() {
     let (code, body) = call(app(), validate(with_startup("US-KCWide"))).await;
     assert_eq!(code, StatusCode::OK);
     assert_eq!(json(&body)["warnings"], serde_json::json!([]));
+}
+
+/// A page opened before an update still sends `ysf.startup` (#841): the
+/// config endpoints rename it, and the apply stores it as `default_link`.
+/// A table with both names is refused, naming both.
+#[tokio::test]
+async fn a_config_with_old_keys_is_checked_and_saved_under_the_new_names() {
+    let t = TempLayout::new("old-keys-api");
+    let old = EXAMPLE.replace("# default_link = \"FCS00120\"", "startup = \"FCS00120\"");
+    let send = |method: Method, uri: &str, text: &str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, TOML)
+            .body(Body::from(text.to_owned()))
+            .unwrap()
+    };
+    let app = || app_with(&t, Recorder::default());
+    for (method, uri) in [
+        (Method::POST, "/api/v1/config/validate"),
+        (Method::POST, preview::PATH),
+        (Method::PUT, "/api/v1/config"),
+    ] {
+        let (code, body) = call(app(), send(method, uri, &old)).await;
+        assert_eq!(
+            code,
+            StatusCode::OK,
+            "{uri}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    let saved = std::fs::read_to_string(&t.paths.config).unwrap();
+    assert!(
+        saved.contains("\ndefault_link = \"FCS00120\"     # FCS room"),
+        "{saved}"
+    );
+    assert!(!saved.contains("startup ="), "{saved}");
+
+    let both = old.replace("[ysf]\n", "[ysf]\ndefault_link = \"FCS00290\"\n");
+    let named = "[ysf] has both `startup` (the old name) and `default_link`";
+    let (code, body) = call(app(), send(Method::PUT, "/api/v1/config", &both)).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = json(&body);
+    let message = body["errors"][0]["message"].as_str().unwrap();
+    assert!(message.ends_with(named), "{body}");
+    assert_eq!(std::fs::read_to_string(&t.paths.config).unwrap(), saved);
+    let (code, body) = call(app(), send(Method::POST, "/api/v1/config/validate", &both)).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    let body = json(&body);
+    assert_eq!(body["errors"][0]["path"], "ysf.startup", "{body}");
+    assert_eq!(body["errors"][0]["message"], named);
+    assert_eq!(
+        body["errors"][0]["hint"],
+        "Keep `default_link` and remove the `startup` line."
+    );
+}
+
+/// A stored config with an old key (#841) is shown under the new name and
+/// stays as it is until a save, which writes the new name with the file's
+/// comments and stored secrets kept.
+#[tokio::test]
+async fn a_stored_config_with_old_keys_is_shown_and_saved_under_the_new_names() {
+    let t = TempLayout::new("old-keys-stored");
+    let old = EXAMPLE.replace("# default_link = \"FCS00120\"", "startup = \"FCS00120\"")
+        + "\n[mqtt]\nmode = \"external\"\nhost = \"broker.lan\"\n\
+           username = \"hotspot\"\npassword = \"fixture-stored-password\"\n";
+    std::fs::create_dir_all(t.paths.config.parent().unwrap()).unwrap();
+    std::fs::write(&t.paths.config, &old).unwrap();
+    let app = || app_with(&t, Recorder::default());
+    let get = |uri: &str| Request::get(uri).body(Body::empty()).unwrap();
+
+    let (code, body) = call(app(), get("/api/v1/config")).await;
+    assert_eq!(code, StatusCode::OK);
+    let shown = String::from_utf8(body).unwrap();
+    assert!(shown.contains("default_link = \"FCS00120\""), "{shown}");
+    assert!(!shown.contains("startup"), "{shown}");
+    assert!(!shown.contains("fixture-stored-password"), "{shown}");
+    let (code, body) = call(app(), get("/api/v1/config/status")).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(json(&body)["valid"], true, "{}", json(&body));
+    assert_eq!(std::fs::read_to_string(&t.paths.config).unwrap(), old);
+
+    // Sent back as shown: the secret placeholder keeps the stored password.
+    let put = Request::put("/api/v1/config")
+        .header(header::CONTENT_TYPE, TOML)
+        .body(Body::from(shown))
+        .unwrap();
+    let (code, body) = call(app(), put).await;
+    assert_eq!(code, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let saved = std::fs::read_to_string(&t.paths.config).unwrap();
+    assert!(
+        saved.contains("\ndefault_link = \"FCS00120\"     # FCS room"),
+        "{saved}"
+    );
+    assert!(!saved.contains("startup ="), "{saved}");
+    assert!(
+        saved.contains("password = \"fixture-stored-password\""),
+        "{saved}"
+    );
 }
