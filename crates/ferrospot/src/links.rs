@@ -299,9 +299,10 @@ fn refuse(status: StatusCode, message: &str) -> Response {
 
 const NO_CONFIG: &str = "This hotspot has no working settings yet. Set it up in Settings first.";
 
-/// The applied config and its text, when there is a valid one.
+/// The applied config and its text, when there is a valid one; old keys
+/// renamed (#841), so a link kept after restart writes only the new name.
 fn load(paths: &Paths) -> Option<(Config, String)> {
-    let text = std::fs::read_to_string(&paths.config).ok()?;
+    let text = crate::stored::read(&paths.config).ok()?;
     let config = ferrospot_config::load_toml(&text).ok()?;
     Some((config, text))
 }
@@ -694,9 +695,10 @@ async fn keep_link(state: &Arc<State>, keep: Keep) -> Result<crate::apply::Repor
 /// Why a save didn't happen.
 type Why = Box<dyn std::error::Error + Send + Sync>;
 
-/// The config on disk with the startup link `keep` makes.
+/// The config on disk, its old keys renamed (#841), with the startup link
+/// `keep` makes.
 fn saved_text(paths: &crate::apply::Paths, keep: &Keep) -> Result<String, &'static str> {
-    std::fs::read_to_string(&paths.config)
+    crate::stored::read(&paths.config)
         .ok()
         .and_then(|text| keep(&text))
         .ok_or("the settings file can't be read or changed")

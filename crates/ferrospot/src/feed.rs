@@ -175,6 +175,11 @@ pub struct Snapshot {
     /// windows of two hotspots differ. `None` when it can't be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    /// The host's IP addresses by interface (#972, `crate::host_addrs`):
+    /// empty when it has none, `None` while unknown. Only the local kiosk
+    /// and signed-in users get it (decision 145, `auth/viewer.rs`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub addresses: Option<Vec<crate::host_addrs::Iface>>,
     /// This radio's stable id (#181, `crate::radio`), the same across
     /// restarts and upgrades: what a fleet hub (#45) tells radios apart by.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -264,7 +269,9 @@ const MAX_HOST_LEN: usize = 64;
 
 /// The host name as the kernel reports it. With host networking (the compose
 /// example and the quadlet) that is the Pi's own name; otherwise the
-/// container's (`hostname:` in compose, `HostName=` in a quadlet).
+/// container's (`hostname:` in compose, `HostName=` in a quadlet). The host's
+/// addresses ([`crate::host_addrs`]) have the same limit: bridged, they are
+/// the container's, and sent as unknown when they are a default bridge's.
 #[must_use]
 pub fn host_name() -> Option<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
@@ -780,6 +787,16 @@ impl Feed {
             let changed = s.host != host;
             s.radio_name.clone_from(&host);
             s.host = host;
+            changed
+        });
+    }
+
+    /// Set the host's addresses ([`crate::host_addrs::read`]); announced
+    /// only when they changed.
+    pub fn set_addresses(&self, addresses: Option<Vec<crate::host_addrs::Iface>>) {
+        self.update(|s| {
+            let changed = s.addresses != addresses;
+            s.addresses = addresses;
             changed
         });
     }
@@ -1563,6 +1580,45 @@ mod tests {
         feed.set_host(None);
         let json = serde_json::to_value(feed.snapshot()).unwrap();
         assert!(json.get("host").is_none());
+    }
+
+    /// #972: the host's addresses go out on a change only, in the status
+    /// and in the typed stream's `modem` event.
+    #[test]
+    fn addresses_are_sent_when_they_change() {
+        let feed = Feed::default();
+        let mut rx = feed.subscribe();
+        let mut events = feed.hub().subscribe();
+        let eth0 = |ip: &str| {
+            Some(vec![crate::host_addrs::Iface {
+                name: "eth0".into(),
+                ipv4: Some(ip.parse().unwrap()),
+                ipv6: None,
+            }])
+        };
+        feed.set_addresses(eth0("192.168.1.20"));
+        assert!(rx.try_recv().is_ok(), "known now");
+        let e = events.try_recv().unwrap();
+        assert_eq!(e.kind, crate::stream::Kind::Modem);
+        let data: serde_json::Value = serde_json::from_str(&e.data).unwrap();
+        assert_eq!(data["addresses"][0]["ipv4"], "192.168.1.20");
+        feed.set_addresses(eth0("192.168.1.20"));
+        assert!(rx.try_recv().is_err(), "the same list is no change");
+        assert!(events.try_recv().is_err());
+        feed.set_addresses(eth0("192.168.1.21"));
+        assert!(rx.try_recv().is_ok(), "a DHCP renew");
+        feed.set_addresses(Some(vec![]));
+        assert_eq!(
+            serde_json::to_value(feed.snapshot()).unwrap()["addresses"],
+            serde_json::json!([])
+        );
+        feed.set_addresses(None);
+        assert!(
+            serde_json::to_value(feed.snapshot())
+                .unwrap()
+                .get("addresses")
+                .is_none()
+        );
     }
 
     #[test]

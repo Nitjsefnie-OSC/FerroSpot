@@ -29,6 +29,7 @@ mod gps;
 mod hat;
 mod healthcheck;
 mod host;
+mod host_addrs;
 mod info;
 mod layout;
 mod links;
@@ -40,6 +41,7 @@ mod proxy;
 mod radio;
 mod reflectors;
 mod setup_draft;
+mod stored;
 mod stream;
 mod supervise;
 mod system;
@@ -310,6 +312,7 @@ async fn main() -> anyhow::Result<()> {
     let state = app::State::with_shutdown(paths, services, shutdown_rx, auth);
     tokio::spawn(feed::run(Arc::clone(&state.feed), state.broker.subscribe()));
     dstar::spawn_poller(state.paths.clone(), Arc::clone(&state.feed));
+    tokio::spawn(host_addrs::run(Arc::clone(&state.feed)));
     tokio::spawn(info::run(
         state.broker.subscribe(),
         info::Sources::new(state.paths.rendered_dir.clone()),

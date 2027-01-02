@@ -49,8 +49,10 @@ const OWN: [&str; 10] = [
 pub fn map(file: &IniFile, report: &mut Report, draft: &mut Draft) {
     let mut m = Map { file, report };
     let ysf = &mut draft.config.ysf;
-    if let Some(startup) = m.get(&NETWORK, "Startup", "ysf.startup", |v| Some(non_empty(v))) {
-        ysf.startup = startup;
+    if let Some(startup) = m.get(&NETWORK, "Startup", "ysf.default_link", |v| {
+        Some(non_empty(v))
+    }) {
+        ysf.default_link = startup;
     }
     if let Some(options) = m.get(&NETWORK, "Options", "ysf.options", dg_ids) {
         ysf.options = options;

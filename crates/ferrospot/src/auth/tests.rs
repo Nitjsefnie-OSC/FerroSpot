@@ -1657,6 +1657,122 @@ async fn the_hat_uuid_is_for_signed_in_users() {
     );
 }
 
+/// The host's addresses (#972, decision 145): signed-in users and the
+/// hotspot's own kiosk get them; any other viewer, and a loopback request
+/// that came through a proxy, doesn't, in the status and in the stream.
+#[tokio::test]
+async fn host_addresses_are_for_the_kiosk_and_signed_in_users() {
+    let t = with_example("policy-addresses");
+    let auth = auth();
+    auth.ensure_setup_code();
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    let state = State::with_shutdown(
+        t.paths.clone(),
+        Arc::new(Recorder::default()),
+        rx,
+        Arc::clone(&auth),
+    );
+    state
+        .feed
+        .set_addresses(Some(vec![crate::host_addrs::Iface {
+            name: "eth0".into(),
+            ipv4: Some("192.168.1.20".parse().unwrap()),
+            ipv6: Some("2600:1700:a1b2:10::20".parse().unwrap()),
+        }]));
+    let feed = Arc::clone(&state.feed);
+    let app = router(state);
+    let cookie = cookie_of(&create_admin(&app, &auth).await);
+    let want = json!([{ "name": "eth0", "ipv4": "192.168.1.20", "ipv6": "2600:1700:a1b2:10::20" }]);
+
+    let has = |body: &Value| body.get("addresses").cloned();
+    let user = send(
+        &app,
+        from(
+            "192.168.1.50:5000",
+            with_cookie(get("/api/v1/status"), &cookie),
+        ),
+    )
+    .await;
+    assert_eq!(has(&user.body), Some(want.clone()), "a session");
+    let kiosk = send(&app, from("127.0.0.1:5000", get("/api/v1/status"))).await;
+    assert_eq!(has(&kiosk.body), Some(want.clone()), "the local kiosk");
+    let lan = send(&app, from("192.168.1.50:5000", get("/api/v1/status"))).await;
+    assert_eq!(lan.status, StatusCode::OK);
+    assert_eq!(has(&lan.body), None, "a viewer on the LAN");
+    assert_eq!(lan.body["host"], kiosk.body["host"], "the host name stays");
+    let mut proxied = from("127.0.0.1:5000", get("/api/v1/status"));
+    proxied
+        .headers_mut()
+        .insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+    let proxied = send(&app, proxied).await;
+    assert_eq!(
+        has(&proxied.body),
+        None,
+        "loopback through an untrusted proxy"
+    );
+
+    // The typed stream: its first snapshot, then the live `modem` event a
+    // change of address sends (`Client::next`).
+    let principals = [
+        ("kiosk", "127.0.0.1:5000", true),
+        ("LAN", "192.168.1.50:5000", false),
+    ];
+    let mut streams = Vec::new();
+    for (who, peer, shown) in principals {
+        let res = app
+            .clone()
+            .oneshot(from(peer, get("/api/v1/stream")))
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let (id, snapshot) = next_frame(&mut body, "snapshot").await;
+        assert_eq!(
+            snapshot["status"].get("addresses").is_some(),
+            shown,
+            "{who}: {snapshot}"
+        );
+        streams.push((body, id.expect("the snapshot has an id")));
+    }
+    let renewed = crate::host_addrs::Iface {
+        name: "eth0".into(),
+        ipv4: Some("192.168.1.21".parse().unwrap()),
+        ipv6: None,
+    };
+    feed.set_addresses(Some(vec![renewed]));
+    let renewed = json!([{ "name": "eth0", "ipv4": "192.168.1.21" }]);
+    for ((who, _, shown), (body, _)) in principals.iter().zip(&mut streams) {
+        let modem = next_event(body, "modem").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&modem), want, "{who}, live: {modem}");
+    }
+
+    // A reconnect with `Last-Event-ID` replays that `modem` event, gated the
+    // same way.
+    for ((who, peer, shown), (_, id)) in principals.iter().zip(&streams) {
+        let mut req = from(peer, get("/api/v1/stream"));
+        req.headers_mut()
+            .insert("last-event-id", HeaderValue::from_str(id).unwrap());
+        let res = app.clone().oneshot(req).await.unwrap();
+        let mut body = res.into_body();
+        let modem = next_event(&mut body, "modem").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&modem), want, "{who}, replayed: {modem}");
+    }
+
+    // The status stream's first `status` event.
+    for (who, peer, shown) in principals {
+        let res = app
+            .clone()
+            .oneshot(from(peer, get("/api/v1/status/stream")))
+            .await
+            .unwrap();
+        let mut body = res.into_body();
+        let status = next_event(&mut body, "status").await;
+        let want = shown.then(|| renewed.clone());
+        assert_eq!(has(&status), want, "{who}, status stream: {status}");
+    }
+}
+
 /// The station's lookup default (`[web] lookup`, #304) is in the status
 /// for signed-in users and, while the anonymous view is on, for viewers;
 /// with it off a viewer gets nothing (decision 53).
@@ -1692,6 +1808,11 @@ async fn the_station_lookup_default_reaches_viewers_and_users() {
 
 /// The data of the next SSE event of `event` type on `body`.
 async fn next_event(body: &mut Body, event: &str) -> Value {
+    next_frame(body, event).await.1
+}
+
+/// The id (if any) and data of the next SSE event of `event` type on `body`.
+async fn next_frame(body: &mut Body, event: &str) -> (Option<String>, Value) {
     let want = format!("event: {event}\n");
     loop {
         let frame = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
@@ -1704,8 +1825,12 @@ async fn next_event(body: &mut Body, event: &str) -> Value {
         };
         let text = String::from_utf8_lossy(&data).into_owned();
         if text.contains(&want) {
+            let id = text
+                .lines()
+                .find_map(|l| l.strip_prefix("id: "))
+                .map(str::to_owned);
             let line = text.lines().find(|l| l.starts_with("data: ")).unwrap();
-            return serde_json::from_str(&line["data: ".len()..]).unwrap();
+            return (id, serde_json::from_str(&line["data: ".len()..]).unwrap());
         }
     }
 }
@@ -1762,6 +1887,99 @@ async fn the_typed_stream_tells_viewers_less() {
         .await
         .expect("the stream ends within a heartbeat");
     assert!(end.is_none());
+}
+
+const STREAMS: [&str; 2] = ["/api/v1/stream", "/api/v1/status/stream"];
+
+/// Open a live stream: its body, or `None` when every slot it may have is
+/// taken.
+async fn open_stream(app: &Router, req: Request<Body>) -> Option<Body> {
+    let res = app.clone().oneshot(req).await.unwrap();
+    if res.status() == StatusCode::OK {
+        return Some(res.into_body());
+    }
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({ "error": "too many status stream subscribers" })
+    );
+    None
+}
+
+/// #565: viewers share 24 of the 32 slots, so signed-in users always find
+/// one; the total stays 32, and every stream that ends gives its slot back.
+#[tokio::test]
+async fn viewers_leave_stream_slots_for_signed_in_users() {
+    let t = TempLayout::new("stream-viewer-share");
+    let (app, _, cookie, _) = app_with_admin(&t).await;
+    let viewer = |n: usize| {
+        let addr = format!("192.0.2.{}:5000", n + 1);
+        open_stream(&app, from(&addr, get(STREAMS[n % 2])))
+    };
+    let user = |n: usize| {
+        let req = with_cookie(get(STREAMS[n % 2]), &cookie);
+        open_stream(&app, from("192.0.2.200:5000", req))
+    };
+
+    let mut viewers = Vec::new();
+    for n in 0..24 {
+        viewers.push(viewer(n).await.expect("a slot for a viewer"));
+    }
+    for n in 24..26 {
+        assert!(viewer(n).await.is_none(), "viewer {n} is over the share");
+    }
+    let mut users = Vec::new();
+    for n in 0..8 {
+        users.push(user(n).await.expect("a slot for a signed-in user"));
+    }
+    for n in 0..2 {
+        assert!(user(n).await.is_none(), "32 streams are open");
+    }
+
+    viewers.pop();
+    users.push(user(0).await.expect("the viewer's slot is free again"));
+    assert!(viewer(24).await.is_none(), "32 streams are open");
+    users.pop();
+    viewers.push(viewer(25).await.expect("the user's slot is free again"));
+}
+
+/// #565: one client address holds at most 4 viewer streams, IPv6 by its /64,
+/// and clients without a known address share one allowance.
+#[tokio::test]
+async fn one_address_holds_a_few_viewer_streams() {
+    let t = TempLayout::new("stream-viewer-address");
+    let (app, _, cookie, _) = app_with_admin(&t).await;
+    let request = |addr: Option<&str>, path: &str| match addr {
+        Some(addr) => from(addr, get(path)),
+        None => get(path),
+    };
+    let mut others = Vec::new();
+    for [a, b] in [
+        [Some("192.0.2.1:5000"), Some("192.0.2.1:5001")],
+        [
+            Some("[2001:db8:0:1::1]:5000"),
+            Some("[2001:db8:0:1:f::2]:5000"),
+        ],
+        [None, None],
+    ] {
+        let mut open = Vec::new();
+        for (addr, path) in [(a, 0), (b, 1), (a, 1), (b, 0)] {
+            let stream = open_stream(&app, request(addr, STREAMS[path])).await;
+            open.push(stream.expect("within the allowance"));
+        }
+        for path in STREAMS {
+            let fifth = open_stream(&app, request(b, path)).await;
+            assert!(fifth.is_none(), "{b:?} {path}");
+        }
+        // Signing in lifts the limit; a stream that ends makes room.
+        let signed_in = with_cookie(request(b, STREAMS[0]), &cookie);
+        assert!(open_stream(&app, signed_in).await.is_some(), "{b:?}");
+        open.pop();
+        let again = open_stream(&app, request(b, STREAMS[0])).await;
+        open.push(again.expect("a slot is free again"));
+        others.append(&mut open);
+    }
 }
 
 /// The open health route (#420, decision 86): the build's full version and
@@ -1850,8 +2068,10 @@ async fn the_security_settings_turn_the_anonymous_view_off_and_on() {
     let r = send(&app, put(off, Some(&csrf))).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
 
-    // Off: written in place, applied, effective at once.
-    let commented = format!("# my hotspot\n{EXAMPLE}");
+    // Off: written in place, applied, effective at once. A key stored
+    // under its old name (#841) is saved under the new one.
+    let old_key = EXAMPLE.replacen("# default_link = \"FCS00120\"", "startup = \"FCS00120\"", 1);
+    let commented = format!("# my hotspot\n{old_key}");
     std::fs::write(&t.paths.config, &commented).unwrap();
     let r = send(&app, put(off, Some(&csrf))).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -1860,6 +2080,7 @@ async fn the_security_settings_turn_the_anonymous_view_off_and_on() {
     let file = std::fs::read_to_string(&t.paths.config).unwrap();
     assert!(file.starts_with("# my hotspot\n"), "{file}");
     assert!(file.contains("[auth]\nanonymous_view = false\n"), "{file}");
+    assert!(file.contains("\ndefault_link = \"FCS00120\""), "{file}");
     assert_eq!(
         send(&app, get("/api/v1/status")).await.status,
         StatusCode::UNAUTHORIZED

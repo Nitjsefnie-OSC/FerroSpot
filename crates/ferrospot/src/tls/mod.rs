@@ -324,8 +324,7 @@ impl Https {
 /// `[web.tls]` from the config file on disk; `None` without a valid file.
 #[must_use]
 pub fn settings_on_disk(config: &Path) -> Option<HttpsSettings> {
-    let text = std::fs::read_to_string(config).ok()?;
-    ferrospot_config::load_toml(&text).ok().map(|c| c.web.tls)
+    crate::stored::config(config).map(|c| c.web.tls)
 }
 
 /// What one refresh produced.

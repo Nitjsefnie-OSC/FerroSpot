@@ -85,7 +85,7 @@ pub fn preview(text: &str, paths: &Paths) -> Result<Preview, PreviewError> {
 }
 
 fn current_config(paths: &Paths) -> Result<(Current, Option<Config>), ApplyError> {
-    match std::fs::read_to_string(&paths.config) {
+    match crate::stored::read(&paths.config) {
         Ok(text) => Ok(match ferrospot_config::load_toml(&text) {
             Ok(config) => (Current::Valid, Some(config)),
             Err(_) => (Current::Invalid, None),

@@ -20,7 +20,7 @@ import { setLocalError, setValue } from '../store.ts'
 import './picker.css'
 import { ageDays, arrivedReflectors, filterEntries, findEntry, loadReflectors, STALE_DAYS, type Entry, type Reflectors } from './reflectors.ts'
 
-const PATH = ['ysf', 'startup']
+const PATH = ['ysf', 'default_link']
 const HOSTFILES = '/settings/hostfiles'
 
 type Option = { kind: 'none' } | { kind: 'typed'; value: string } | { kind: 'entry'; entry: Entry }

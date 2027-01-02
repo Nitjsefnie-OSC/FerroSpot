@@ -851,11 +851,12 @@ fn viewers_see_the_position_as_the_precision_allows() {
     let viewer: Value = serde_json::from_str(&viewer_data(&full_view().to_string())).unwrap();
     assert!(viewer["fix"].get("lat").is_none());
     // The typed stream's event and snapshot.
-    let ev = crate::auth::viewer::event_data(Kind::Gps, &full_view().to_string()).unwrap();
+    let ev = crate::auth::viewer::event_data(Kind::Gps, &full_view().to_string(), false).unwrap();
     let ev: Value = serde_json::from_str(&ev).unwrap();
     assert!(ev["fix"].get("lat").is_none());
     let snap = json!({ "status": {}, "gps": full_view() }).to_string();
-    let snap: Value = serde_json::from_str(&crate::auth::viewer::snapshot_data(&snap)).unwrap();
+    let snap: Value =
+        serde_json::from_str(&crate::auth::viewer::snapshot_data(&snap, false)).unwrap();
     assert!(snap["gps"]["fix"].get("lat").is_none());
 }
 
@@ -1099,6 +1100,33 @@ async fn the_settings_are_read_and_changed_in_the_config_file() {
         (status, r["code"].as_str()),
         (StatusCode::UNPROCESSABLE_ENTITY, Some("bad_request"))
     );
+}
+
+/// A stored config with an old key (#841) is read with the new name, and a
+/// save of the GPS settings writes it.
+#[tokio::test]
+async fn the_settings_are_saved_in_a_config_file_with_an_old_key() {
+    let a = app("gps-settings-old-key");
+    let old = crate::apply::tests::EXAMPLE.replacen(
+        "# default_link = \"FCS00120\"",
+        "startup = \"FCS00120\"",
+        1,
+    );
+    std::fs::write(&a.t.paths.config, &old).unwrap();
+    let session = login(&a.router).await;
+    let (status, got) = send(
+        &a.router,
+        req("GET", "/api/v1/gps/settings", Some(&session), None),
+    )
+    .await;
+    assert_eq!((status, &got["enabled"]), (StatusCode::OK, &json!(false)));
+    let new = json!({ "enabled": false, "host": "gpsd.lan" });
+    let put = req("PUT", "/api/v1/gps/settings", Some(&session), Some(&new));
+    let (status, r) = send(&a.router, put).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let text = std::fs::read_to_string(&a.t.paths.config).unwrap();
+    assert!(text.contains("\ndefault_link = \"FCS00120\""), "{text}");
+    assert!(!text.contains("\nstartup ="), "{text}");
 }
 
 #[tokio::test]

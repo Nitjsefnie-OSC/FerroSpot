@@ -1148,9 +1148,10 @@ pub struct Ysf {
     /// ID, which `YSFGateway` doesn't look up at start), or an FCS room:
     /// `FCS` (upper case) followed by 5 digits, the server and the room,
     /// such as `FCS00290` (room 90 on FCS002). A YSF name is checked against
-    /// the host file when the config is applied.
+    /// the host file when the config is applied. Formerly `startup`, which
+    /// is renamed automatically (#841).
     #[serde(default)]
-    pub startup: Option<String>,
+    pub default_link: Option<String>,
     /// Callsign suffix `YSFGateway` reports (`RPT` or `ND`).
     #[serde(default = "default_ysf_suffix")]
     pub suffix: String,
@@ -1162,7 +1163,7 @@ pub struct Ysf {
     /// Minutes without traffic before unlinking (0 = never).
     #[serde(default = "default_ysf_inactivity")]
     pub inactivity_timeout_min: u32,
-    /// Relink to `startup` after the inactivity timeout.
+    /// Relink to `default_link` after the inactivity timeout.
     #[serde(default)]
     pub revert: bool,
     /// Pass WiRES-X commands from the radio to the reflector.
@@ -1174,7 +1175,7 @@ impl Default for Ysf {
     fn default() -> Self {
         Self {
             enabled: false,
-            startup: None,
+            default_link: None,
             suffix: default_ysf_suffix(),
             options: None,
             inactivity_timeout_min: default_ysf_inactivity(),
@@ -1391,13 +1392,15 @@ pub struct Dstar {
     #[serde(default = "default_dstar_module")]
     pub module: String,
     /// Reflector module to link at start, such as `XRF757 C`; left out, the
-    /// hotspot starts unlinked. A `REF` reflector needs `dplus`.
+    /// hotspot starts unlinked. A `REF` reflector needs `dplus`. Formerly
+    /// `startup`, which is renamed automatically (#841).
     #[serde(default)]
-    pub startup: Option<String>,
-    /// When the gateway goes back to `startup` after a radio or the web UI
-    /// links elsewhere or unlinks: `never` (the default), `fixed` (always
-    /// linked to `startup`; nothing can unlink it) or after `5`, `10`, `15`,
-    /// `20`, `25`, `30`, `60`, `90`, `120` or `180` minutes without traffic.
+    pub default_link: Option<String>,
+    /// When the gateway goes back to `default_link` after a radio or the web
+    /// UI links elsewhere or unlinks: `never` (the default), `fixed` (always
+    /// linked to `default_link`; nothing can unlink it) or after `5`, `10`,
+    /// `15`, `20`, `25`, `30`, `60`, `90`, `120` or `180` minutes without
+    /// traffic.
     #[serde(default)]
     pub reconnect: DstarReconnect,
     /// Language of the gateway's voice announcements ("Linked to ...").
@@ -1423,7 +1426,7 @@ impl Default for Dstar {
         Self {
             enabled: false,
             module: default_dstar_module(),
-            startup: None,
+            default_link: None,
             reconnect: DstarReconnect::Never,
             language: DstarLanguage::EnglishUk,
             dplus: false,

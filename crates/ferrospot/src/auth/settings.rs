@@ -53,7 +53,7 @@ pub async fn put(
         );
     };
     let _guard = state.apply_lock.lock().await;
-    let text = match tokio::fs::read_to_string(&state.paths.config).await {
+    let text = match crate::stored::read_async(&state.paths.config).await {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return refuse(
