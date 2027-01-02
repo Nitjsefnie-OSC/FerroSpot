@@ -1102,6 +1102,33 @@ async fn the_settings_are_read_and_changed_in_the_config_file() {
     );
 }
 
+/// A stored config with an old key (#841) is read with the new name, and a
+/// save of the GPS settings writes it.
+#[tokio::test]
+async fn the_settings_are_saved_in_a_config_file_with_an_old_key() {
+    let a = app("gps-settings-old-key");
+    let old = crate::apply::tests::EXAMPLE.replacen(
+        "# default_link = \"FCS00120\"",
+        "startup = \"FCS00120\"",
+        1,
+    );
+    std::fs::write(&a.t.paths.config, &old).unwrap();
+    let session = login(&a.router).await;
+    let (status, got) = send(
+        &a.router,
+        req("GET", "/api/v1/gps/settings", Some(&session), None),
+    )
+    .await;
+    assert_eq!((status, &got["enabled"]), (StatusCode::OK, &json!(false)));
+    let new = json!({ "enabled": false, "host": "gpsd.lan" });
+    let put = req("PUT", "/api/v1/gps/settings", Some(&session), Some(&new));
+    let (status, r) = send(&a.router, put).await;
+    assert_eq!(status, StatusCode::OK, "{r}");
+    let text = std::fs::read_to_string(&a.t.paths.config).unwrap();
+    assert!(text.contains("\ndefault_link = \"FCS00120\""), "{text}");
+    assert!(!text.contains("\nstartup ="), "{text}");
+}
+
 #[tokio::test]
 async fn settings_without_a_usable_config_file() {
     let a = app("gps-settings-none");

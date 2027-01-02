@@ -369,7 +369,7 @@ pub fn parse_hosts(text: &str) -> Vec<M17Reflector> {
 }
 
 /// `[m17] reflector` checked against the reflector list (#742), as
-/// [`crate::hosts::check_ysf_startup`] checks `ysf.startup`. m17-gateway
+/// [`crate::hosts::check_ysf_startup`] checks `ysf.default_link`. m17-gateway
 /// exits at start on a name its host file doesn't list, so a config being
 /// applied with one is refused; one already on disk only warns (NFR-12).
 /// `hosts` is `None` when the list is missing or unreadable: then the name

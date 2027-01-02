@@ -55,7 +55,7 @@ yet; see [requirements](requirements.md) for status and the
 | GET, PUT | `/api/v1/gps/settings` | Settings → GPS: `[gps]` as the config file says, as JSON (the defaults without a file); `PUT` with the same JSON replaces the `[gps]` section in the file in place (the rest keeps its comments) and applies it like `PUT /api/v1/config` (`422` with `errors` for invalid settings, `409` without a config file or with one that isn't TOML). Signed in; `PUT` needs the CSRF token |
 | POST | `/api/v1/gps/test` | Settings → GPS's connection test: `{"host", "port", "device"}`; connects (3 s per step), reads gpsd's greeting, sends `?WATCH` and waits for the device list and a first `TPV`; answers `{"ok", "error", "message", "release", "devices", "fix"}`. Only gpsd's parsed fields come back, never what another server sent. Signed in, with the CSRF token |
 | GET | `/api/v1/links` | [Link control](#link-control) (#241): each link provider's `mode`, `call_mode`, `capabilities` (`how`: `live`, `restart` or `unavailable` with a `reason`; `actions`; mode-specific `targets`; `parrot`) link `state`, and for YSF and D-Star `returns` (where the link goes back to by itself, #610). Open to anonymous viewers while the anonymous view is on, with the same answer (#509, decision 98) except M17's `own` (your own reflectors with their addresses, #740), which is signed in only: a viewer gets `"own": []` |
-| POST | `/api/v1/links/{mode}` | Link or unlink now: `{"action": "link"\|"unlink", "target", "slot", "confirm"}` → `202` with the commands `sent`; the result comes as the stream's `link` event. `409` with `"confirm_required": true` while a call is on air on the mode (send `"confirm": true` to go ahead). `{"action": "keep", "target"}` (YSF, D-Star, #610) makes the target the startup link instead: it changes only `ysf.startup` or `dstar.startup` and answers like `PUT /api/v1/config?when=idle`; with `"preview": true` it changes nothing and answers like `POST /api/v1/config/preview`. Signed in, with the CSRF token; see [Link control](#link-control) |
+| POST | `/api/v1/links/{mode}` | Link or unlink now: `{"action": "link"\|"unlink", "target", "slot", "confirm"}` → `202` with the commands `sent`; the result comes as the stream's `link` event. `409` with `"confirm_required": true` while a call is on air on the mode (send `"confirm": true` to go ahead). `{"action": "keep", "target"}` (YSF, D-Star, #610) makes the target the startup link instead: it changes only `ysf.default_link` or `dstar.default_link` and answers like `PUT /api/v1/config?when=idle`; with `"preview": true` it changes nothing and answers like `POST /api/v1/config/preview`. Signed in, with the CSRF token; see [Link control](#link-control) |
 | POST | `/api/v1/links/m17/test` | M17 link test (#786): `{"address", "port", "module"}` → `{"result", "ms"?, "listed_as"?}` after one `CONN`/`ACKN`/`DISC` handshake; nothing on the radio or the gateway changes, and the reflector the hotspot is linked to now is never sent to (`linked`), nor anything while its address is unknown (`link_unknown`). One per 5 s per account (`429`, `too_soon`). Signed in, with the CSRF token; see [Link control](#link-control) |
 | GET | `/api/v1/modem/ports` | The first-run setup's modem step (#127 part A, [modem probe](#hardware-interfaces), decision 93): `{"ports": [{"path", "kind": "uart"\|"usb", "alias_of"?, "configured", "in_use", "reason"?}]}`, the allowlisted character devices in `/dev`. `alias_of`: the device a symlink resolves to; `configured`: the rendered `[Modem] UARTPort`; `in_use`: the busy rule refuses it, and `reason` says why with the probe's refusal code (`in_use`, `assigned`, `modem_port_unknown` or `config_unreadable`). Opens nothing. `500` `failed` if listing fails (#517). Signed in. |
 | POST | `/api/v1/modem/probe` | `{"port": "/dev/ttyACM0"}`, a path the list gives. `200` with `{"port", "outcome", ...}`: `found` (`speed`, `protocol` 1 or 2, `description`), `unknown_protocol` (`speed`, `protocol`, `message`), `no_answer` (`tried`, `message`) or `unavailable` (`reason`: `permission`, `missing`, `not_serial`, `in_use` or `io`; `message`). Refusals `{"code", "error"}`: `400` `unknown_port` or `bad_request`; `409` `in_use` (MMDVM-Host may hold it), `assigned` (the config gives it to the screen or GPS), `modem_port_unknown` (MMDVM-Host may be up, but its rendered port can't be read: every port is refused, #516), `config_unreadable` (`ferrospot.toml` can't be read or isn't TOML: every port is refused) or `busy` (another probe or an apply holds the serial lock); `500` `failed` if the probe's task fails (#517: logged with the route, never answered as an outcome). Signed in, with the CSRF token. |
@@ -69,7 +69,7 @@ yet; see [requirements](requirements.md) for status and the
 | POST | `/api/v1/services/{name}/restart` | Restart one managed service now (#112, `app/restart.rs`): `{"restarted": "<name>"}`. Only the names in `GET /api/v1/services` (`apply::MANAGED`); any other name is `404` and restarts nothing. A service that is off may be named: s6 leaves it down. Waits for a running config apply (the apply lock); `503` while the server shuts down; `502` with a fixed message when the supervisor refuses (its error goes to the log only). Signed in, with the CSRF token; never the anonymous view. `?when=idle` (#126) goes through the restart-when-idle gate: with no call on air that the restart would cut off it restarts at once (`200` as above); otherwise `202 {"waiting": "<name>", "modes": [...]}` and the restart waits in the background (see [Apply when idle](#apply-when-idle)); `400` for a `when` that is neither `now` nor `idle`, `429` when four changes already wait. A restart without `when=idle` while one waits for that service replaces the wait (*Restart now*) |
 | DELETE | `/api/v1/services/{name}/restart` | Stop a restart waiting for idle (#126, *Stop waiting*): `{"stopped": true}`, or `false` when none waited (it already restarted, gave up, or was stopped from another tab). Same names, `404` and sign-in as the `POST` |
 | GET | `/api/v1/system` | The System page (#126), signed in only (decision 53): `{"services": [{name, state, for_secs, last_exit?: {code\|signal}, restarts, last_restart?: {result, at, modes?}, next_try?, delay_secs?, reflector?}], "waiting": [...], "resources": {cpu_seconds, rss_bytes, open_fds, uptime_secs, data: {free_bytes, total_bytes}, budgets: {rss_bytes, container_bytes, idle_cpu_percent}}, "hostfiles": [{file, source, url?, fetched?, checked?, entries?, last_ok?}]}`. `last_exit` from the supervisor's wait status (absent for none or a clean exit); `restarts` counted by a 5 s look at the status files for as long as the server runs (`system.rs`); `last_restart` is how the last restart through `POST /api/v1/services/{name}/restart` ended since the server started (#126: `result` is `restarted`, `failed`, `busy` with the `modes` still on air when the wait gave up, or `cancelled`; `at` in Unix seconds); `waiting` is the restarts waiting for idle, as in `GET /api/v1/services`; `next_try` (Unix seconds) and `delay_secs` while a service is `backing_off`, and `reflector` while m17-gateway is `waiting_for_reflector`, as in `GET /api/v1/services` (#742); `data` is the filesystem holding `/data/hostfiles`; `budgets` are decision 22's floor-board limits (`docs/resource-budgets.toml`); host files: `dmr_ids` and `talkgroups` from their updaters' metadata (`source: "download"`), `ysf_hosts` and `fcs_rooms` from the image (`source: "image"`, `fetched` = file time). A few small reads and one `statvfs`; nothing spawned. |
-| GET | `/api/v1/hostfiles/ysf-reflectors` | The list the YSF startup picker shows (#353, `app/reflectors.rs`), parsed on the server: `{"ysf": {"state": "ok"\|"missing"\|"unreadable", "generated_at": <the host-file snapshot's `GENERATED_AT`, RFC 3339 UTC, or null>, "modified": <`YSFHosts.json`'s modification time, Unix seconds, or null>, "entries": [[id, "<country>-<name>", description], ...]}, "fcs": {"state": "ok"\|"missing", "entries": [["FCS00290", name], ...]}}`. Each entry's name is exactly what `ysf.startup` stores (see *YSF startup reflector* below). Arrays, not objects: about 4,000 entries. Built again only when `YSFHosts.json`, `GENERATED_AT` or `FCSRooms.txt` changes (size or modification time); carries an `ETag` and answers `If-None-Match` with `304`, with `Cache-Control: private, no-cache` instead of the API's `no-store` so the browser revalidates. Signed in |
+| GET | `/api/v1/hostfiles/ysf-reflectors` | The list the YSF startup picker shows (#353, `app/reflectors.rs`), parsed on the server: `{"ysf": {"state": "ok"\|"missing"\|"unreadable", "generated_at": <the host-file snapshot's `GENERATED_AT`, RFC 3339 UTC, or null>, "modified": <`YSFHosts.json`'s modification time, Unix seconds, or null>, "entries": [[id, "<country>-<name>", description], ...]}, "fcs": {"state": "ok"\|"missing", "entries": [["FCS00290", name], ...]}}`. Each entry's name is exactly what `ysf.default_link` stores (see *YSF startup reflector* below). Arrays, not objects: about 4,000 entries. Built again only when `YSFHosts.json`, `GENERATED_AT` or `FCSRooms.txt` changes (size or modification time); carries an `ETag` and answers `If-None-Match` with `304`, with `Cache-Control: private, no-cache` instead of the API's `no-store` so the browser revalidates. Signed in |
 | GET | `/api/v1/hostfiles/dmr-talkgroups` | BrandMeister's talkgroup names for the DMR talkgroup picker (#603, decision 109, `app/talkgroups.rs`), from the host file `groups.txt` (`talkgroups.rs`; the browser never calls BrandMeister): `{"state": "ok"\|"missing"\|"unreadable", "fetched_at": <Unix seconds or null>, "checked_at": <Unix seconds or null>, "entries": [[number, name], ...]}`, sorted by number. `missing` = no copy (not downloaded yet, or the download is off or not needed); a file of the user's own may be JSON or `91 Worldwide` lines. `fetched_at`/`checked_at` are when the copy was downloaded and last confirmed current (`talkgroups.json`), or the file's modification time for a copy without it. Built again only when `groups.txt` or `talkgroups.json` changes; `ETag`, `304` and `Cache-Control: private, no-cache` as the reflector list. Signed in |
 | GET | `/api/v1/hostfiles/dstar-reflectors` | The D-Star reflectors for the reflector picker (#603, `app/targets.rs`): an entry for each name the hotspot wrote into DStarGateway's host files from `reflectors.json` (`lists.urf`, the same entries as `dstar_hosts.rs`, so every name can be linked): `{"state": "ok"\|"missing"\|"unreadable", "generated_at": <as the YSF list>, "modified": <`reflectors.json`'s modification time, Unix seconds, or null>, "entries": [[name, listed name, country, description, [[module, its name], ...]], ...]}`, e.g. `["XRF757", "XRF757 Spain", "ES", "…", [["A", "ENG"]]]`. A reflector that takes DExtra and DCS has an `XRF` and a `DCS` entry. Listed names (at most 64 characters) and descriptions (240) are plain text: tags dropped and entities decoded on the server (`ferrospot_config::targets::plain_text`), never to be rendered as HTML. Country is ISO 3166-1 alpha-2 or empty; the module list is empty when the list names none. REF and XLX names and the user's own host files aren't listed (link control takes them typed). `ETag`, `304` and `Cache-Control: private, no-cache` as the YSF list. Signed in |
 | GET | `/api/v1/hostfiles/m17-reflectors` | The M17 reflectors for the reflector picker (#603, `app/targets.rs`): an entry for each name in `M17Hosts.txt`, which is what M17 link control accepts, with details from `reflectors.json` (`lists.m17`): `{"state": "ok"\|"missing", "generated_at": ..., "modified": <`M17Hosts.txt`'s modification time, Unix seconds, or null>, "entries": [[name, listed name, country, description, [[module, its name], ...], encrypted modules, type], ...]}`, e.g. `["M17-SEC", "Tri-State", "US", "…", [["C", "Tri-State"], ["K", ""]], "D", "m17"]`: the modules a hotspot can use with their listed names (or `""`), the encrypted ones apart as letters, and `type` `urf` for a `URF…` name (a URF reflector that serves M17 among other modes, #845) or `m17` (#844, for the link panel's module choice). Without `reflectors.json`, or for a name it doesn't have, the details are empty (`""`, `[]`) and the name still lists. Plain text, country, `ETag` and caching as the D-Star list. Signed in |
@@ -100,7 +100,7 @@ fields only when known:
 wants, as `{path, message}` (`validate::warnings`); they never stop a config
 from loading or applying. Today they are `station.cw_id.enabled` when a
 config with a serial modem has CW ID off ("Station identification is off ...",
-FR-19, decision 34), and `ysf.startup` when it can't be checked against the
+FR-19, decision 34), and `ysf.default_link` when it can't be checked against the
 host file or (for the config on disk) matches no reflector in it (#192). DMR IDs that break the rules an apply checks but the stored file already had are warnings too (#490, decision 97). The dashboard shows the first one on the Configuration
 row with a warn tone.
 
@@ -458,7 +458,7 @@ YSF on the SX1255, M17 with another mode on an MMDVM modem (decision 137).
 Link control (#241, decision 77, `links.rs`) changes what a mode is linked to
 on the running hotspot: a YSF reflector or FCS room, a DMR talkgroup per
 slot, later an M17 reflector or a D-Star reflector. Startup links stay
-settings (`ysf.startup`, decision 25): link control is "link now", the config
+settings (`ysf.default_link`, decision 25): link control is "link now", the config
 is "start on".
 
 **Routes.** `GET /api/v1/links` lists every provider:
@@ -503,7 +503,7 @@ carry `returns`, read from the applied config:
 {"startup": "US-KCWide", "found": true, "quiet": {"minutes": 15, "to": "startup"}, "fixed": false}
 ```
 
-- `startup`: `ysf.startup` or `dstar.startup` as written, `null` without one
+- `startup`: `ysf.default_link` or `dstar.default_link` as written, `null` without one
   (the gateway then starts unlinked).
 - `found`: YSF only, the check Settings and the apply make: `true` when the
   host file has the reflector, `false` when it doesn't (the gateway would
@@ -524,7 +524,7 @@ Viewers get `returns` too (decision 98: it is link state, the same names
 
 `{"action": "keep", "target": "<what>"}` makes `target` the startup link.
 The provider checks the target as it does for `link` and returns a
-`Plan::Config` that changes only `<mode>.startup` (YSF writes the reflector's
+`Plan::Config` that changes only `<mode>.default_link` (YSF writes the reflector's
 name from the host file, since YSFGateway links at start only by name; an ID
 or any case is accepted). It is applied like `PUT /api/v1/config?when=idle`:
 validated, waiting for calls to end instead of asking for `confirm`, and
@@ -601,8 +601,8 @@ port, module and result.
 | YSF | link to a reflector (`US-KCWide` or its ID `32453`) | `LinkYSF 32453` on `ysf-gateway/command` | Nothing is transmitted. YSFGateway unlinks what it was linked to, links the reflector and polls it; traffic from it plays on RF as it arrives |
 | YSF | link to an FCS room (`FCS00290`) | `LinkFCS 00290` | The same, for the FCS room |
 | YSF | unlink | `UnLink` | Nothing is transmitted; the hotspot stops relaying the reflector |
-| YSF | keep a reflector or room (#610) | nothing on MQTT: `[ysf] startup` is set in the config, applied like `PUT /api/v1/config?when=idle` | YSFGateway restarts once no call is on air and links the startup reflector; nothing is transmitted |
-| D-Star | keep a reflector module (#610) | nothing over the remote control: `[dstar] startup` is set the same way | DStarGateway restarts once no call is on air and links the startup reflector, as when `startup` is changed in Settings (the gateway announces a link in its voice on RF) |
+| YSF | keep a reflector or room (#610) | nothing on MQTT: `[ysf] default_link` is set in the config, applied like `PUT /api/v1/config?when=idle` | YSFGateway restarts once no call is on air and links the startup reflector; nothing is transmitted |
+| D-Star | keep a reflector module (#610) | nothing over the remote control: `[dstar] default_link` is set the same way | DStarGateway restarts once no call is on air and links the startup reflector, as when `default_link` is changed in Settings (the gateway announces a link in its voice on RF) |
 | D-Star | link to a reflector module (`XRF757 C`, `DCS001 C`, `XLX020 A`; `REF001 C` with `dplus`) | remote control `LNK` (after `LIN`/`SHA` login), then `GRP` to read the links back | The gateway drops the old link and links the module; it then announces the link in its voice on RF (a short D-Star transmission on the hotspot's frequency) |
 | D-Star | unlink | `GRP`, then `UNL` per link | The gateway announces "not linked" on RF |
 | DMR | link a talkgroup on a slot (`DynTG` rule needed) | `DynTG <slot> <tg>` on `dmr-gateway/dynamic` | Nothing is transmitted, nothing is sent to the network. The radio stays on the rule's talkgroup (e.g. TG 9); DMRGateway carries it to and from `<tg>`. A network that subscribes on traffic (BrandMeister dynamic groups) starts sending `<tg>` after your next key-up |
@@ -828,6 +828,27 @@ network is switched off. Any other mistake, alone or with this one, is handled
 like any invalid config on disk: nothing is rendered or restarted, and the files
 rendered before stay.
 
+Renamed keys (#841, NFR-12). `ysf.startup` and `dstar.startup` are now
+`ysf.default_link` and `dstar.default_link`. Every reader of the stored file
+(the startup reconcile and `--render-only`, the followers, the API, link
+control) takes it through `crate::stored`, which renames an old key in
+memory (`ferrospot_config::migrate`): only the key's text changes, so its
+value, comments and order stay. The file itself isn't written at start, so
+an image that fails its health check and is rolled back (decision 94) finds
+it as the older image wrote it. The new name reaches the file only with a
+save: `PUT /api/v1/config`, the GPS and security settings (the same apply)
+and link control's *Keep after restart*. Each starts from the renamed text,
+so a stored `startup` never ends up beside `default_link`.
+`GET /api/v1/config` shows the new name. `PUT /api/v1/config`, `validate` and
+`preview` rename old keys in what they're sent too, so a page opened before
+an update still saves. A table with both names isn't renamed: it is refused
+with ``[ysf] has both `startup` (the old name) and `default_link` ``; a table
+whose old key is written in a form the rename doesn't match (an escape) is
+left for the same check, and the other tables are still renamed. The
+rendered INI files don't change (`Startup=`, `reflector=`). After a save, an
+image from before the rename doesn't know `default_link`, so going back to
+one by hand needs the old name put back (quick start, *unknown field*).
+
 DMR IDs (#490, decision 97, `ferrospot_config::dmr_id`). The station ID
 (`station.dmr_id`) goes on air as MMDVM-Host's, DMRGateway's and
 YSFGateway's `[General] Id`, so it must be a 6-digit repeater ID or a 7-digit
@@ -936,7 +957,7 @@ YSFGateway also pads the names it reports in its `link` messages to 16
 characters; the feed trims them, so `ysf_link` and `ysf_gateway.reflector`
 carry `US-KCWIDE`, not `US-KCWIDE       `.
 
-The YSF startup picker (#353). Settings → Network logins picks `ysf.startup` from
+The YSF startup picker (#353). Settings → Network logins picks `ysf.default_link` from
 `GET /api/v1/hostfiles/ysf-reflectors`, so it stores exactly what the pinned
 YSFGateway's `CYSFGateway::startupLinking` links to: a startup that begins
 with `FCS` goes to the FCS network as it is (`CFCSNetwork::writeLink`), so an
@@ -1443,7 +1464,7 @@ systemd starts at boot, and `compose.example.yaml`).
   `M17Hosts-own.txt`, rendered next to it (decision 119,
   [hostfiles](hostfiles.md#entries-of-your-own)). A reflector neither file
   lists is refused at apply, preview and validate, and only warns for the
-  stored config, like `ysf.startup`; the run script waits, checking every
+  stored config, like `ysf.default_link`; the run script waits, checking every
   minute, instead of starting m17-gateway with an unlisted name, which would
   exit at once and be restarted by s6 every 2 s (#742). `[MQTT]` on the
   embedded broker with its own account `fsp-m17`, `[Log] Level=INFO` to

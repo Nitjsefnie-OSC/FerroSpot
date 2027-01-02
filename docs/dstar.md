@@ -10,7 +10,7 @@ module. D-Star is off by default.
 [dstar]
 enabled = true
 module = "B"              # A to E: B on 70 cm, C on 2 m, A on 23 cm
-startup = "XRF757 C"      # optional: reflector and module to link at start
+default_link = "XRF757 C" # optional: reflector and module to link at start
 reconnect = "never"       # never | fixed | 5 | 10 | 15 | 20 | 25 | 30 | 60 | 90 | 120 | 180
 language = "english_uk"   # the gateway's voice announcements
 # dplus = true            # REF reflectors: see "Registrations" below

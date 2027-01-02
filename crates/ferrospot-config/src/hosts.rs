@@ -1,4 +1,4 @@
-//! `ysf.startup` against the reflector list `YSFGateway` reads
+//! `ysf.default_link` against the reflector list `YSFGateway` reads
 //! (`YSFHosts.json`, #192).
 //!
 //! At start `YSFGateway` links only by name (`CYSFReflectors::findByName`):
@@ -8,7 +8,7 @@
 //! to `US-KCWide`, but `KCWide` alone or the reflector's 5-digit ID never
 //! does: IDs are only looked up when the radio asks for a reflector.
 //!
-//! The Settings picker for `ysf.startup` (#353) lists these names and the FCS
+//! The Settings picker for `ysf.default_link` (#353) lists these names and the FCS
 //! rooms of `FCSRooms.txt` ([`parse_fcs_rooms`]), so it stores exactly what
 //! the gateway matches.
 
@@ -31,7 +31,7 @@ const MAX_SUGGESTIONS: usize = 3;
 pub struct YsfReflector {
     /// 5-digit ID (`designator`).
     pub id: String,
-    /// `<country>-<name>`, or `XX-<name>`: what `ysf.startup` must say.
+    /// `<country>-<name>`, or `XX-<name>`: what `ysf.default_link` must say.
     pub name: String,
     /// The host file's description (often the place), empty without one.
     pub description: String,
@@ -138,7 +138,7 @@ impl YsfHosts {
     }
 }
 
-/// One room of `FCSRooms.txt`: `ysf.startup` is its `id` (`FCS00290`).
+/// One room of `FCSRooms.txt`: `ysf.default_link` is its `id` (`FCS00290`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FcsRoom {
     /// `FCS`, the 3-digit server and the 2-digit room.
@@ -176,7 +176,7 @@ pub fn parse_fcs_rooms(text: &str) -> Vec<FcsRoom> {
 /// and linked through `FCSRooms.txt`).
 fn ysf_startup(config: &Config) -> Option<&str> {
     let ysf = &config.ysf;
-    let startup = ysf.startup.as_deref()?;
+    let startup = ysf.default_link.as_deref()?;
     let fcs = startup
         .as_bytes()
         .get(..3)
@@ -184,7 +184,7 @@ fn ysf_startup(config: &Config) -> Option<&str> {
     (ysf.enabled && !fcs).then_some(startup)
 }
 
-/// `ysf.startup` checked against the host file. `hosts` is `None` when the
+/// `ysf.default_link` checked against the host file. `hosts` is `None` when the
 /// file is missing or unreadable: then the startup can't be checked, which is
 /// a warning, not an error (a first start may come before the host files).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -195,7 +195,7 @@ pub struct StartupCheck {
     pub warning: Option<ValidationError>,
 }
 
-/// Check `ysf.startup` against `hosts` (see [`StartupCheck`]).
+/// Check `ysf.default_link` against `hosts` (see [`StartupCheck`]).
 #[must_use]
 pub fn check_ysf_startup(config: &Config, hosts: Option<&YsfHosts>) -> StartupCheck {
     let Some(startup) = ysf_startup(config) else {
@@ -205,14 +205,14 @@ pub fn check_ysf_startup(config: &Config, hosts: Option<&YsfHosts>) -> StartupCh
         None => StartupCheck {
             error: None,
             warning: Some(ValidationError::new(
-                "ysf.startup",
+                "ysf.default_link",
                 "The YSF startup reflector can't be checked: the reflector list YSFHosts.json is missing or unreadable.",
             )),
         },
         Some(hosts) if hosts.find(startup).is_some() => StartupCheck::default(),
         Some(hosts) => StartupCheck {
             error: Some(ValidationError::new(
-                "ysf.startup",
+                "ysf.default_link",
                 hosts.suggestion(startup),
             )),
             warning: None,
@@ -241,7 +241,7 @@ mod tests {
 
     fn config(startup: Option<&str>) -> Config {
         let mut c = crate::load_toml(include_str!("../../../examples/ferrospot.toml")).unwrap();
-        c.ysf.startup = startup.map(Into::into);
+        c.ysf.default_link = startup.map(Into::into);
         c
     }
 
@@ -320,7 +320,7 @@ mod tests {
     fn a_missing_host_file_is_a_warning() {
         let check = check_ysf_startup(&config(Some("KCWide")), None);
         assert_eq!(check.error, None);
-        assert_eq!(check.warning.unwrap().path, "ysf.startup");
+        assert_eq!(check.warning.unwrap().path, "ysf.default_link");
     }
 
     #[test]

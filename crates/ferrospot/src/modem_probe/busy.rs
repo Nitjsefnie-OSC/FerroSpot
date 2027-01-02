@@ -132,7 +132,7 @@ impl Station {
     /// The ports the config gives to the screen or the GPS, read leniently;
     /// `None` when the config file can't be read or isn't TOML.
     fn assigned(&self) -> Option<Vec<PathBuf>> {
-        let text = match std::fs::read_to_string(&self.config) {
+        let text = match crate::stored::read(&self.config) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
             Err(error) => {

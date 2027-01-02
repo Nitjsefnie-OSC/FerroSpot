@@ -50,7 +50,7 @@ id_rewrite = [[1234567, 123456701]]
 
 [ysf]
 enabled = true
-startup = "FCS00120"
+default_link = "FCS00120"
 suffix = "ND"
 options = "20;21;"
 inactivity_timeout_min = 15

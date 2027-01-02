@@ -600,8 +600,7 @@ async fn config_band_plan() -> Json<serde_json::Value> {
 
 /// The config in use, if there is a valid one (blocking: reads the file).
 fn applied_config(state: &State) -> Option<ferrospot_config::Config> {
-    let text = std::fs::read_to_string(&state.config_path).ok()?;
-    ferrospot_config::load_toml(&text).ok()
+    crate::stored::config(&state.config_path)
 }
 
 /// Check the modes `config` turns on against the modem (#419): against the
@@ -694,8 +693,10 @@ async fn config_validate(
 /// `options` string `[hidden]`; sent back unchanged, they keep the stored
 /// values. The file is parsed and written out again, so comments and layout
 /// are not returned. A file that doesn't parse is `409` without its text.
+/// Keys renamed since an earlier release are shown under their new names
+/// (#841), as every reader takes the file.
 async fn config_get(AxState(state): AxState<Arc<State>>) -> Response {
-    match tokio::fs::read_to_string(&state.config_path).await {
+    match crate::stored::read_async(&state.config_path).await {
         Ok(text) => match ferrospot_config::secrets::redacted_toml(&text) {
             Ok(shown) => (
                 [(header::CONTENT_TYPE, "application/toml; charset=utf-8")],
@@ -778,8 +779,14 @@ async fn config_put(
 
 /// `body` with the DMR ID fix made when the query has `fix=dmr_id`: the
 /// user confirmed the fix a refused answer offered (#490, decision 97).
-/// Unchanged when there is none to make.
+/// Unchanged when there is none to make. Keys renamed since an earlier
+/// release are renamed first (#841), so a page opened before an update can
+/// still check and save its changes.
 pub(crate) fn confirmed_fix(query: Option<&str>, body: Bytes) -> Bytes {
+    let body = std::str::from_utf8(&body)
+        .ok()
+        .and_then(crate::stored::renamed)
+        .map_or(body, Bytes::from);
     if !query
         .unwrap_or_default()
         .split('&')
@@ -1206,7 +1213,7 @@ async fn status_stream(
 /// Whether the on-disk config exists and is valid. Never echoes its contents:
 /// `errors` says where each mistake is and how to fix it, without excerpts.
 pub(crate) async fn config_status(AxState(state): AxState<Arc<State>>) -> Json<serde_json::Value> {
-    let result = match tokio::fs::read_to_string(&state.config_path).await {
+    let result = match crate::stored::read_async(&state.config_path).await {
         Err(_) => json!({ "present": false, "valid": false }),
         Ok(text) => {
             let paths = state.paths.clone();

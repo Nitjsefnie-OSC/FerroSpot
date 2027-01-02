@@ -40,7 +40,7 @@ pub fn hosts_file(paths: &Paths) -> PathBuf {
     }
 }
 
-/// `ysf.startup` checked against the reflectors YSFGateway will know for
+/// `ysf.default_link` checked against the reflectors YSFGateway will know for
 /// `config` when it has YSF reflectors of its own: the downloaded list at
 /// `downloaded` with yours merged in, by name, none of them looked up.
 /// Without a downloaded list a startup that isn't one of yours stays
@@ -56,7 +56,7 @@ pub fn check_startup(config: &Config, downloaded: &Path) -> Option<StartupCheck>
     let stand_in = IpAddr::from([192, 0, 2, 1]);
     let merged = merged_hosts(text.as_deref(), &own, &mut |_| vec![stand_in]);
     let hosts = YsfHosts::parse(&merged.json).unwrap_or_default();
-    let startup = config.ysf.startup.as_deref().unwrap_or_default();
+    let startup = config.ysf.default_link.as_deref().unwrap_or_default();
     let known = text.is_some() || hosts.find(startup).is_some();
     Some(check_ysf_startup(config, known.then_some(&hosts)))
 }
@@ -152,10 +152,7 @@ pub async fn run(paths: Paths, every: Duration) {
 
 /// One rebuild from the config on disk; nothing without a valid one.
 fn once(paths: &Paths) -> std::io::Result<()> {
-    let config = std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok());
-    match config {
+    match crate::stored::config(&paths.config) {
         Some(config) => refresh(&config, paths).map(drop),
         None => Ok(()),
     }

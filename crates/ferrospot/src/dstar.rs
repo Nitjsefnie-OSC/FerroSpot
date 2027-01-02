@@ -56,11 +56,7 @@ async fn poll_once(
     log: &mut gatewaylog::Tail,
     now_ms: u64,
 ) -> (Option<Vec<remote::Link>>, Option<gatewaylog::GatewayStatus>) {
-    let Some(config) = std::fs::read_to_string(&paths.config)
-        .ok()
-        .and_then(|text| ferrospot_config::load_toml(&text).ok())
-        .filter(|c| c.dstar.enabled)
-    else {
+    let Some(config) = crate::stored::config(&paths.config).filter(|c| c.dstar.enabled) else {
         return (None, None);
     };
     log.poll();

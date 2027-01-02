@@ -54,7 +54,7 @@ let change: Change | undefined
 /** How many minutes without traffic before the simulated gateway goes back
  * to its default link (`[dstar] reconnect`). */
 export const DEMO_DSTAR_RECONNECT_MIN = 15
-/** The default link (`[dstar] startup`): the demo starts on it, and
+/** The default link (`[dstar] default_link`): the demo starts on it, and
  * *Keep after restart* (#610) changes it. */
 let startup = DEMO_DSTAR_START
 
@@ -135,14 +135,14 @@ function named(target: string): string | Response {
 }
 
 /** `{"action": "keep"}` (#610): the preview's answer with `preview`,
- * otherwise `dstar.startup` set to `target`; the hotspot's refusal for a
+ * otherwise `dstar.default_link` set to `target`; the hotspot's refusal for a
  * target it wouldn't link either. */
 export function demoDstarKeep(target: unknown, preview: boolean): Response {
   const name = named(typeof target === 'string' ? target : '')
   if (name instanceof Response) return name
   const restarts = ['dstargateway']
   if (preview) {
-    const changed = { path: 'dstar.startup', kind: 'changed', old: startup, new: name, secret: false }
+    const changed = { path: 'dstar.default_link', kind: 'changed', old: startup, new: name, secret: false }
     return json({ valid: true, current: 'valid', changes: [changed], more: 0, busy: [], restarts })
   }
   startup = name
