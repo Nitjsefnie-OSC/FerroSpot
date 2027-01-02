@@ -2046,7 +2046,6 @@ the radio).
   with System → Logs as a link. While a request runs the buttons do nothing
   and look disabled (`aria-disabled`), but the pressed one keeps the focus;
   if it is gone afterwards (*Unlink*), Link or the field gets it (#872).
-  M17's controls are still `disabled`.
 - **A call on air:** the hotspot answers `409`; the control then shows *A call
   is on air. Changing the link now cuts it off for everyone listening.* with
   *Change it anyway* and *Wait*, and moves focus to the question.

@@ -12,6 +12,7 @@ import { t } from '../i18n/index.ts'
 import { tRich } from '../i18n/rich.tsx'
 import Toggletip from '../Toggletip.tsx'
 import ToneIcon from '../ToneIcon.tsx'
+import { useGone } from '../useGone.ts'
 import { isListed, offerFor, shortName, type ModuleEntry } from './modules.ts'
 import './module-choice.css'
 
@@ -31,7 +32,11 @@ export interface ModuleChoiceProps {
   own?: boolean
   value: string
   onChange: (letter: string) => void
-  disabled?: boolean
+  /** An action is running: nothing can be changed, but what has the focus
+   * keeps it (#872). */
+  busy?: boolean
+  /** It leaves the page while it has the focus: hand the focus on here. */
+  onGone?: () => void
   /** Why it can't be linked, under the choice and tied to it. */
   error?: ReactNode
   ref?: Ref<ModuleChoiceHandle>
@@ -44,7 +49,7 @@ const bdi = (text: string) => (
   </bdi>
 )
 
-export default function ModuleChoice({ id, reflector, entry, own = false, value, onChange, disabled, error, ref }: ModuleChoiceProps) {
+export default function ModuleChoice({ id, reflector, entry, own = false, value, onChange, busy = false, onGone, error, ref }: ModuleChoiceProps) {
   const offer = offerFor(entry, own)
   const urf = !own && entry?.type === 'urf'
   // *Other module* (URF only): the field in place of the choice; so is a
@@ -60,6 +65,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
   if (urf && !other && /^[A-Z]$/.test(value) && !isListed(entry, value)) setOther(true)
   const kind = offer === 'segments' || offer === 'select' ? (urf && other ? 'field' : offer) : offer
   const box = useRef<HTMLDivElement>(null)
+  useGone(box, onGone)
   // Swapped by a key or a press: focus follows to the new control.
   const [refocus, setRefocus] = useState(0)
 
@@ -132,7 +138,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
           translate="no"
           aria-describedby={describedBy}
           aria-invalid={error ? true : undefined}
-          disabled={disabled}
+          readOnly={busy}
           value={value}
           onChange={(e) => {
             const letter = e.target.value.toUpperCase()
@@ -160,7 +166,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
 
   const modules = entry!.modules
   const otherButton = urf && (
-    <button type="button" className="button module-other" disabled={disabled} onClick={() => swap(true)}>
+    <button type="button" className="button module-other" disabled={busy} onClick={() => swap(true)}>
       {t('links.m17.otherModule')}
     </button>
   )
@@ -179,7 +185,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
           id={id}
           aria-describedby={describedBy}
           aria-invalid={error ? true : undefined}
-          disabled={disabled}
+          disabled={busy}
           value={chosen ? value : ''}
           onChange={(e) => {
             if (e.target.value === '-other') swap(true)
@@ -202,7 +208,7 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
   return (
     <div className="module-choice" ref={box} {...track}>
       {/* Named by the legend's words alone, not the (i) beside them. */}
-      <fieldset className="module-segments-set" aria-labelledby={`${id}-legend`} aria-describedby={describedBy} disabled={disabled}>
+      <fieldset className="module-segments-set" aria-labelledby={`${id}-legend`} aria-describedby={describedBy}>
         <legend className="module-label">
           <span id={`${id}-legend`}>{tRich('links.m17.moduleOf', { reflector: bdi(reflector) })}</span>
           {tip}
@@ -216,8 +222,9 @@ export default function ModuleChoice({ id, reflector, entry, own = false, value,
                 name={`${id}-radios`}
                 value={m.letter}
                 checked={value === m.letter}
+                aria-disabled={busy || undefined}
                 aria-label={m.name ? t('links.m17.moduleSaid', { letter: m.letter, name: m.name }) : undefined}
-                onChange={() => onChange(m.letter)}
+                onChange={() => busy || onChange(m.letter)}
               />
               {value === m.letter && <Icon name="check" />}
               <span className="mono module-segment-letter" translate="no">

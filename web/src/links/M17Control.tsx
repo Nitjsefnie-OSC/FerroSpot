@@ -9,7 +9,8 @@
 // or is saved, and m17-gateway itself holds the change for a call. The rules
 // (matching, checking, what counts as linked) are `m17.ts`; the module is
 // chosen among those the reflector list offers (`ModuleChoice.tsx`, #844).
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import ActionButton from '../ActionButton.tsx'
 import { feedSlice, useFeedSlice } from '../connection.ts'
 import type { M17GatewayLink } from '../feed.ts'
 import HelpDetails from '../HelpDetails.tsx'
@@ -122,7 +123,8 @@ export default function M17Control({ provider }: { provider: Provider }) {
   const [picked, setPicked] = useState(0)
   const linkButton = useRef<HTMLButtonElement>(null)
   const relinkButton = useRef<HTMLButtonElement>(null)
-  const focusLink = useRef(false)
+  const tryAgainButton = useRef<HTMLButtonElement>(null)
+  const focusNext = useRef(false)
 
   // The stream says when m17-gateway has done it (state adjusted while
   // rendering, as in the YSF control); give up after a while.
@@ -182,14 +184,16 @@ export default function M17Control({ provider }: { provider: Provider }) {
   // A request still held when the panel goes away is ended: nothing changes.
   useEffect(() => () => request.current?.abort(), [])
   const busy = phase.kind === 'sending' || phase.kind === 'settling'
-  // *Stop waiting*, *Try again* and *Cancel* leave with the button that had
-  // focus: hand it to Link once the panel takes changes again.
-  useEffect(() => {
-    if (!busy && focusLink.current) {
-      focusLink.current = false
-      linkButton.current?.focus()
-    }
-  }, [busy])
+  // What had the focus has left the panel (#872): it goes to Link, or to
+  // *Try again* while that stands in Link's place, once they are drawn.
+  const handOn = () => {
+    focusNext.current = true
+  }
+  useLayoutEffect(() => {
+    if (!focusNext.current) return
+    focusNext.current = false
+    ;(tryAgainButton.current ?? linkButton.current)?.focus()
+  })
   // Refused after your own Link press (#847): the way back, else Link. A
   // refusal reported without a request from here moves no focus.
   const refusedHere = phase.kind === 'failed' && phase.refused === true
@@ -330,7 +334,6 @@ export default function M17Control({ provider }: { provider: Provider }) {
   const stopWaiting = () => {
     request.current?.abort()
     request.current = undefined
-    focusLink.current = true
     setPhase({ kind: 'idle' })
   }
 
@@ -409,7 +412,8 @@ export default function M17Control({ provider }: { provider: Provider }) {
             aria-describedby={describe('reflector', `${id}-count`)}
             aria-invalid={invalid?.field === 'reflector' || undefined}
             placeholder={t('links.m17.placeholder')}
-            disabled={busy || noList}
+            readOnly={busy}
+            disabled={noList}
             value={reflector}
             onChange={(e) => typeReflector(e.target.value)}
           />
@@ -483,7 +487,8 @@ export default function M17Control({ provider }: { provider: Provider }) {
               setTouched(true)
               setInvalid((was) => (was?.field === 'module' ? undefined : was))
             }}
-            disabled={busy || noList}
+            busy={busy}
+            onGone={handOn}
             error={invalid?.field === 'module' && invalid.text}
           />
         )}
@@ -497,61 +502,56 @@ export default function M17Control({ provider }: { provider: Provider }) {
         {/* Still linking (#819): the two ways on, in place of Link and Unlink. */}
         {late && (
           <>
-            <button
-              type="button"
-              className="button primary"
-              onClick={() => {
-                focusLink.current = true
-                void tryAgain(late)
-              }}
-            >
+            <ActionButton type="button" ref={tryAgainButton} className="button primary" busy={false} onGone={handOn} onClick={() => void tryAgain(late)}>
               {t('links.m17.tryAgain')}
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => {
-                focusLink.current = true
-                unlink()
-              }}
-            >
+            </ActionButton>
+            <ActionButton type="button" className="button" busy={false} onGone={handOn} onClick={unlink}>
               {t('links.m17.cancel')}
-            </button>
+            </ActionButton>
           </>
         )}
         {/* Refused (#847): back to the link that was up, first and primary;
             a normal link request. */}
         {!late && back && (
-          <button
+          <ActionButton
             type="button"
             ref={relinkButton}
             className="button primary"
-            disabled={busy}
+            busy={busy}
+            onGone={handOn}
             aria-describedby={[M17_DETAIL_ID, describedBy].filter(Boolean).join(' ')}
             data-testid="link-m17-relink"
             onClick={() => void linkTo(back, link?.since)}
           >
             <span>{tRich('links.m17.relinkTo', { target: name(back.target) })}</span>
-          </button>
+          </ActionButton>
         )}
         {!late && (
-          <button type="submit" ref={linkButton} className={back ? 'button' : 'button primary'} disabled={busy || noList} aria-describedby={describedBy} data-testid="link-m17-link">
+          <ActionButton
+            type="submit"
+            ref={linkButton}
+            className={back ? 'button' : 'button primary'}
+            busy={busy || noList}
+            onGone={handOn}
+            aria-describedby={describedBy}
+            data-testid="link-m17-link"
+          >
             {/* One piece of text, so the button's gap doesn't split the sentence. */}
             <span>{ready ? tRich('links.m17.linkTo', { target: name(ready.target) }) : t('links.m17.link')}</span>
-          </button>
+          </ActionButton>
         )}
         {/* Refused: nothing is linked to unlink. */}
         {!late && !isRefused && (live ? !notLinked(link) : current) && (
-          <button type="button" className="button" disabled={busy} aria-describedby={describedBy} onClick={unlink}>
+          <ActionButton type="button" className="button" busy={busy} onGone={handOn} aria-describedby={describedBy} onClick={unlink}>
             {t('links.m17.unlink')}
-          </button>
+          </ActionButton>
         )}
         {/* A held restart-based request can be dropped; a live one is
             already with m17-gateway. */}
         {waitingForCall && phase.kind === 'sending' && !live && (
-          <button type="button" className="button" onClick={stopWaiting}>
+          <ActionButton type="button" className="button" busy={false} onGone={handOn} onClick={stopWaiting}>
             {t('links.m17.stopWaiting')}
-          </button>
+          </ActionButton>
         )}
       </div>
       {/* Always in the page, so a change of its text is announced. */}

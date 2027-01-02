@@ -1,4 +1,5 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type ButtonHTMLAttributes, type Ref } from 'react'
+import { useImperativeHandle, useRef, type ButtonHTMLAttributes, type Ref } from 'react'
+import { useGone } from './useGone.ts'
 
 type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
   /** Its action is running, or one that it has to wait for. */
@@ -14,17 +15,7 @@ type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
 export default function ActionButton({ busy, onGone, onClick, ref, ...rest }: Props) {
   const button = useRef<HTMLButtonElement>(null)
   useImperativeHandle(ref, () => button.current!)
-  const gone = useRef(onGone)
-  useEffect(() => {
-    gone.current = onGone
-  })
-  useLayoutEffect(() => {
-    const el = button.current
-    // Still in the page here: React removes it after this.
-    return () => {
-      if (document.activeElement === el) gone.current?.()
-    }
-  }, [])
+  useGone(button, onGone)
   return (
     <button
       {...rest}

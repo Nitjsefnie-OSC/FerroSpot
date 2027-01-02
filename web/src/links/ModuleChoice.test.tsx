@@ -16,7 +16,7 @@ const entry = (count: number, over: Partial<ModuleEntry> = {}): ModuleEntry => (
 })
 
 /** The choice with its value kept, as a panel keeps it. */
-function Choice({ start = '', ...props }: { start?: string; entry: ModuleEntry | undefined; own?: boolean; error?: string; disabled?: boolean; reflector?: string }) {
+function Choice({ start = '', ...props }: { start?: string; entry: ModuleEntry | undefined; own?: boolean; error?: string; busy?: boolean; reflector?: string }) {
   const [value, setValue] = useState(start)
   return (
     <>
@@ -169,11 +169,17 @@ describe('the choice', () => {
     expect(screen.queryByRole('textbox')).toBeNull()
   })
 
-  it('ties an error to the group, and disables everything when asked', () => {
+  it('ties an error to the group, and takes no other module while busy', () => {
     const { rerender } = render(<Choice entry={entry(2)} error="Choose a module." />)
     expect(screen.getByRole('group', { name: 'Module of M17-SEC' })).toHaveAccessibleDescription('Choose a module.')
-    rerender(<Choice entry={entry(2)} disabled />)
-    for (const r of screen.getAllByRole('radio')) expect(r).toBeDisabled()
+    rerender(<Choice entry={entry(2)} busy />)
+    for (const r of screen.getAllByRole('radio')) {
+      // Not `disabled`: the browser would take the focus from it (#872).
+      expect(r).toBeEnabled()
+      expect(r).toHaveAttribute('aria-disabled', 'true')
+      fireEvent.click(r)
+      expect(r).not.toBeChecked()
+    }
   })
 })
 

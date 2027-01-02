@@ -107,6 +107,20 @@ afterEach(() => {
 
 const ui = () => render(<LinkControl mode="m17" inTile />)
 const reflector = () => screen.findByLabelText('Find an M17 reflector')
+/** The browser focuses a pressed button, `fireEvent.click` doesn't. */
+const press = (button: HTMLElement) => {
+  button.focus()
+  fireEvent.click(button)
+}
+/** Looks disabled and does nothing, but keeps the focus (#872). */
+const waits = (button: HTMLElement) => {
+  expect(button).toBeEnabled()
+  expect(button).toHaveAttribute('aria-disabled', 'true')
+}
+const takes = (button: HTMLElement) => {
+  expect(button).toBeEnabled()
+  expect(button).not.toHaveAttribute('aria-disabled')
+}
 const moduleField = () => screen.getByLabelText('Module (A–Z)')
 const progress = () => screen.getByTestId('link-progress-m17')
 const type = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
@@ -188,8 +202,8 @@ describe('what the panel shows', () => {
     expect(await reflector()).toBeDisabled()
     expect(screen.queryByLabelText('Module (A–Z)')).toBeNull()
     expect(screen.getByText("The hotspot hasn't downloaded the M17 reflector list yet. It usually arrives within a few minutes.")).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Link' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+    waits(screen.getByRole('button', { name: 'Link' }))
+    takes(screen.getByRole('button', { name: 'Unlink' }))
     submit()
     expect(posts).toEqual([])
   })
@@ -352,14 +366,14 @@ describe('checking before anything is sent', () => {
     submit()
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
     // The failure from before the request isn't its result.
-    await waitFor(() => expect(screen.getByTestId('link-m17-link')).toBeDisabled())
+    await waitFor(() => waits(screen.getByTestId('link-m17-link')))
     expect(progress()).toHaveTextContent('Linking to M17-DEMO C…')
     feed(rerender, { m17_gateway: { ...linked('M17-DEMO', 'C', '2026-12-20T20:01:00Z'), action: 'failed', reason: 'rejected' }, last_heard: [] })
     // Refused (#847): the row says it; here it is only read out.
     expect(progress()).toHaveTextContent("M17-DEMO C refused the link. The hotspot isn't linked.")
     expect(progress()).toHaveAttribute('data-phase', 'failed')
     expect(progress()).toHaveClass('visually-hidden')
-    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+    takes(screen.getByTestId('link-m17-link'))
     // Nothing is linked, so there is nothing to unlink.
     expect(screen.queryByRole('button', { name: 'Unlink' })).toBeNull()
   })
@@ -409,14 +423,16 @@ describe('a refused link (#847)', () => {
     conn.snapshot = { m17_gateway: refusedB({ reflector: 'M17-DEMO', module: 'C' }), last_heard: [] }
     const { rerender } = ui()
     await reflector()
-    fireEvent.click(relink()!)
+    press(relink()!)
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-DEMO C' }]))
     expect(progress()).toHaveTextContent('Linking to M17-DEMO C…')
-    expect(relink()).toBeDisabled()
+    waits(relink()!)
+    expect(relink()).toHaveFocus()
     feed(rerender, { m17_gateway: linked('M17-DEMO', 'C', '2026-12-20T20:02:00Z'), last_heard: [] })
     expect(progress()).toHaveTextContent('Linked to M17-DEMO C.')
     expect(relink()).toBeNull()
-    expect(screen.getByRole('button', { name: 'Unlink' })).toBeEnabled()
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
+    takes(screen.getByRole('button', { name: 'Unlink' }))
   })
 
   it('moves focus to Relink when your own Link press is refused, else to Link', async () => {
@@ -466,9 +482,12 @@ describe('linking and unlinking', () => {
     submit()
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-XOR A' }]))
     expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
-    for (const el of [field, moduleField(), screen.getByTestId('link-m17-link'), screen.getByRole('button', { name: 'Unlink' })]) {
-      expect(el).toBeDisabled()
+    for (const el of [field, moduleField()]) {
+      expect(el).toBeEnabled()
+      expect(el).toHaveAttribute('readonly')
     }
+    waits(screen.getByTestId('link-m17-link'))
+    waits(screen.getByRole('button', { name: 'Unlink' }))
     expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
     // m17-gateway restarted and asks; the reflector hasn't answered yet.
     feed(rerender, { m17_gateway: { ...linked('M17-XOR', 'A'), reason: 'startup' }, last_heard: [] })
@@ -477,15 +496,54 @@ describe('linking and unlinking', () => {
     expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
     expect(progress()).toHaveAttribute('data-phase', 'done')
     expect(field).toHaveValue('')
-    expect(field).toBeEnabled()
+    expect(field).not.toHaveAttribute('readonly')
     expect(screen.getByTestId('link-m17-link')).toHaveAccessibleName('Link')
+  })
+
+  it('keeps the focus where the action was started, and hands it to Link where that is gone afterwards (#872)', async () => {
+    const at = { m17_gateway: linked('M17-XOR', 'A'), last_heard: [] }
+    const starters: [string, () => HTMLElement, 'stays' | 'goes'][] = [
+      ['Link', () => screen.getByTestId('link-m17-link'), 'stays'],
+      ['the reflector field', () => screen.getByLabelText('Find an M17 reflector'), 'stays'],
+      ['the module field', moduleField, 'goes'],
+    ]
+    for (const [what, starter, then] of starters) {
+      const { rerender, unmount } = ui()
+      type(await reflector(), 'm17-xor a')
+      const el = starter()
+      el.focus()
+      submit()
+      await waitFor(() => expect(progress(), what).toHaveAttribute('data-phase', 'settling'))
+      expect(el, what).toBeEnabled()
+      expect(el, what).toHaveFocus()
+      feed(rerender, at)
+      expect(progress(), what).toHaveAttribute('data-phase', 'done')
+      expect(then === 'stays' ? el : screen.getByTestId('link-m17-link'), what).toHaveFocus()
+      unmount()
+      resetLinks()
+      conn.snapshot = { m17_gateway: linked('M17-DEMO', 'C'), last_heard: [] }
+    }
+  })
+
+  it('sends nothing more while it waits for the first', async () => {
+    holding = true
+    ui()
+    type(await reflector(), 'm17-xor a')
+    press(screen.getByTestId('link-m17-link'))
+    await waitFor(() => expect(hold).toBeDefined())
+    press(screen.getByTestId('link-m17-link'))
+    press(screen.getByRole('button', { name: 'Unlink' }))
+    submit()
+    expect(posts).toHaveLength(1)
   })
 
   it('unlinks and reports it once m17-gateway has no link', async () => {
     const { rerender } = ui()
-    fireEvent.click(await screen.findByRole('button', { name: 'Unlink' }))
+    const button = await screen.findByRole('button', { name: 'Unlink' })
+    press(button)
     await waitFor(() => expect(posts).toEqual([{ action: 'unlink' }]))
     expect(progress()).toHaveTextContent('Unlinking…')
+    expect(button).toHaveFocus()
     feed(rerender, { last_heard: [] })
     expect(progress()).toHaveTextContent('Unlinked. The hotspot no longer relays a reflector.')
   })
@@ -495,7 +553,7 @@ describe('linking and unlinking', () => {
     ui()
     type(await reflector(), 'm17-xor a')
     submit()
-    await waitFor(() => expect(screen.getByTestId('link-m17-link')).toBeDisabled())
+    await waitFor(() => waits(screen.getByTestId('link-m17-link')))
     await act(async () => {
       await vi.advanceTimersByTimeAsync(M17_SETTLE_MS + 10)
     })
@@ -523,7 +581,7 @@ describe('linking and unlinking', () => {
     submit()
     await waitFor(() => expect(progress()).toHaveTextContent("M17-XOR isn't in the M17 reflector list. Choose a reflector from the list."))
     expect(progress()).not.toHaveTextContent('422')
-    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+    takes(screen.getByTestId('link-m17-link'))
   })
 })
 
@@ -536,11 +594,11 @@ describe('a call on air', () => {
     submit()
     const stop = await screen.findByRole('button', { name: 'Stop waiting' })
     expect(progress()).toHaveTextContent('Waiting for the call on M17 to end. Nothing changes until then.')
-    expect(screen.getByTestId('link-m17-link')).toBeDisabled()
+    waits(screen.getByTestId('link-m17-link'))
     stop.focus()
     fireEvent.click(stop)
     expect(hold?.signal?.aborted).toBe(true)
-    await waitFor(() => expect(screen.getByTestId('link-m17-link')).toBeEnabled())
+    await waitFor(() => takes(screen.getByTestId('link-m17-link')))
     expect(progress()).toBeEmptyDOMElement()
     expect(screen.queryByRole('button', { name: 'Stop waiting' })).toBeNull()
     expect(screen.getByTestId('link-m17-link')).toHaveFocus()
@@ -693,7 +751,7 @@ describe('live link control (#819)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const view = ui()
     type(await reflector(), 'm17-xor a')
-    submit()
+    press(screen.getByTestId('link-m17-link'))
     await waitFor(() => expect(posts).toHaveLength(1))
     feed(view.rerender, { m17_gateway: { ...linked('M17-XOR', 'A', '2026-12-20T20:00:00Z'), reason: 'remote' }, last_heard: [] })
     await act(async () => {
@@ -717,7 +775,12 @@ describe('live link control (#819)', () => {
     expect(progress()).toHaveAttribute('data-phase', 'still-linking')
     feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:01:30Z'), last_heard: [] })
     expect(progress()).toHaveTextContent('Linked to M17-XOR A.')
-    expect(screen.getByTestId('link-m17-link')).toBeEnabled()
+    takes(screen.getByTestId('link-m17-link'))
+  })
+
+  it('hands the focus to Try again when Link leaves while still linking (#872)', async () => {
+    await stuck()
+    expect(screen.getByRole('button', { name: 'Try again' })).toHaveFocus()
   })
 
   it('reports a failure that arrives while still linking', async () => {
@@ -728,19 +791,13 @@ describe('live link control (#819)', () => {
 
   const unlinkTaken = { ...live, body: { ...live.body, action: 'unlink' } }
 
-  /** Press a button the way a keyboard user does: focus it, then press. */
-  const press = (name: string) => {
-    const button = screen.getByRole('button', { name })
-    button.focus()
-    expect(button).toHaveFocus()
-    fireEvent.click(button)
-  }
-
-  it('Cancel unlinks, and focus goes to Link once the result is in (#704 criterion 24)', async () => {
+  it('Cancel unlinks, and focus goes to Link at once and stays (#704 criterion 24)', async () => {
     const { rerender } = await stuck()
     replies = [unlinkTaken]
-    press('Cancel')
+    press(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(posts).toEqual([{ action: 'link', target: 'M17-XOR A' }, { action: 'unlink' }]))
+    waits(screen.getByTestId('link-m17-link'))
+    expect(screen.getByTestId('link-m17-link')).toHaveFocus()
     feed(rerender, { m17_gateway: { action: 'unlinked', reason: 'remote', since: '2026-12-20T20:01:00Z' }, last_heard: [] })
     expect(progress()).toHaveTextContent('Unlinked.')
     expect(screen.getByTestId('link-m17-link')).toHaveFocus()
@@ -750,7 +807,7 @@ describe('live link control (#819)', () => {
   it('Try again drops the attempt and links again, since m17-gateway ignores a repeat', async () => {
     const { rerender } = await stuck()
     replies = [unlinkTaken, live]
-    press('Try again')
+    press(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(posts.slice(1)).toEqual([{ action: 'unlink' }, { action: 'link', target: 'M17-XOR A' }]))
     expect(progress()).toHaveTextContent('Linking to M17-XOR A…')
     feed(rerender, { m17_gateway: linked('M17-XOR', 'A', '2026-12-20T20:02:00Z'), last_heard: [] })
@@ -761,7 +818,7 @@ describe('live link control (#819)', () => {
   it('stops after a refused unlink on Try again', async () => {
     await stuck()
     replies = [{ status: 503, body: { error: "m17-gateway didn't answer, so nothing was changed." } }]
-    press('Try again')
+    press(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(progress()).toHaveAttribute('data-phase', 'failed'))
     expect(posts).toHaveLength(2)
     // Focus moves in an effect after the failed phase is committed; this test
@@ -1000,7 +1057,7 @@ describe('the module choice (#844 part B)', () => {
     expect(screen.getByTestId('link-error-m17-module')).toHaveTextContent('Choose a module.')
     expect(group()).toHaveAccessibleDescription('Choose a module.')
     expect(within(group()).getAllByRole('radio')[0]).toHaveFocus()
-    expect(linkButton()).toBeEnabled()
+    takes(linkButton())
     expect(posts).toEqual([])
     // Choosing one clears it.
     fireEvent.click(within(group()).getByRole('radio', { name: 'K, Kansas' }))
@@ -1179,14 +1236,21 @@ describe('the module choice (#844 part B)', () => {
     expect(new Set(screen.getAllByRole('radio').map((r) => r.getAttribute('name'))).size).toBe(1)
   })
 
-  it('disables the choice while busy', async () => {
+  it('takes no other module while busy, and keeps the focus on the one that was chosen (#872)', async () => {
     withList()
     holding = true
     const { field } = await open()
     type(field, 'm17-sec k')
+    const chosen = within(group()).getByRole('radio', { checked: true })
+    chosen.focus()
     submit()
     await waitFor(() => expect(hold).toBeDefined())
-    for (const r of within(group()).getAllByRole('radio')) expect(r).toBeDisabled()
+    expect(chosen).toHaveFocus()
+    for (const r of within(group()).getAllByRole('radio')) {
+      waits(r)
+      fireEvent.click(r)
+    }
+    expect(chosen).toBeChecked()
   })
 
   it('records reflector and module in Recent only once the stream confirms the link (line 12)', async () => {
