@@ -26,7 +26,7 @@
 "ysfgateway" [APRS] Port: ignored (renders_own): FerroSpot renders its own
 "ysfgateway" [APRS] Description: ignored (renders_own): FerroSpot renders its own
 "ysfgateway" [APRS] Suffix: ignored (renders_own): FerroSpot renders its own
-"ysfgateway" [Network] Startup: mapped to ysf.startup
+"ysfgateway" [Network] Startup: mapped to ysf.default_link
 "ysfgateway" [Network] InactivityTimeout: mapped to ysf.inactivity_timeout_min
 "ysfgateway" [Network] Revert: mapped to ysf.revert
 "ysfgateway" [Network] Options: mapped to ysf.options

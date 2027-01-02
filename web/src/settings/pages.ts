@@ -387,7 +387,7 @@ export const PAGES: readonly PageSpec[] = [
         // A searchable list from the host files, free text kept (#353).
         render: StartupSection,
         preload: preloadStartupPicker,
-        fields: [{ path: 'ysf.startup', label: 'settings.networks.startup', help: 'settings.networks.startupHelp', mono: true }],
+        fields: [{ path: 'ysf.default_link', label: 'settings.networks.startup', help: 'settings.networks.startupHelp', mono: true }],
       },
     ],
   },

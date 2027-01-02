@@ -57,7 +57,7 @@ tg_dyn_rewrite = [[1, 1, 4000, 5000, 9, 9999999, 9990, 4000]]
 
 [ysf]
 enabled = true
-startup = "DEMO-REFLECTOR"
+default_link = "DEMO-REFLECTOR"
 inactivity_timeout_min = 15
 revert = true
 
@@ -117,15 +117,15 @@ export function setDemoConfig(text: string): void {
  * (#610): the default link, and what a quiet spell does. */
 export function demoYsfReturns() {
   const ysf = isTable(saved.ysf) ? saved.ysf : {}
-  const startup = typeof ysf.startup === 'string' && ysf.startup !== '' ? ysf.startup : null
+  const startup = typeof ysf.default_link === 'string' && ysf.default_link !== '' ? ysf.default_link : null
   const minutes = typeof ysf.inactivity_timeout_min === 'number' ? ysf.inactivity_timeout_min : 10
   const to = ysf.revert === true && startup ? 'startup' : 'unlink'
   return { startup, found: startup ? true : null, quiet: minutes > 0 ? { minutes, to } : null, fixed: false }
 }
 
-/** *Keep after restart* (#610): only `ysf.startup` changes. */
+/** *Keep after restart* (#610): only `ysf.default_link` changes. */
 export function keepDemoYsf(startup: string): void {
-  saved = { ...saved, ysf: { ...(isTable(saved.ysf) ? saved.ysf : {}), startup } }
+  saved = { ...saved, ysf: { ...(isTable(saved.ysf) ? saved.ysf : {}), default_link: startup } }
 }
 
 /** The lines of `[hostfiles.own] m17` in the saved config. */

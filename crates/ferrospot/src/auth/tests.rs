@@ -2068,8 +2068,10 @@ async fn the_security_settings_turn_the_anonymous_view_off_and_on() {
     let r = send(&app, put(off, Some(&csrf))).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
 
-    // Off: written in place, applied, effective at once.
-    let commented = format!("# my hotspot\n{EXAMPLE}");
+    // Off: written in place, applied, effective at once. A key stored
+    // under its old name (#841) is saved under the new one.
+    let old_key = EXAMPLE.replacen("# default_link = \"FCS00120\"", "startup = \"FCS00120\"", 1);
+    let commented = format!("# my hotspot\n{old_key}");
     std::fs::write(&t.paths.config, &commented).unwrap();
     let r = send(&app, put(off, Some(&csrf))).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -2078,6 +2080,7 @@ async fn the_security_settings_turn_the_anonymous_view_off_and_on() {
     let file = std::fs::read_to_string(&t.paths.config).unwrap();
     assert!(file.starts_with("# my hotspot\n"), "{file}");
     assert!(file.contains("[auth]\nanonymous_view = false\n"), "{file}");
+    assert!(file.contains("\ndefault_link = \"FCS00120\""), "{file}");
     assert_eq!(
         send(&app, get("/api/v1/status")).await.status,
         StatusCode::UNAUTHORIZED

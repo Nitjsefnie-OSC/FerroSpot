@@ -81,12 +81,12 @@ fn the_example_file_survives_a_round_trip_unchanged() {
 fn a_removed_key_goes_and_an_added_key_comes() {
     let submitted = round_trip(STORED, |t| {
         t.replace("region = \"itu2\"\n", "")
-            .replace("[ysf]\n", "[ysf]\nstartup = \"US-KCWide\"\n")
+            .replace("[ysf]\n", "[ysf]\ndefault_link = \"US-KCWide\"\n")
     });
     assert!(submitted.contains("US-KCWide"), "{submitted}");
     let saved = keep_layout(Some(STORED), &submitted);
     assert!(!saved.contains("region ="), "{saved}");
-    assert!(saved.contains("startup = \"US-KCWide\""), "{saved}");
+    assert!(saved.contains("default_link = \"US-KCWide\""), "{saved}");
     assert!(saved.contains("# 70 cm simplex"), "{saved}");
     assert_eq!(config(&saved), config(&submitted));
 }

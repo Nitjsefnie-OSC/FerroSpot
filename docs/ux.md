@@ -1872,7 +1872,7 @@ the radio).
   link a reflector accepts as its startup link already (decisions 135 and
   144): no line, no button.
   D-Star's panel has the same line and button at its top, above the search:
-  the default link is `[dstar] startup`, the quiet spell is `reconnect`'s
+  the default link is `[dstar] default_link`, the quiet spell is `reconnect`'s
   minutes, *Always returns to …* is its `fixed`, and a link still waiting
   for the reflector's answer counts as no link (the line names the restart
   only, with no button). No D-Star host file is checked for the default

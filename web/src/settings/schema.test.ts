@@ -112,7 +112,7 @@ describe('the settings pages', () => {
     }
     expect(pageSpec('radio')?.page).toBe('radio')
     expect(pageSpec(undefined)).toBeUndefined()
-    expect(pagePaths(pageSpec('networks')!)).toEqual({ fields: ['ysf.startup'], tables: ['dmr.networks'] })
+    expect(pagePaths(pageSpec('networks')!)).toEqual({ fields: ['ysf.default_link'], tables: ['dmr.networks'] })
   })
 
   it('show a field only when it applies', () => {
