@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::apply::{self, ApplyError, Paths, Services};
 use crate::auth::policy::RouterExt as _;
+use crate::auth::viewer::Local;
 use crate::auth::{Auth, Principal};
 use crate::feed::{BrokerTarget, Feed};
 use crate::host::Authority;
@@ -1047,21 +1048,24 @@ pub(crate) fn config_put_response(
 async fn status(
     AxState(state): AxState<Arc<State>>,
     principal: Option<axum::Extension<Principal>>,
+    Local(local): Local,
 ) -> Response {
     let body = status_json(
         &state.feed.snapshot(),
         crate::auth::viewer::is_viewer(principal.as_ref()),
+        local,
     );
     ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
-/// The status snapshot as JSON text, redacted for a viewer.
-fn status_json(snapshot: &crate::feed::Snapshot, viewer: bool) -> String {
+/// The status snapshot as JSON text, redacted for a viewer; the host's
+/// addresses stay for the local kiosk (decision 145).
+fn status_json(snapshot: &crate::feed::Snapshot, viewer: bool, local: bool) -> String {
     if !viewer {
         return serde_json::to_string(snapshot).unwrap_or_default();
     }
     let mut value = serde_json::to_value(snapshot).unwrap_or_default();
-    crate::auth::viewer::redact_status(&mut value);
+    crate::auth::viewer::redact_status(&mut value, local);
     value.to_string()
 }
 
@@ -1094,6 +1098,7 @@ async fn status_stream(
     AxState(state): AxState<Arc<State>>,
     principal: Option<axum::Extension<Principal>>,
     client: crate::auth::http::Client,
+    Local(local): Local,
     headers: HeaderMap,
 ) -> Response {
     use axum::response::sse::{Event, Sse};
@@ -1186,7 +1191,7 @@ async fn status_stream(
             }
             let event = match next {
                 StreamEvent::Status => {
-                    let data = status_json(&feed.snapshot(), *viewer);
+                    let data = status_json(&feed.snapshot(), *viewer, local);
                     Event::default().event("status").data(data)
                 }
                 StreamEvent::Heartbeat => Event::default()
@@ -2629,7 +2634,7 @@ mod tests {
             );
             let (_, data) = st.feed.snapshot_event(crate::stream::Topics::DEFAULT);
             let mut v: serde_json::Value = serde_json::from_str(&data).unwrap();
-            crate::auth::viewer::redact_snapshot(&mut v);
+            crate::auth::viewer::redact_snapshot(&mut v, false);
             (
                 st.feed.snapshot().station.is_some(),
                 v["status"].get("station").is_some(),

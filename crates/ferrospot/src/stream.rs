@@ -298,6 +298,8 @@ fn modem_state(s: &Snapshot) -> Value {
         "dstar_ignored": s.dstar_ignored,
         "id_holdoff": s.id_holdoff,
         "id_cut": s.id_cut,
+        // The host's addresses (#972): here so `/simple` follows a change.
+        "addresses": s.addresses,
     })
 }
 
@@ -786,11 +788,11 @@ fn frame(hub: &Hub, event: &Event) -> SseEvent {
 
 /// [`frame`] for a client: an anonymous viewer gets fewer events and less
 /// in them (decision 53, [`crate::auth::viewer`]); `None` when it gets none.
-fn frame_for(hub: &Hub, event: &Event, viewer: bool) -> Option<SseEvent> {
+fn frame_for(hub: &Hub, event: &Event, viewer: bool, local: bool) -> Option<SseEvent> {
     if !viewer {
         return Some(frame(hub, event));
     }
-    let data = crate::auth::viewer::event_data(event.kind, &event.data)?;
+    let data = crate::auth::viewer::event_data(event.kind, &event.data, local)?;
     Some(
         SseEvent::default()
             .id(hub.id(event.seq))
@@ -800,9 +802,9 @@ fn frame_for(hub: &Hub, event: &Event, viewer: bool) -> Option<SseEvent> {
 }
 
 /// A `snapshot` event's data for a client.
-fn snapshot_for(data: String, viewer: bool) -> String {
+fn snapshot_for(data: String, viewer: bool, local: bool) -> String {
     if viewer {
-        crate::auth::viewer::snapshot_data(&data)
+        crate::auth::viewer::snapshot_data(&data, local)
     } else {
         data
     }
@@ -843,6 +845,9 @@ struct Client {
     /// An anonymous viewer (decision 53): its stream ends when the
     /// anonymous view goes off.
     viewer: bool,
+    /// The hotspot's own kiosk (decision 145): a viewer that keeps the
+    /// host's addresses.
+    local: bool,
     /// Frames to send before anything new: the snapshot or the replay.
     queued: VecDeque<SseEvent>,
     /// The last sequence number sent, so nothing goes out twice.
@@ -892,7 +897,7 @@ impl Client {
                 Next::Event(e) if e.seq <= self.sent || !self.topics.has(e.kind) => continue,
                 Next::Event(e) => {
                     self.sent = e.seq;
-                    let Some(frame) = frame_for(hub, &e, self.viewer) else {
+                    let Some(frame) = frame_for(hub, &e, self.viewer, self.local) else {
                         continue;
                     };
                     frame
@@ -907,7 +912,7 @@ impl Client {
                     SseEvent::default()
                         .id(hub.id(seq))
                         .event("snapshot")
-                        .data(snapshot_for(data, self.viewer))
+                        .data(snapshot_for(data, self.viewer, self.local))
                 }
                 Next::Heartbeat => SseEvent::default()
                     .event("heartbeat")
@@ -928,6 +933,7 @@ pub async fn handler(
     Query(params): Query<Params>,
     principal: Option<axum::Extension<crate::auth::Principal>>,
     client: crate::auth::http::Client,
+    crate::auth::viewer::Local(local): crate::auth::viewer::Local,
     headers: HeaderMap,
 ) -> Response {
     use axum::response::sse::Sse;
@@ -973,7 +979,7 @@ pub async fn handler(
             VecDeque::from([SseEvent::default()
                 .id(hub.id(seq))
                 .event("snapshot")
-                .data(snapshot_for(data, viewer))]),
+                .data(snapshot_for(data, viewer, local))]),
             seq,
         ),
         Start::Replay(events) => {
@@ -985,7 +991,7 @@ pub async fn handler(
             let frames = events
                 .iter()
                 .filter(|e| topics.has(e.kind))
-                .filter_map(|e| frame_for(hub, e, viewer))
+                .filter_map(|e| frame_for(hub, e, viewer, local))
                 .collect();
             (frames, sent)
         }
@@ -1000,6 +1006,7 @@ pub async fn handler(
             crate::auth::http::session_id(&headers).map(str::to_owned)
         },
         viewer,
+        local,
         state,
         topics,
         rx,
